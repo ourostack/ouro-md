@@ -468,7 +468,9 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         const unclipped = !!rect && rect.top >= overlay.top && rect.bottom <= overlay.bottom;
         const first = document.querySelector("#editor .vditor-ir .vditor-reset > p");
         scroller.scrollTop += first.getBoundingClientRect().bottom - (overlay.top - 12);
-        await sleep(150);
+        // Cues redraw from the scroll listener through a timer, which a slow runner can hold past
+        // a fixed wait (#243): wait for the redraw, up to a deadline.
+        for (let i = 0; i < 60 && document.querySelectorAll(".ouro-change-mark").length > 0; i++) { await sleep(50); }
         return { overlayTop: overlay.top, markTop: rect && rect.top, unclipped,
           clearedBehindHeader: document.querySelectorAll(".ouro-change-mark").length === 0 };
         """#
