@@ -145,6 +145,11 @@ final class PreparedPrintDocument: NSObject, WKNavigationDelegate {
         self.settings = settings.normalized
         self.printInfo = printInfo
         let pageSize = Self.editorCanvasSize(for: self.settings, paperSize: printInfo.paperSize)
+        // The host window below is invisible and off screen, so WebKit counts this page as
+        // hidden. Its default inactive scheduling then throttles the web content process,
+        // and every page capture waits about a second (issue 190). Printing is work the
+        // person is waiting on, so the surface keeps full scheduling while hidden.
+        webViewConfiguration.preferences.inactiveSchedulingPolicy = .none
         self.webView = WKWebView(
             frame: NSRect(origin: .zero, size: pageSize),
             configuration: webViewConfiguration
