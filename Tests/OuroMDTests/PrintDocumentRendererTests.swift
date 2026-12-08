@@ -361,6 +361,21 @@ final class PrintDocumentRendererTests: XCTestCase {
         XCTAssertGreaterThan(spaciousDocument.pageCount, compactDocument.pageCount)
     }
 
+    func testHiddenPrintSurfaceIsNotThrottledWhileCapturingPages() async throws {
+        // The print surface lives in an invisible, off-screen window. With WebKit's
+        // default inactive scheduling, the web content process is throttled once it
+        // counts as hidden, and each page capture then takes about a second instead
+        // of a few milliseconds (issue 190). Output the person asked for is not
+        // background work, so the surface opts out, including an injected configuration.
+        let injected = WKWebViewConfiguration()
+        for configuration in [nil, injected] as [WKWebViewConfiguration?] {
+            let renderer = configuration.map { PrintDocumentRenderer(webViewConfiguration: $0) } ?? PrintDocumentRenderer()
+            let prepared = try await renderer.prepareDocument(bodyHTML: "<p>Scheduling</p>", title: "Scheduling", baseURL: nil, settings: .default)
+            defer { prepared.releaseHold() }
+            XCTAssertEqual(prepared.webView.configuration.preferences.inactiveSchedulingPolicy, .none)
+        }
+    }
+
     func testPreparedDocumentRetainsItselfUntilReleased() async throws {
         let scratch = try PrintLayoutTestPaths.makeScratchDirectory(label: "print-retain")
         defer { try? FileManager.default.removeItem(at: scratch) }
