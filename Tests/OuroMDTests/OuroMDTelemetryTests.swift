@@ -95,7 +95,23 @@ final class OuroMDTelemetryTests: XCTestCase {
         XCTAssertFalse(OuroMDTelemetryConfiguration.truthy("definitely no"))
     }
 
-    func testCaptureSendsAnonymousPostHogPayload() throws {
+    func testConfigurationIgnoresEmbeddedPostHogKeyForAppStoreChannel() throws {
+        let bundle = try makeBundle(
+            postHogKey: "phc_test",
+            postHogHost: "https://us.i.posthog.com",
+            distributionChannel: "app-store"
+        )
+
+        let config = OuroMDTelemetryConfiguration.load(
+            bundle: bundle,
+            environment: [:],
+            defaults: defaults
+        )
+
+        XCTAssertNil(config)
+    }
+
+    func testConfiguredTelemetryIsOffByDefaultAndDoesNotSendOrPersistDistinctID() {
         let config = OuroMDTelemetryConfiguration(
             apiKey: "phc_test",
             host: URL(string: "https://us.i.posthog.com")!
@@ -108,6 +124,30 @@ final class OuroMDTelemetryTests: XCTestCase {
             now: { Date(timeIntervalSince1970: 0) }
         )
 
+        XCTAssertTrue(telemetry.isConfigured)
+        XCTAssertFalse(telemetry.isEnabled)
+
+        telemetry.capture("ouro_md_app_launched")
+
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertNil(defaults.object(forKey: OuroMDTelemetry.enabledDefaultsKey))
+        XCTAssertNil(defaults.object(forKey: OuroMDTelemetry.distinctIDDefaultsKey))
+    }
+
+    func testCaptureSendsAnonymousPostHogPayloadAfterOptIn() throws {
+        let config = OuroMDTelemetryConfiguration(
+            apiKey: "phc_test",
+            host: URL(string: "https://us.i.posthog.com")!
+        )
+        var requests: [URLRequest] = []
+        let telemetry = OuroMDTelemetry(
+            defaults: defaults,
+            configuration: config,
+            sender: { requests.append($0) },
+            now: { Date(timeIntervalSince1970: 0) }
+        )
+
+        telemetry.setEnabled(true)
         telemetry.capture("ouro_md_test_event", properties: ["answer": .int(42), "ok": .bool(true), "ratio": .double(0.5)])
 
         XCTAssertEqual(requests.count, 1)
@@ -146,6 +186,7 @@ final class OuroMDTelemetryTests: XCTestCase {
             now: { Date(timeIntervalSince1970: 0) }
         )
 
+        telemetry.setEnabled(true)
         telemetry.capture("ouro_md_test_event")
 
         let body = try XCTUnwrap(requests.first?.httpBody)
@@ -167,19 +208,32 @@ final class OuroMDTelemetryTests: XCTestCase {
             sender: { requests.append($0) }
         )
 
+        telemetry.setEnabled(true)
         telemetry.capture("ouro_md_test_event")
 
         XCTAssertEqual(requests.count, 1)
     }
 
-    func testUnconfiguredTelemetryIsDisabled() {
-        let telemetry = OuroMDTelemetry(defaults: defaults, configuration: nil)
+    func testUnconfiguredTelemetryStaysDisabledEvenIfOptedIn() {
+        defaults.set(true, forKey: OuroMDTelemetry.enabledDefaultsKey)
+        var requests: [URLRequest] = []
+        let telemetry = OuroMDTelemetry(
+            defaults: defaults,
+            configuration: nil,
+            sender: { requests.append($0) }
+        )
 
         XCTAssertFalse(telemetry.isConfigured)
         XCTAssertFalse(telemetry.isEnabled)
+
+        telemetry.setEnabled(true)
+        telemetry.capture("ouro_md_test_event")
+
+        XCTAssertFalse(telemetry.isEnabled)
+        XCTAssertTrue(requests.isEmpty)
     }
 
-    func testOptOutSuppressesCaptureAndPersists() {
+    func testOptInEnablesCapturePersistsAndCanBeTurnedOff() {
         let config = OuroMDTelemetryConfiguration(
             apiKey: "phc_test",
             host: URL(string: "https://us.i.posthog.com")!
@@ -191,22 +245,42 @@ final class OuroMDTelemetryTests: XCTestCase {
             sender: { requests.append($0) }
         )
 
-        XCTAssertTrue(telemetry.isEnabled)
-        telemetry.setEnabled(false)
-        telemetry.capture("ouro_md_test_event")
-
+        XCTAssertFalse(telemetry.isEnabled)
+        telemetry.capture("ouro_md_before_opt_in")
         XCTAssertTrue(requests.isEmpty)
-        XCTAssertEqual(defaults.object(forKey: OuroMDTelemetry.enabledDefaultsKey) as? Bool, false)
 
-        let restored = OuroMDTelemetry(
+        telemetry.setEnabled(true)
+        XCTAssertTrue(telemetry.isEnabled)
+        XCTAssertEqual(defaults.object(forKey: OuroMDTelemetry.enabledDefaultsKey) as? Bool, true)
+        telemetry.capture("ouro_md_after_opt_in")
+        XCTAssertEqual(requests.count, 1)
+
+        let restoredOptIn = OuroMDTelemetry(
             defaults: defaults,
             configuration: config,
             sender: { requests.append($0) }
         )
-        XCTAssertFalse(restored.isEnabled)
+        XCTAssertTrue(restoredOptIn.isEnabled)
+
+        restoredOptIn.setEnabled(false)
+        XCTAssertFalse(restoredOptIn.isEnabled)
+        XCTAssertEqual(defaults.object(forKey: OuroMDTelemetry.enabledDefaultsKey) as? Bool, false)
+        restoredOptIn.capture("ouro_md_after_opt_out")
+        XCTAssertEqual(requests.count, 1)
+
+        let restoredOptOut = OuroMDTelemetry(
+            defaults: defaults,
+            configuration: config,
+            sender: { requests.append($0) }
+        )
+        XCTAssertFalse(restoredOptOut.isEnabled)
     }
 
-    private func makeBundle(postHogKey: String, postHogHost: String?) throws -> Bundle {
+    private func makeBundle(
+        postHogKey: String,
+        postHogHost: String?,
+        distributionChannel: String? = nil
+    ) throws -> Bundle {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("OuroMDTelemetry-\(UUID().uuidString).bundle")
         let contents = root.appendingPathComponent("Contents")
@@ -218,6 +292,9 @@ final class OuroMDTelemetryTests: XCTestCase {
         ]
         if let postHogHost {
             plist["OuroMDPostHogHost"] = postHogHost
+        }
+        if let distributionChannel {
+            plist[OuroMDDistribution.infoDictionaryKey] = distributionChannel
         }
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try data.write(to: contents.appendingPathComponent("Info.plist"))

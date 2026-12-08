@@ -4,11 +4,12 @@ public enum OuroMDRelease {
     public static let appName = "Ouro MD"
     public static let bundleIdentifier = "bot.ouro.md"
     public static let repository = "ourostack/ouro-md"
-    public static let version = "0.9.154"
+    public static let version = "0.9.155"
     public static let userAgent = "OuroMD/\(version)"
-    public static let releaseDate = "2026-12-07"
+    public static let releaseDate = "2026-12-08"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "Anonymous usage telemetry in direct-download builds is now off by default (opt-in under Settings > Telemetry), and App Store builds remain strictly telemetry-off.",
         "Ouro MD now uses the latest shared Ouro app shell.",
         "Release verification no longer fails when macOS keeps the installer disk image busy after the checks pass.",
         "In the command palette, the arrow keys now move through the commands, the selected one is highlighted and read by VoiceOver, and Return runs it.",

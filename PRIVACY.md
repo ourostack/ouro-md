@@ -4,10 +4,9 @@ Ouro MD is a local-first Markdown editor. Your documents stay on your Mac.
 
 ## Telemetry
 
-Release builds may send anonymous product telemetry to PostHog when a PostHog
-project key is embedded by the release package.
+Direct-download release builds include optional anonymous product telemetry sent to PostHog when a PostHog project key is embedded by the release package. Telemetry is off by default (opt-in) and sends nothing until you enable it.
 
-Ouro MD may send:
+If you opt in, Ouro MD sends:
 
 - App launch events.
 - Update check, stage, install, defer/cancel, and failure status events.
@@ -41,13 +40,11 @@ Ouro MD does not send:
 - PostHog session replay or autocapture data.
 - Personal profile data; events set `$process_person_profile` to `false`.
 
-## Opt Out
+## Opt In and Opt Out
 
-Open **Ouro MD -> Settings -> Telemetry** and turn off
-**Share anonymous usage telemetry**.
+Telemetry is off by default. To opt in, open **Ouro MD -> Settings -> Telemetry** and turn on **Share anonymous usage telemetry**. Turn it off in the same place at any time.
 
-Telemetry is also disabled when the app has no embedded PostHog key, which is
-the default for local development builds.
+App Store builds and local development builds without an embedded PostHog key keep telemetry strictly off.
 
 ## Notes For Maintainers
 
