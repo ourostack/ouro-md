@@ -23,7 +23,7 @@ place — switch themes live, and read the same document four different ways.
 
 **Agents:** `"/Applications/Ouro MD.app/Contents/MacOS/ouro-md" --mcp --root <folder>` serves a folder of Markdown to an agent over MCP ([how](#siri-shortcuts-and-agents)).
 
-> **Status:** v0.9.154. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
+> **Status:** v0.9.155. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
 
 ---
 
@@ -134,14 +134,7 @@ For Mac App Store packaging, see [docs/APP_STORE.md](docs/APP_STORE.md). Store
 builds use a separate `app-store` distribution channel: sandboxed, telemetry off,
 and direct GitHub update checks disabled because the App Store owns updates.
 
-Release builds can embed anonymous PostHog telemetry by setting
-`OURO_MD_POSTHOG_KEY` and, optionally, `OURO_MD_POSTHOG_HOST` before packaging.
-The script also accepts Spoonjoy-style `VITE_POSTHOG_KEY` /
-`VITE_POSTHOG_HOST` environment variables so maintainers can reuse the same
-project configuration without committing the key. `scripts/package-release.sh`
-requires a clean git worktree and a telemetry key by default so release artifacts
-do not accidentally ship uncommitted or unconfigured bytes; set
-`OURO_MD_ALLOW_UNCONFIGURED_TELEMETRY=1` only for local dry runs.
+Release builds can embed a PostHog key for opt-in anonymous telemetry by setting `OURO_MD_POSTHOG_KEY` and, optionally, `OURO_MD_POSTHOG_HOST` before packaging (telemetry stays off by default until a user opts in under **Settings ▸ Telemetry**). The script also accepts Spoonjoy-style `VITE_POSTHOG_KEY` / `VITE_POSTHOG_HOST` environment variables so maintainers can reuse the same project configuration without committing the key. `scripts/package-release.sh` requires a clean git worktree and a telemetry key by default so direct-download release artifacts keep the opt-in telemetry toggle functional; set `OURO_MD_ALLOW_UNCONFIGURED_TELEMETRY=1` only for local dry runs.
 
 Developer-ID signing/notarization is intentionally checked as a separate
 readiness gate. `scripts/check-signing-readiness.sh` verifies host tooling on
@@ -233,13 +226,7 @@ export from **File ▸ Export**. Auto-save keeps a titled file written as you ty
 
 ### Telemetry
 
-When configured in a release build, Ouro MD sends anonymous product telemetry to
-PostHog: launches, update lifecycle events, document create/open events,
-coarse save/open/rename/reload success or failure codes, folder-open events,
-export success/failure, and editor crash recovery. It never sends document
-contents, filenames, folder paths, search queries, or raw error messages.
-Disable it in **Settings ▸ Telemetry**.
-See [PRIVACY.md](PRIVACY.md) for the full telemetry contract.
+Telemetry is **off by default (opt-in)**. Direct-download release builds let you opt in under **Settings ▸ Telemetry** to send anonymous product telemetry to PostHog: launches, update lifecycle events, document create/open events, coarse save/open/rename/reload success or failure codes, folder-open events, export success/failure, and editor crash recovery. It never sends document contents, filenames, folder paths, search queries, or raw error messages. App Store builds keep telemetry strictly off. See [PRIVACY.md](PRIVACY.md) for the full telemetry contract.
 
 During dogfood, telemetry should tell a complete content-free story for launch,
 update, open, save, rename, external reload, folder-open, export, and editor

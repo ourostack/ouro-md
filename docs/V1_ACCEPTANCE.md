@@ -25,7 +25,7 @@ licensing and paid-hosting decisions.
 
 ## Telemetry
 
-- Release telemetry is opt-out and disabled when no key is embedded.
+- Release telemetry is opt-in (off by default) in direct-download builds and strictly disabled in App Store builds and builds with no embedded key.
 - Events are content-free and avoid filenames, paths, search terms, clipboard
   contents, and raw error strings.
 - Dogfood-critical flows emit enough coarse status to debug launch, update,

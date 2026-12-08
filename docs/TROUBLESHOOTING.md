@@ -108,13 +108,8 @@ truncated; narrow the folder or search path if the omitted files matter.
 
 ## Telemetry
 
-Release builds may send anonymous product telemetry when packaged with a PostHog
-key. Events are intended to explain product health, not document content. They
-include launch/update lifecycle, document create/open/save/rename/reload coarse
-codes, folder-open, export, and crash recovery events.
+Telemetry is off by default (opt-in). Direct-download release builds packaged with a PostHog key send anonymous product telemetry only if you turn on **Share anonymous usage telemetry** in **Ouro MD -> Settings -> Telemetry**. Events are intended to explain product health, not document content: launch/update lifecycle, document create/open/save/rename/reload coarse codes, folder-open, export, and crash recovery events.
 
-Telemetry does not include document contents, filenames, folder paths, search
-queries, clipboard contents, or raw error strings. Disable it in
-**Ouro MD -> Settings -> Telemetry**.
+Telemetry does not include document contents, filenames, folder paths, search queries, clipboard contents, or raw error strings. Turn it on or off any time in **Ouro MD -> Settings -> Telemetry**. App Store builds keep telemetry strictly off.
 
 See [../PRIVACY.md](../PRIVACY.md) for the complete contract.

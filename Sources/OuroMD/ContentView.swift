@@ -48,8 +48,16 @@ struct PreferencesView: View {
             }
 
             preferenceRow("Telemetry") {
-                Toggle("Share anonymous usage telemetry", isOn: Binding(get: { telemetry.isEnabled }, set: { telemetry.setEnabled($0) }))
-                    .disabled(!telemetry.isConfigured)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Share anonymous usage telemetry", isOn: Binding(get: { telemetry.isEnabled }, set: { telemetry.setEnabled($0) }))
+                        .disabled(!telemetry.isConfigured)
+                    Text(telemetry.isConfigured
+                         ? "Off by default. Opt in to share anonymous usage counts; never document contents or filenames."
+                         : "Off in this build.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             preferenceRow("Text size") {

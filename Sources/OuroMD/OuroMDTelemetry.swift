@@ -44,6 +44,10 @@ struct OuroMDTelemetryConfiguration: Equatable, Sendable {
             return nil
         }
 
+        if OuroMDDistribution.channel(infoDictionary: bundle.infoDictionary) == .appStore {
+            return nil
+        }
+
         _ = defaults
 
         let apiKey = firstNonEmpty(
@@ -92,6 +96,7 @@ final class OuroMDTelemetry: ObservableObject {
     static let shared = OuroMDTelemetry()
     static let enabledDefaultsKey = "ouro.telemetry.enabled"
     static let distinctIDDefaultsKey = "ouro.telemetry.distinctID"
+    static let defaultEnabled = false
 
     @Published private(set) var isConfigured: Bool
     @Published private(set) var isEnabled: Bool
@@ -113,7 +118,7 @@ final class OuroMDTelemetry: ObservableObject {
         self.now = now
         self.isConfigured = configuration != nil
         self.isEnabled = configuration != nil
-            && (defaults.object(forKey: Self.enabledDefaultsKey) as? Bool ?? true)
+            && (defaults.object(forKey: Self.enabledDefaultsKey) as? Bool ?? Self.defaultEnabled)
     }
 
     func setEnabled(_ enabled: Bool) {
