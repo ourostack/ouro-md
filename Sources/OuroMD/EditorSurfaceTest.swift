@@ -63,12 +63,14 @@ final class EditorSurfaceTester: NSObject {
             let dropFileOK = try verifyMarkdownFileDropClassification()
             let imagePasteOK = await verifyImageTransfer(kind: "paste", fileName: "pasted.png")
             let imageDropOK = await verifyImageTransfer(kind: "drop", fileName: "dropped.png")
-            let richPasteOK = await verifyRichPaste()
             let recoveryOK = try await verifyCrashRecovery()
             let htmlOK = try verifyHTMLExports()
             let printOK = verifyPrintDryRun()
             let pdfOK = await verifyPDFExport()
             let sharedPDFOK = try await verifySharedPDFJourney()
+            // Last, because it leaves unsaved edits: the recovery check rewrites the
+            // file, and with unsaved edits the app stops to ask which version to keep.
+            let richPasteOK = await verifyRichPaste()
 
             print("markdown file drop classification: \(dropFileOK ? "ok" : "FAIL")")
             print("image paste data-uri insertion: \(imagePasteOK ? "ok" : "FAIL")")
