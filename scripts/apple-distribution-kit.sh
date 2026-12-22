@@ -10,6 +10,16 @@ fail() {
   exit 1
 }
 
+# The kit refuses an outward `xcode run` (signing, validating, uploading) without --why: who asked, and for what.
+# The honest answer is whoever started this run.
+if [[ "${1:-} ${2:-}" == "xcode run" && " $* " != *" --why "* ]]; then
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    set -- "$@" --why "$GITHUB_ACTOR started the $GITHUB_WORKFLOW workflow, run $GITHUB_RUN_ID"
+  else
+    set -- "$@" --why "$(id -un) ran Ouro MD's packaging on $(hostname -s)"
+  fi
+fi
+
 if [[ -n "${APPLE_DISTRIBUTION_KIT_BIN:-}" ]]; then
   [[ -x "$APPLE_DISTRIBUTION_KIT_BIN" || -f "$APPLE_DISTRIBUTION_KIT_BIN" ]] \
     || fail "APPLE_DISTRIBUTION_KIT_BIN does not exist: $APPLE_DISTRIBUTION_KIT_BIN"

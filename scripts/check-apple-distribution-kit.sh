@@ -97,6 +97,15 @@ for forbidden in (
     if forbidden in package_script:
         raise SystemExit(f"scripts/package-app-store.sh must not bypass apple-distribution-kit with {forbidden!r}")
 PY
+# Plan each packaging command with the flags package-app-store.sh passes. A kit that stops accepting one fails here,
+# on a pull request, instead of in the App Store upload.
+dry_run() { "$wrapper" xcode run --mode dry-run "$@" >/dev/null || fail "the kit refused: xcode run $*"; }
+asc_auth=(--api-key KEYID --api-issuer ISSUER --p8-file-path /tmp/AuthKey_KEYID.p8 --provider-public-id PROVIDER)
+dry_run --kind codesign --identity "Example App" --path OuroMD.app --entitlements config/app-store-entitlements.plist
+dry_run --kind productbuild --identity "Example Installer" --component OuroMD.app --install-location /Applications --output OuroMD.pkg
+dry_run --kind altool-validate --package-path OuroMD.pkg "${asc_auth[@]}"
+dry_run --kind altool-upload --package-path OuroMD.pkg "${asc_auth[@]}"
+
 ./scripts/check-shell-boundary.sh
 
 echo "apple distribution kit contract ok"
