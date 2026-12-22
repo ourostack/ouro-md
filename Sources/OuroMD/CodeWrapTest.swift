@@ -64,12 +64,14 @@ final class CodeWrapTester: NSObject, WKScriptMessageHandler, WKNavigationDelega
             let clippedOK = clippedCount == 0
             let scrollOK = scrollableCount >= 1 && maxOverflow > 40
             let initialScrollOK = initialScrolledCount == 0
+            let copyOK = (body["copyPinnedCount"] as? Int) == codeBlockCount
             print("code blocks present: \(codeBlockCount) \(codeOK ? "✓" : "✗")")
             print(String(format: "page horizontal overflow: %.1fpx %@", pageOverflow, pageOK ? "✓" : "✗ (code escaped its own scroll)"))
             print("code blocks clipped by viewport: \(clippedCount) \(clippedOK ? "✓" : "✗")")
             print(String(format: "code blocks with own horizontal scroll: %d %@ (max %.1fpx)", scrollableCount, scrollOK ? "✓" : "✗", maxOverflow))
             print("code blocks initially scrolled sideways: \(initialScrolledCount) \(initialScrollOK ? "✓" : "✗")")
-            exit(codeOK && pageOK && clippedOK && scrollOK && initialScrollOK ? 0 : 1)
+            print("Copy button stays at the block's right edge when code scrolls: \(copyOK ? "✓" : "✗")")
+            exit(copyOK && codeOK && pageOK && clippedOK && scrollOK && initialScrollOK ? 0 : 1)
         }
     }
 
@@ -101,13 +103,20 @@ final class CodeWrapTester: NSObject, WKScriptMessageHandler, WKNavigationDelega
       var scrollableCount = 0;
       var initialScrolledCount = 0;
       var maxOverflow = 0;
+      var copyPinnedCount = 0;
       blocks.forEach(function (block) {
         var rect = block.getBoundingClientRect();
-        var overflow = block.scrollWidth - block.clientWidth;
+        // The code scrolls inside its box, so the box's Copy button stays put.
+        var code = block.querySelector("code") || block;
+        var overflow = code.scrollWidth - code.clientWidth;
         if (rect.left < -2 || rect.right > viewportWidth + 2) { clippedCount += 1; }
         if (overflow > 2) { scrollableCount += 1; }
-        if ((block.scrollLeft || 0) > 1) { initialScrolledCount += 1; }
+        if (code.scrollLeft > 1) { initialScrolledCount += 1; }
         if (overflow > maxOverflow) { maxOverflow = overflow; }
+        var copy = block.querySelector(".vditor-copy span");
+        code.scrollLeft = block.scrollLeft = 1e6;
+        var at = copy && copy.getBoundingClientRect();
+        if (at && at.width > 0 && at.right <= rect.right && at.right > rect.right - 40 && copy.getAttribute("aria-label") === "Copy") { copyPinnedCount += 1; }
       });
       window.webkit.messageHandlers.ouro.postMessage({
         type: "codewrap",
@@ -116,7 +125,8 @@ final class CodeWrapTester: NSObject, WKScriptMessageHandler, WKNavigationDelega
         clippedCount: clippedCount,
         scrollableCount: scrollableCount,
         initialScrolledCount: initialScrolledCount,
-        maxOverflow: maxOverflow
+        maxOverflow: maxOverflow,
+        copyPinnedCount: copyPinnedCount
       });
     })();
     """#

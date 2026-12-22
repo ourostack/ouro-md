@@ -91,22 +91,12 @@ public struct MarkdownDocumentEntity: AppEntity, Transferable {
     public let id: String
     var url: URL { URL(fileURLWithPath: id) }
 
-    // What a person asks about a document. Descriptions need the Siri AI SDK (27.3); see README, "Siri AI".
-    #if OURO_SIRI_AI_SDK || canImport(AppIntents, _version: 301.2)
-    @Property(title: "Name", description: "The document's file name, without the .md extension.")
-    public var name: String
-    @Property(title: "Folder", description: "The name of the folder the document is in.")
-    public var folder: String
-    @Property(title: "Modified", description: "When the file was last saved.")
-    public var modified: Date?
-    #else
     @Property(title: "Name")
     public var name: String
     @Property(title: "Folder")
     public var folder: String
     @Property(title: "Modified")
     public var modified: Date?
-    #endif
 
     /// The entity for the document at this path, which is what Input, MCP and the CLI call its id.
     public init(id: String) { self.init(url: URL(fileURLWithPath: id)) }

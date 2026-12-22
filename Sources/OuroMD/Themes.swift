@@ -275,7 +275,7 @@ private func editorCSS(_ p: Palette) -> String {
     /* Inline code + fenced code (Github exact). */
     .vditor-reset code:not(.hljs):not([class*="vditor-ir__marker"]){font-family:\(Fonts.mono)!important;background:\(p.inlineCodeBg)!important;border:1px solid \(p.codeBorder)!important;border-radius:3px;padding:0 2px;font-size:0.9em;color:\(p.fg);}
     .vditor-reset pre{background:\(p.codeBlockBg)!important;border:1px solid \(p.codeBorder)!important;border-radius:3px!important;margin:15px 0!important;padding:0!important;overflow-x:auto!important;max-width:100%!important;-webkit-overflow-scrolling:touch;}
-    .vditor-reset pre>code,.vditor-reset pre code.hljs{background:\(p.codeBlockBg)!important;font-family:\(Fonts.mono)!important;font-size:0.9em!important;padding:8px 10px!important;border:none!important;border-radius:3px;display:block;line-height:1.5;color:\(p.fg);min-width:100%;width:max-content;box-sizing:border-box;white-space:pre;}
+    .vditor-reset pre>code,.vditor-reset pre code.hljs{background:\(p.codeBlockBg)!important;font-family:\(Fonts.mono)!important;font-size:0.9em!important;padding:8px 10px!important;border:none!important;border-radius:3px;display:block;line-height:1.5;color:\(p.fg);overflow-x:auto;box-sizing:border-box;white-space:pre;}
 
     /* IR blocks: show only the rendered preview; hide raw source + fence
        markers until the block is focused for editing. */
