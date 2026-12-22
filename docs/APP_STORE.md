@@ -73,13 +73,25 @@ Apple-side assets needed before the first upload:
   capabilities. The current App Store entitlements are in
   `config/app-store-entitlements.plist`.
 
-## Upload from CI
+## Every version reaches the App Store
 
-Actions → **App Store upload** → Run workflow, on `main`. It runs `scripts/package-app-store.sh` on the
-`xcode-27` runner: `--validate` by default, `--upload` when the `upload` box is ticked. It doesn't submit
-for review. Uploading the same version twice fails at Apple, so bump the version first.
+Nobody uploads or submits by hand. When a change with a new version merges:
 
-It reads these repository secrets:
+1. **Release** publishes the direct download and tags the commit `v<version>`.
+2. **App Store upload** builds and uploads the same version, once CI has passed on that commit.
+3. **App Store** sends it to App Review, hourly and after each upload, and it goes live on approval. A newer version
+   replaces one still waiting; one Apple is already reviewing is left alone.
+
+A rejection, or anything else Apple refuses, opens an `app-review` issue here that says what to do. How it works:
+[the kit's manual](https://github.com/ourostack/apple-distribution-kit/blob/main/docs/manual.md#every-green-build-reaches-the-app-store).
+
+**What's New** comes from `distribution/app-store/listing.json` when its `versionString` is the version being sent, and
+otherwise reads "Fixes and improvements." Screenshots and the rest of the listing carry over from the last version.
+
+**To retry a failed upload,** run Actions → **App Store upload** on `main` with `upload` ticked. Without it, the run only
+validates. Apple refuses the same version twice.
+
+**App Store upload** reads these repository secrets:
 
 | Secret | Holds |
 |---|---|

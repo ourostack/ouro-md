@@ -1,13 +1,14 @@
 name: App Store upload
 
 # Builds the sandboxed Mac App Store package from main, signs it with the Mac App Distribution and
-# Mac Installer Distribution identities, and validates it with App Store Connect. With upload=true it
-# also uploads the build. It never submits for review: that happens in App Store Connect once the
-# build is VALID.
+# Mac Installer Distribution identities, and validates it with App Store Connect. Each version is uploaded
+# once Release has published it and CI passed on the same commit; app-store.yml then sends it to App Review.
+# By hand it validates only, or uploads with upload=true, which is how to retry an upload that failed.
 #
 # The run creates a temporary keychain, profile and API key file under RUNNER_TEMP and deletes the
 # keychain at the end, pass or fail. No signing material is printed or kept in the artifacts.
 on:
+  workflow_run: { workflows: [Release], types: [completed], branches: [main] }
   workflow_dispatch:
     inputs:
       upload:
@@ -17,20 +18,59 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: app-store-upload
   cancel-in-progress: false
 
+env:
+  COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+  UPLOAD: ${{ github.event_name == 'workflow_run' || inputs.upload }}
+
 jobs:
+  # Free, so a push that published no new version never starts the billed runner.
+  ready:
+    name: Is there a new version to upload
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      go: ${{ steps.decide.outputs.go }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then echo "go=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          version="$(./scripts/verify-release-version.sh --print)"
+          if [[ "$(git rev-parse -q --verify "v$version^{commit}")" != "$COMMIT" ]]; then
+            echo "$version was published from an earlier commit, so there is nothing new to upload."
+            exit 0
+          fi
+          ci="$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --event push --commit "$COMMIT" --limit 1 --json databaseId -q '.[0].databaseId')"
+          [[ -n "$ci" ]] || { echo "::error::CI never ran on $COMMIT, so $version was not uploaded."; exit 1; }
+          gh run watch "$ci" -R "$GITHUB_REPOSITORY" --interval 60 --exit-status > /dev/null \
+            || { echo "::error::CI failed on $COMMIT, so $version was not uploaded. Once it passes, run this workflow with upload=true."; exit 1; }
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
   package:
     name: Package for the Mac App Store
-    if: github.ref == 'refs/heads/main'
+    needs: ready
+    if: needs.ready.outputs.go == 'true'
     runs-on: xcode-27
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ env.COMMIT }}
           fetch-depth: 0
 
       - name: Select Xcode 27.2 (macOS 27.2 SDK)
@@ -126,11 +166,11 @@ jobs:
           python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); b=r.get("blockers",[]); [print("blocker:",x["code"],"-",x["message"]) for x in b]; sys.exit(1 if b else 0)' dist/app-store/readiness.json
 
       - name: Package and validate
-        if: ${{ !inputs.upload }}
+        if: env.UPLOAD != 'true'
         run: ./scripts/package-app-store.sh --validate
 
       - name: Package, validate and upload
-        if: ${{ inputs.upload }}
+        if: env.UPLOAD == 'true'
         run: ./scripts/package-app-store.sh --upload
 
       - name: Record the package
@@ -140,10 +180,10 @@ jobs:
           {
             echo "### Mac App Store package"
             echo
-            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Commit: \`$COMMIT\`"
             echo "- Version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' OuroMD.app/Contents/Info.plist) ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' OuroMD.app/Contents/Info.plist))"
             echo "- Package: \`$(basename "$pkg")\`, SHA-256 \`$(shasum -a 256 "$pkg" | cut -d' ' -f1)\`"
-            echo "- Uploaded: ${{ inputs.upload }}"
+            echo "- Uploaded: $UPLOAD"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v6

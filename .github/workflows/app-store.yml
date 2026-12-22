@@ -1,0 +1,38 @@
+name: App Store
+
+# Keeps the Mac App Store on the newest uploaded version: it goes to App Review by itself and live on approval, and
+# replaces one still waiting. A rejection, or anything else Apple refuses, opens an `app-review` issue here.
+# https://github.com/ourostack/apple-distribution-kit/blob/main/docs/manual.md#every-green-build-reaches-the-app-store
+on:
+  workflow_run: { workflows: [App Store upload], types: [completed], branches: [main] }
+  schedule: [{ cron: "23 * * * *" }] # Apple takes a while to process an upload, so the hourly run usually sends it.
+  workflow_dispatch:
+
+permissions: { contents: read, issues: write, pull-requests: read }
+
+concurrency: { group: app-store, cancel-in-progress: false }
+
+jobs:
+  release:
+    name: Send the newest version to App Review
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      # The action gives these words to any version that has none, so notes left from an older version must not reach it.
+      - name: Use the listing's What's New only for the version it names
+        run: |
+          newest="$(git tag --merged origin/main --list 'v*' --sort=-v:refname | head -1)"
+          jq --arg newest "${newest#v}" '{version: {whatsNew: (if .version.versionString == $newest then .localizations["en-US"].whatsNew else null end)}}' \
+            distribution/app-store/listing.json > "$RUNNER_TEMP/listing.json"
+      - uses: ourostack/apple-distribution-kit/app-store@main
+        with:
+          bundle-id: bot.ouro.md
+          platforms: MAC_OS
+          listing: ${{ runner.temp }}/listing.json
+          build-tags: v # Release tags each published version, and the App Store build number is that version.
+          key-id: ${{ secrets.ASC_API_KEY_ID }}
+          issuer-id: ${{ secrets.ASC_API_ISSUER_ID }}
+          key-base64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
