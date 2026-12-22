@@ -54,7 +54,7 @@ final class TableLayoutPolicyTests: XCTestCase {
         XCTAssertTrue(css.contains(".vditor-reset table td code,.vditor-reset table th code{white-space:nowrap!important;display:inline-block!important;max-width:100%!important;overflow-x:auto!important;"))
         XCTAssertTrue(css.contains(".vditor-reset pre{background:"))
         XCTAssertTrue(css.contains("overflow-x:auto!important;max-width:100%!important;"))
-        XCTAssertTrue(css.contains("min-width:100%;width:max-content;box-sizing:border-box;white-space:pre;"))
+        XCTAssertTrue(css.contains("overflow-x:auto;box-sizing:border-box;white-space:pre;}"))
         XCTAssertFalse(css.contains("display:grid!important;grid-template-columns"))
         XCTAssertFalse(css.contains("display:contents!important"))
         XCTAssertFalse(css.contains("word-break:break-word"))

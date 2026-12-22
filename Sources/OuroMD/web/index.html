@@ -121,6 +121,12 @@
     padding: 0 !important;
     width: 0 !important;
   }
+  /* An embedded picture's address is its whole base64 file. Laid out as text,
+     100 KB of it takes seconds, so it never is. */
+  .vditor-ir__node[data-type="img"]:has(> img[src^="data:"]) > .vditor-ir__marker--link { display: none; }
+  /* An image that can't load shows its [description] instead of a broken icon. */
+  .vditor-ir__node[data-type="img"] > img.ouro-image-missing { display: none; }
+  .vditor-ir__node[data-type="img"]:has(> img.ouro-image-missing) > .vditor-ir__marker--bracket { display: inline; width: auto; height: auto; }
   .vditor-preview__action {
     position: sticky;
     top: var(--ouro-header-inset,0px);

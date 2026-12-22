@@ -4,11 +4,14 @@ public enum OuroMDRelease {
     public static let appName = "Ouro MD"
     public static let bundleIdentifier = "bot.ouro.md"
     public static let repository = "ourostack/ouro-md"
-    public static let version = "0.9.165"
+    public static let version = "0.9.166"
     public static let userAgent = "OuroMD/\(version)"
-    public static let releaseDate = "2026-12-08"
+    public static let releaseDate = "2026-12-22"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "Pasting from Teams, mail or a web page no longer freezes the editor when the text includes large pictures, and picture emoji arrive as real emoji.",
+        "The Copy button on a code block stays in place while long lines scroll beneath it.",
+        "A picture that can't load shows its description instead of a broken icon.",
         "Anonymous usage telemetry in direct-download builds is now off by default (opt-in under Settings > Telemetry), and App Store builds remain strictly telemetry-off.",
         "Ouro MD now uses the latest shared Ouro app shell.",
         "Release verification no longer fails when macOS keeps the installer disk image busy after the checks pass.",

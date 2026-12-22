@@ -23,7 +23,7 @@ place — switch themes live, and read the same document four different ways.
 
 **Agents:** `"/Applications/Ouro MD.app/Contents/MacOS/ouro-md" --mcp --root <folder>` serves a folder of Markdown to an agent over MCP ([how](#siri-shortcuts-and-agents)).
 
-> **Status:** v0.9.165. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
+> **Status:** v0.9.166. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
 
 ---
 
@@ -305,10 +305,11 @@ It needs the direct-download app; the App Store build is sandboxed. Decisions an
 
 ### Siri AI
 
-The Siri AI Developer Preview needs the Xcode 27.3 beta SDK. Until Ouro MD builds with it, two things compile to
-nothing, behind `#if OURO_SIRI_AI_SDK || canImport(AppIntents, _version: 301.2)`: the intents' `ToolIntent`
-conformances (so Siri can call them as tools) and the descriptions on the document's properties. Once CI's image has
-27.3, move `intent.tool` and `entity.property-description` to `hold` in `config/xray-expected.json`.
+The Siri AI Developer Preview needs the Xcode 27.3 SDK. Until CI builds with it, the intents' `ToolIntent`
+conformances (so Siri can call them as tools) compile to nothing there, behind
+`#if OURO_SIRI_AI_SDK || canImport(AppIntents, _version: 301.2)`. Once CI's image has 27.3, move `intent.tool` to
+`hold` in `config/xray-expected.json`. The document's properties have no descriptions: that initializer runs only on
+macOS 27.3, and Ouro MD supports macOS 15.
 
 ## Architecture
 

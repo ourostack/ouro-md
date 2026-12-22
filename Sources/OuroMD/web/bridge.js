@@ -1222,11 +1222,34 @@
     attempt();
   }
 
+  // Lute reads every byte it converts, about 1 s per MB, on each paste, edit and
+  // save. It never needs an embedded picture's base64, so it gets a short token
+  // in its place and the picture goes back into what it returns.
+  function keepPicturesOutOf(engine) {
+    Object.keys(engine).forEach(function (name) {
+      var convert = engine[name];
+      if (typeof convert !== "function" || convert.ouroWrapped) { return; }
+      engine[name] = function (text) {
+        var pictures = [], args = Array.from(arguments);
+        if (typeof text === "string") {
+          args[0] = text.replace(/(;base64,)([A-Za-z0-9+\/=]{1024,})/g, function (all, head, data) {
+            return head + "ouroPicture" + (pictures.push(data) - 1) + "x";
+          });
+        }
+        var out = convert.apply(this, args);
+        if (!pictures.length || typeof out !== "string") { return out; }
+        return out.replace(/(;base64,)ouroPicture(\d+)x/g, function (token, head, i) { return pictures[i] ? head + pictures[i] : token; });
+      };
+      engine[name].ouroWrapped = true;
+    });
+  }
+
   function create() {
     ready = false;
     document.body.classList.toggle("ouro-source-mode", state.mode === "sv");
     vditor = new Vditor("editor", {
       cdn: "vditor",
+      lang: "en_US",
       mode: state.mode,
       value: state.value,
       placeholder: "Start writing — Markdown renders as you type.",
@@ -1260,6 +1283,8 @@
       },
       after: function () {
         ready = true;
+        keepPicturesOutOf(window.Lute);
+        keepPicturesOutOf(vditor.vditor.lute);
         applyHeaderFlowPadding();
         attachImageHandlers();
         installEditorQOL();
@@ -1304,6 +1329,11 @@
     });
     el.addEventListener("focusin", function () {
       document.body.classList.remove("ouro-editor-blurred");
+    });
+    ["load", "error"].forEach(function (type) {
+      el.addEventListener(type, function (e) {
+        if (e.target.tagName === "IMG") { e.target.classList.toggle("ouro-image-missing", type === "error"); }
+      }, true);
     });
     attachCopyEnrichment();
     // Resolve relative image paths against the open document's folder so
@@ -2088,6 +2118,31 @@
     }
   }
 
+  // Rich text copied from chat, mail and web pages: emoji sent as pictures become
+  // characters, a blob: picture (it exists only in the app it came from) becomes
+  // its description, and a span's hover title goes, because Lute writes it into
+  // the file as an inline memo.
+  function pasteCleaned(e, dt) {
+    if (e.ouroCleaned) { return; }
+    var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
+    var pictures = Array.from(body.querySelectorAll("img")).filter(function (img) {
+      return /^blob:/.test(img.getAttribute("src")) || (img.alt && /\/Emoji$/.test(img.getAttribute("itemtype"))) ||
+        /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
+    });
+    var titled = body.querySelectorAll("span[title]");
+    if (!pictures.length && !titled.length) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });
+    titled.forEach(function (span) { span.removeAttribute("title"); });
+    var clean = new DataTransfer();
+    clean.setData("text/html", body.innerHTML);
+    clean.setData("text/plain", dt.getData("text/plain"));
+    var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
+    paste.ouroCleaned = true;
+    e.target.dispatchEvent(paste);
+  }
+
   function onTransfer(e) {
     var dt = e.clipboardData || e.dataTransfer;
     if (!dt) { return; }
@@ -2102,7 +2157,10 @@
         return;
       }
     }
-    if (!dt.files || dt.files.length === 0) { return; }
+    if (!dt.files || dt.files.length === 0) {
+      if (e.type === "paste") { pasteCleaned(e, dt); }
+      return;
+    }
     var imgs = [];
     for (var i = 0; i < dt.files.length; i++) {
       var f = dt.files[i];

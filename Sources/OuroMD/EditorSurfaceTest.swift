@@ -68,16 +68,20 @@ final class EditorSurfaceTester: NSObject {
             let printOK = verifyPrintDryRun()
             let pdfOK = await verifyPDFExport()
             let sharedPDFOK = try await verifySharedPDFJourney()
+            // Last, because it leaves unsaved edits: the recovery check rewrites the
+            // file, and with unsaved edits the app stops to ask which version to keep.
+            let richPasteOK = await verifyRichPaste()
 
             print("markdown file drop classification: \(dropFileOK ? "ok" : "FAIL")")
             print("image paste data-uri insertion: \(imagePasteOK ? "ok" : "FAIL")")
             print("image drop data-uri insertion: \(imageDropOK ? "ok" : "FAIL")")
+            print("rich chat paste with embedded picture: \(richPasteOK ? "ok" : "FAIL")")
             print("web content recovery reload: \(recoveryOK ? "ok" : "FAIL")")
             print("html exports all themes: \(htmlOK ? "ok" : "FAIL")")
             print("print dry-run operation: \(printOK ? "ok" : "FAIL")")
             print("pdf export probe: \(pdfOK ? "ok" : "FAIL")")
             print("shared print layout controls, export and cancellation: \(sharedPDFOK ? "ok" : "FAIL")")
-            return dropFileOK && imagePasteOK && imageDropOK && recoveryOK && htmlOK && printOK && pdfOK && sharedPDFOK
+            return dropFileOK && imagePasteOK && imageDropOK && richPasteOK && recoveryOK && htmlOK && printOK && pdfOK && sharedPDFOK
         } catch {
             FileHandle.standardError.write(Data("editorsurfacetest: \(error.localizedDescription)\n".utf8))
             return false
@@ -525,6 +529,22 @@ final class EditorSurfaceTester: NSObject {
         return after.count > before.count
     }
 
+    /// Pastes a chat message as Teams copies it: a picture-emoji, a 1 MB embedded
+    /// picture and a picture only Teams can open. Before #115 this blocked the
+    /// editor for minutes.
+    private func verifyRichPaste() async -> Bool {
+        let start = Date()
+        _ = await evaluate(Self.richPasteScript)
+        guard await waitForMarkdown(containing: "chat paste end", timeout: 8) else { return false }
+        _ = await evaluate("document.body.offsetHeight")
+        try? await Task.sleep(for: .seconds(1))
+        let settled = await evaluate("document.body.offsetHeight") != nil && Date().timeIntervalSince(start) < 10
+        let pasted = (await markdownValue()) ?? ""
+        return settled && pasted.contains("Nice 🙂 work") && pasted.contains("diagram here")
+            && !pasted.contains("blob:") && !pasted.contains("Smile")
+            && pasted.contains(String(repeating: "A", count: 1_000_000)) && !pasted.contains("ouroPicture")
+    }
+
     private func verifyCrashRecovery() async throws -> Bool {
         try Self.recoveredMarkdown.write(to: markdownFile, atomically: true, encoding: .utf8)
         coordinator.webViewWebContentProcessDidTerminate(webView)
@@ -751,6 +771,21 @@ final class EditorSurfaceTester: NSObject {
         })();
         """
     }
+
+    private static let richPasteScript = #"""
+    (function () {
+      var target = document.querySelector("#editor .vditor-ir .vditor-reset");
+      target.focus();
+      getSelection().selectAllChildren(target);
+      getSelection().collapseToEnd();
+      var dt = new DataTransfer();
+      dt.setData("text/plain", "chat");
+      dt.setData("text/html", '<p>Nice <span title="Smile"><img alt="🙂" itemtype="http://schema.skype.com/Emoji" src="https://statics.example.invalid/smile.png"></span> work</p>' +
+        '<p><img alt="diagram" src="blob:https://teams.example.invalid/1"> here</p>' +
+        '<p><img alt="photo" src="data:image/png;base64,iVBORw0KGgo' + "A".repeat(1000000) + '"></p><p>chat paste end</p>');
+      target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+    })();
+    """#
 
     private static let initialMarkdown = """
     # Surface Probe
