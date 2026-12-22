@@ -85,8 +85,8 @@ Nobody uploads or submits by hand. When a change with a new version merges:
 A rejection, or anything else Apple refuses, opens an `app-review` issue here that says what to do. How it works:
 [the kit's manual](https://github.com/ourostack/apple-distribution-kit/blob/main/docs/manual.md#every-green-build-reaches-the-app-store).
 
-**What's New** comes from `distribution/app-store/listing.json` when its `versionString` is the version being sent, and
-otherwise reads "Fixes and improvements." Screenshots and the rest of the listing carry over from the last version.
+**What's New** comes from `version.whatsNew` in `distribution/app-store/listing.json` when `versionString` beside it is
+the version being sent, and otherwise reads "Fixes and improvements." Screenshots and the rest of the listing carry over from the last version.
 
 **To retry a failed upload,** run Actions → **App Store upload** on `main` with `upload` ticked. Without it, the run only
 validates. Apple refuses the same version twice.

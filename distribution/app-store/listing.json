@@ -5,6 +5,7 @@
   "platform": "MAC_OS",
   "version": {
     "versionString": "0.9.166",
+    "whatsNew": "Pasting a chat message that includes large pictures no longer freezes the editor. Emoji that were copied as pictures arrive as emoji.\n\nIn a code block, the Copy button stays put while you scroll a long line. A picture that can't load shows its description.\n\nIn the command palette (Shift-Command-P), the arrow keys move through the commands and Return runs the one you picked.\n\nAdd to Markdown Document and Replace Markdown Document are now in the Edit menu, as well as in Shortcuts.",
     "copyright": "Copyright © 2026 Ari Mendelow",
     "releaseType": "AFTER_APPROVAL"
   },
@@ -25,7 +26,7 @@
       "promotionalText": "Your agent rewrote the file while you were reading it. Ouro MD marks the passages that changed and keeps your place, so you only reread what's new.",
       "supportUrl": "https://github.com/ourostack/ouro-md/issues",
       "marketingUrl": "https://ouroboros.bot/ouro-md/",
-      "whatsNew": "Pasting a chat message that includes large pictures no longer freezes the editor. Emoji that were copied as pictures arrive as emoji.\n\nIn a code block, the Copy button stays put while you scroll a long line. A picture that can't load shows its description.\n\nIn the command palette (Shift-Command-P), the arrow keys move through the commands and Return runs the one you picked.\n\nAdd to Markdown Document and Replace Markdown Document are now in the Edit menu, as well as in Shortcuts."
+      "whatsNew": null
     }
   },
   "screenshots": {
