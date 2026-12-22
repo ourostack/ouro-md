@@ -114,6 +114,8 @@ final class CodeWrapTester: NSObject, WKScriptMessageHandler, WKNavigationDelega
         if (code.scrollLeft > 1) { initialScrolledCount += 1; }
         if (overflow > maxOverflow) { maxOverflow = overflow; }
         var copy = block.querySelector(".vditor-copy span");
+        // Vditor shows the button only while the pointer is over the block.
+        if (copy) { copy.parentElement.style.display = "block"; }
         code.scrollLeft = block.scrollLeft = 1e6;
         var at = copy && copy.getBoundingClientRect();
         if (at && at.width > 0 && at.right <= rect.right && at.right > rect.right - 40 && copy.getAttribute("aria-label") === "Copy") { copyPinnedCount += 1; }
