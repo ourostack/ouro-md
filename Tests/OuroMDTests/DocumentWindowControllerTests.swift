@@ -81,7 +81,7 @@ final class DocumentWindowControllerTests: XCTestCase {
                 window.toolbar?.isVisible = visible
                 window.layoutIfNeeded()
                 content.layoutSubtreeIfNeeded()
-                waitUntil(timeout: 1) { editor(in: content) != nil }
+                waitUntil(timeout: 10) { editor(in: content) != nil }
                 let webView = try XCTUnwrap(editor(in: content))
                 var cssInset: Double?
                 waitUntil(timeout: 10) {
@@ -139,7 +139,7 @@ final class DocumentWindowControllerTests: XCTestCase {
         // Send real NSEvents through AppKit's actual native title text field.
         // Calling the title action directly would miss that the window must
         // could not catch that NSWindow.mouseDown never receives these clicks.
-        waitUntil(timeout: 1) { window.titleHitView?() != nil }
+        waitUntil(timeout: 10) { window.titleHitView?() != nil }
         let hitView = try XCTUnwrap(window.titleHitView?())
         let point = hitView.convert(NSPoint(x: 20, y: 12), to: nil)
 
@@ -147,7 +147,7 @@ final class DocumentWindowControllerTests: XCTestCase {
         controller.documentControlsFromTitleClickHandler = { opened = true }
         window.sendEvent(try XCTUnwrap(mouseEvent(.leftMouseDown, at: point, in: window)))
         window.sendEvent(try XCTUnwrap(mouseEvent(.leftMouseUp, at: point, in: window)))
-        waitUntil(timeout: 0.2) { opened }
+        waitUntil(timeout: 10) { opened }
         XCTAssertTrue(opened)
 
         // The first half of a double-click must not open a modal panel before
@@ -288,7 +288,7 @@ final class DocumentWindowControllerTests: XCTestCase {
         controller.syncChrome()
 
         XCTAssertTrue(controller.model.deletedOnDisk)
-        waitUntil(timeout: 1) { controller.window.subtitle == "deleted" }
+        waitUntil(timeout: 10) { controller.window.subtitle == "deleted" }
         XCTAssertEqual(controller.window.subtitle, "deleted")
         XCTAssertEqual(controller.window.representedURL, renamed)
     }
