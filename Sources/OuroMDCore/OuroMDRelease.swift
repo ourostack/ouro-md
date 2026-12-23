@@ -4,7 +4,7 @@ public enum OuroMDRelease {
     public static let appName = "Ouro MD"
     public static let bundleIdentifier = "bot.ouro.md"
     public static let repository = "ourostack/ouro-md"
-    public static let version = "0.9.167"
+    public static let version = "0.9.168"
     public static let userAgent = "OuroMD/\(version)"
     public static let releaseDate = "2026-12-22"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
