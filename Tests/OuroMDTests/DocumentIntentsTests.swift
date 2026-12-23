@@ -24,6 +24,7 @@ private final class FakeWorkspace: MarkdownDocumentWorkspace {
     var refuseEdits: DocumentIntentError?
     func replaceMarkdown(_ markdown: String, in url: URL) async throws {
         if let refuseEdits { throw refuseEdits }
+        guard isReadable(url) else { throw DocumentIntentError.unreadable(url.lastPathComponent) }  // as both real workspaces do
         replacements.append((url, markdown))
         documents[url] = markdown
     }
