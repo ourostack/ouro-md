@@ -6,7 +6,7 @@ import OuroMDCore
 /// Ouro MD's MCP door: `ouro-md --mcp --root <folder>` serves the Model Context Protocol on stdin and stdout
 /// (newline-delimited JSON-RPC 2.0), so agents can list, read, add to and replace the Markdown documents under the
 /// folders it was given. The tools call `DocumentActions`, the same code the App Intents run, so Siri and an agent get
-/// the same results and the same confirmation rule. It follows Ouro AX for web's `ax-mcp`: a description, schema and
+/// the same results and the same errors. It follows Ouro AX for web's `ax-mcp`: a description, schema and
 /// effect annotations on every tool, calls checked before they run, errors as `OuroAX.Problem`, and results cut to a
 /// size an agent's context can hold.
 @MainActor
@@ -126,7 +126,7 @@ final class OuroMDMCPServer {
                 "protocolVersion": Self.protocolVersions.first { $0 == asked } ?? Self.protocolVersions[0],
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": "ouro-md", "version": version],
-                "instructions": "Ouro MD's Markdown documents under \(roots.map(\.path).joined(separator: ", ")), and nothing else. List and read freely. append_to_document adds to the end of a file. replace_document overwrites a whole file, so it needs the person's yes first (confirmed: true). An open Ouro MD window picks up each change. Every error has a fix: what to send instead.",
+                "instructions": "Ouro MD's Markdown documents under \(roots.map(\.path).joined(separator: ", ")), and nothing else. List and read freely. append_to_document adds to the end of a file. replace_document overwrites a whole file with no undo, so read it first. An open Ouro MD window picks up each change. Every error has a fix: what to send instead.",
             ])
         case "ping":
             return ok([:])
@@ -250,19 +250,8 @@ final class OuroMDMCPServer {
         return ["content": [["type": "text", "text": shown]], "structuredContent": Self.structured(output), "isError": false]
     }
 
-    /// Replace overwrites every line, so an agent only prepares it: until `confirmed` is true, nothing changes and the
-    /// answer says what to ask the person.
     private func replace(_ arguments: [String: Any]) async throws -> [String: Any] {
-        let markdown = arguments["markdown"] as! String
-        let reference = arguments["document"] as! String
-        guard arguments["confirmed"] as? Bool == true else {
-            let url = try DocumentActionHandlers.locate(reference, in: workspace)
-            let asking = await DocumentActions.replace(with: markdown, in: url, confirmed: false, in: workspace)
-            if asking.state == .refused || asking.state == .failed { throw asking.error ?? OuroAX.Problem(code: "failed", exit: 1, thing: "replace_document", problem: asking.summary, fix: "Try again") }
-            let output = ReplaceDocumentOutput(state: asking.state.rawValue, summary: asking.summary, checked: nil, next: asking.human?.resume.command)
-            return Self.outcomeResult(state: output.state, summary: output.summary, checked: nil, next: output.next, fields: output, why: asking.human?.reason)
-        }
-        let output = try await ReplaceDocumentAction.run(.init(markdown: markdown, document: reference, confirmed: true))
+        let output = try await ReplaceDocumentAction.run(.init(markdown: arguments["markdown"] as! String, document: arguments["document"] as! String))
         return Self.outcomeResult(state: output.state, summary: output.summary, checked: output.checked, next: output.next, fields: output)
     }
 
@@ -271,9 +260,8 @@ final class OuroMDMCPServer {
     }
 
     /// An action's result for an agent: the sentence, how it was checked, and what to call next.
-    static func outcomeResult<Output: Encodable>(state: String, summary: String, checked: String?, next: String?, fields: Output, why: String? = nil) -> [String: Any] {
+    static func outcomeResult<Output: Encodable>(state: String, summary: String, checked: String?, next: String?, fields: Output) -> [String: Any] {
         var lines = [summary]
-        if let why { lines.append(why + ".") }
         if let checked { lines.append("Checked: \(checked).") }
         if let next { lines.append("Next: \(next)") }
         return ["content": [["type": "text", "text": lines.joined(separator: "\n")]], "structuredContent": structured(fields), "isError": false]

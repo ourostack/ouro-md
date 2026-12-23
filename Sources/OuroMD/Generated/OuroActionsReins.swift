@@ -41,7 +41,7 @@ extension ReinsAction {
         ReinsAction("appendToDocument", "Add to Markdown Document", input: AppendToDocumentInput.self) { input in _ = try await AppendToDocumentAction.run(input) }
     }
 
-    /// Replace Markdown Document: Replace a document's whole Markdown, as one undoable edit, after you confirm.
+    /// Replace Markdown Document: Replace a document's whole Markdown. In an open window it's one undoable edit.
     public static func replaceDocument() -> ReinsAction {
         ReinsAction("replaceDocument", "Replace Markdown Document", input: ReplaceDocumentInput.self) { input in _ = try await ReplaceDocumentAction.run(input) }
     }

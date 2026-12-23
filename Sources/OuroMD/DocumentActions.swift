@@ -59,38 +59,12 @@ enum DocumentActions {
         return await write(appending(addition, to: current), to: target, action: "append", verb: "Added to", in: workspace)
     }
 
-    /// Replaces the document's whole Markdown, as one undoable edit when it is open. Until `confirmed`, it only asks:
-    /// the outcome is `needs-human`, because replacing discards text the person may want.
-    static func replace(with markdown: String, in url: URL?, confirmed: Bool, in workspace: MarkdownDocumentWorkspace) async -> OuroAX.Outcome {
-        let target: URL
+    /// Replaces the document's whole Markdown, as one undoable edit when it is open.
+    static func replace(with markdown: String, in url: URL?, in workspace: MarkdownDocumentWorkspace) async -> OuroAX.Outcome {
         switch resolve(url, in: workspace) {
         case .failure(let error): return refused("replace", error)
-        case .success(let found): target = found
+        case .success(let target): return await write(markdown, to: target, action: "replace", verb: "Replaced", in: workspace)
         }
-        guard confirmed else {
-            // Ask only about a document that can be replaced, so the person isn't asked and then refused.
-            guard await workspace.markdown(for: target) != nil else {
-                return refused("replace", .unreadable(target.lastPathComponent), target: target)
-            }
-            return OuroAX.Outcome(
-                action: "replace",
-                state: .needsHuman,
-                summary: "Replacing \(name(of: target)) discards its current text, so the person confirms first.",
-                target: ref(target),
-                human: .init(
-                    reason: "Replace overwrites all of \(name(of: target)); only the person can say that is what they want",
-                    resume: .init(resumeReplace(target, markdown), why: "run it again once the person has confirmed")
-                )
-            )
-        }
-        return await write(markdown, to: target, action: "replace", verb: "Replaced", in: workspace)
-    }
-
-    /// The call that does the replace once the person has said yes: the same arguments with `confirmed: true`. Long
-    /// Markdown is not repeated; the agent sends what it sent before.
-    static func resumeReplace(_ target: URL, _ markdown: String) -> String {
-        let text = markdown.count <= 2_000 ? json(markdown) : "<the same Markdown as before>"
-        return "replace_document {\"document\": \(json(target.path)), \"markdown\": \(text), \"confirmed\": true}"
     }
 
     /// Joins with one blank line, as a new paragraph, and ends with a newline.

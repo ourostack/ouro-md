@@ -24,7 +24,7 @@
     "entity.ids-resolve": "behaviour stage: needs an Apple Development certificate in CI (error 800 when ad-hoc signed)",
     "entity.transfer-round-trip": "behaviour stage: needs an Apple Development certificate in CI (error 800 when ad-hoc signed)",
     "annotation.onscreen": "behaviour stage: needs an Apple Development certificate in CI (error 800 when ad-hoc signed), and an open document on screen",
-    "intent.confirms-what-others-see": "a person: Replace asks first (requestConfirmation; unit-tested), to be seen in Shortcuts and Siri",
+    "intent.confirms-what-others-see": "a person: no intent sends, shares or posts; the report lists Replace by its title, and it changes only the person's own file",
     "intent.reads-in-shortcuts": "a person: read each intent's summary in the Shortcuts action library",
     "entity.private-properties": "a person: name, folder and modified date are not sensitive; to be reviewed",
     "entity.display-representation": "a person: check the document's title, folder and icon in Spotlight and Shortcuts",

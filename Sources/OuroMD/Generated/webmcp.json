@@ -76,7 +76,7 @@
     {
       "name": "replace_document",
       "title": "Replace Markdown Document",
-      "description": "Replaces a document's whole Markdown. It overwrites every line, so it asks first: without confirmed: true it changes nothing and says what to ask the person. Send confirmed: true only after the person has said yes.",
+      "description": "Replaces a document's whole Markdown and saves it. It overwrites every line of this file and no other, and there is no undo, so read it first and keep what should stay. Returns the outcome, checked by reading the document back.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -87,10 +87,6 @@
           "document": {
             "type": "string",
             "description": "The document: its name as list_documents shows it (\"Plan\"), or its path, absolute or relative to a served folder."
-          },
-          "confirmed": {
-            "type": "boolean",
-            "description": "true once the person has confirmed replacing this document; leave it out to ask."
           }
         },
         "required": [
@@ -101,10 +97,7 @@
       },
       "annotations": {
         "readOnlyHint": false,
-        "consequentialHint": true
-      },
-      "_meta": {
-        "ouro.bot/confirm": "Replace a document's whole Markdown, as one undoable edit, after you confirm."
+        "consequentialHint": false
       }
     },
     {

@@ -53,8 +53,8 @@
     },
     {
       "name": "replace",
-      "summary": "Replaces a document's whole Markdown. It overwrites every line, so it asks first: without confirmed: true it changes nothing and says what to ask the person. Send confirmed: true only after the person has said yes.",
-      "effect": "others",
+      "summary": "Replaces a document's whole Markdown and saves it. It overwrites every line of this file and no other, and there is no undo, so read it first and keep what should stay. Returns the outcome, checked by reading the document back.",
+      "effect": "private",
       "flags": {
         "markdown": {
           "type": "string",
@@ -65,10 +65,6 @@
           "type": "string",
           "description": "The document: its name as list_documents shows it (\"Plan\"), or its path, absolute or relative to a served folder.",
           "required": true
-        },
-        "confirmed": {
-          "type": "boolean",
-          "description": "true once the person has confirmed replacing this document; leave it out to ask."
         }
       },
       "output": "{ state, summary, checked, next }"

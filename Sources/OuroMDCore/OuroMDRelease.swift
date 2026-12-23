@@ -9,6 +9,7 @@ public enum OuroMDRelease {
     public static let releaseDate = "2026-12-22"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "Replace Markdown Document now runs straight away from Siri, Shortcuts and agents, without a second question. The Edit menu still asks.",
         "Pasting from Teams, mail or a web page no longer freezes the editor when the text includes large pictures, and picture emoji arrive as real emoji.",
         "The Copy button on a code block stays in place while long lines scroll beneath it.",
         "A picture that can't load shows its description instead of a broken icon.",

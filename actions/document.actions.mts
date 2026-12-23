@@ -70,22 +70,22 @@ export const appendToDocument = defineAction({
 
 export const replaceDocument = defineAction({
   id: "replace_document",
-  consent: "consequential",
+  consent: "write",
+  destructive: true,
   label: "Replace Markdown Document",
-  description: "Replace a document's whole Markdown, as one undoable edit, after you confirm.",
-  agent: "Replaces a document's whole Markdown. It overwrites every line, so it asks first: without confirmed: true it changes nothing and says what to ask the person. Send confirmed: true only after the person has said yes.",
+  description: "Replace a document's whole Markdown. In an open window it's one undoable edit.",
+  agent: "Replaces a document's whole Markdown and saves it. It overwrites every line of this file and no other, and there is no undo, so read it first and keep what should stay. Returns the outcome, checked by reading the document back.",
   input: {
     markdown: field.string({ label: "Markdown", description: "The Markdown that becomes the document's whole text." }),
-    // Required, unlike the other actions: a person who confirms replacing a document confirms that document, even if
-    // another window comes forward while they answer.
+    // Required, unlike the other actions: overwriting is for the document that was named, not whichever window is in
+    // front by then.
     document: document("The document: its name as list_documents shows it (\"Plan\"), or its path, absolute or relative to a served folder.", false),
-    confirmed: field.boolean({ label: "Confirmed", description: "true once the person has confirmed replacing this document; leave it out to ask.", optional: true, protocolOnly: true }),
   },
   output: {
-    state: field.string({ label: "State", description: "done, uncertain when the text read back differs beyond Markdown formatting, or needs-human until the person confirms." }),
-    summary: field.string({ label: "Summary", description: "What happened, or what to ask the person, in a sentence." }),
-    checked: field.string({ label: "Checked", description: "How the result was checked.", optional: true }),
-    next: field.string({ label: "Next", description: "The call to make once the person has said yes, or after an uncertain edit.", optional: true }),
+    state: field.string({ label: "State", description: "done, or uncertain when the text read back differs beyond Markdown formatting." }),
+    summary: field.string({ label: "Summary", description: "What happened, in a sentence." }),
+    checked: field.string({ label: "Checked", description: "How the result was checked: the document was read back after the edit." }),
+    next: field.string({ label: "Next", description: "The call to make next, when the outcome is uncertain.", optional: true }),
   },
   cli: "replace",
 });
