@@ -92,8 +92,7 @@ final class MCPServerTests: XCTestCase {
             let annotations = try XCTUnwrap(tool["annotations"] as? [String: Any], name)
             XCTAssertNotNil(annotations["readOnlyHint"] as? Bool, name)
             XCTAssertNotNil(annotations["destructiveHint"] as? Bool, name)
-            // A consequential action is the one declared open-world; every other tool stays inside the documents.
-            XCTAssertEqual(annotations["openWorldHint"] as? Bool, name == "replace_document", name)
+            XCTAssertEqual(annotations["openWorldHint"] as? Bool, false, "\(name) stays inside the documents")
         }
         func hints(_ name: String) -> (Bool, Bool) {
             let a = byName[name]!["annotations"] as! [String: Any]
@@ -194,16 +193,12 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(try disk("trips/Harbor.markdown"), "harbor\r\n\r\ndock\r\n", "keeps CRLF")
     }
 
-    func testReplaceNeedsThePersonsConfirmation() async throws {
-        let asked = try await call("replace_document", ["document": "Plan", "markdown": "# Gone\n"])
-        XCTAssertEqual(asked["isError"] as? Bool, false)
-        XCTAssertEqual(structured(asked)["state"] as? String, "needs-human")
-        XCTAssertTrue(text(asked).contains("\"confirmed\": true"), text(asked))
-        XCTAssertEqual(try disk("Plan.md"), "# Plan\n\nShip it.\n")
-
-        let done = try await call("replace_document", ["document": "Plan", "markdown": "# New plan\n", "confirmed": true])
-        XCTAssertEqual(structured(done)["state"] as? String, "done")
+    func testReplaceOverwritesTheNamedFileAndNoOther() async throws {
+        let done = try await call("replace_document", ["document": "Plan", "markdown": "# New plan\n"])
+        XCTAssertEqual(done["isError"] as? Bool, false)
+        XCTAssertEqual(structured(done)["state"] as? String, "done", text(done))
         XCTAssertEqual(try disk("Plan.md"), "# New plan\n")
+        XCTAssertEqual(try disk("trips/Harbor.markdown"), "harbor\r\n")
     }
 
     func testServeAnswersOneLinePerRequest() async throws {
@@ -229,16 +224,6 @@ final class MCPServerTests: XCTestCase {
         XCTAssertThrowsError(try OuroMDMCPServer.roots(from: ["--mcp"], cwd: root)) { error in
             XCTAssertTrue("\(error)".contains("Fix: ouro-md --mcp --root"), "\(error)")
         }
-    }
-
-    func testTheResumeCallFromNeedsHumanWorksAsSent() async throws {
-        let asked = try await call("replace_document", ["document": "Plan", "markdown": "# Kept\n"])
-        let command = try XCTUnwrap(structured(asked)["next"] as? String)
-        XCTAssertTrue(command.hasPrefix("replace_document "), command)
-        let arguments = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(command.dropFirst("replace_document ".count).utf8)) as? [String: Any])
-        let done = try await call("replace_document", arguments)
-        XCTAssertEqual(structured(done)["state"] as? String, "done", text(done))
-        XCTAssertEqual(try disk("Plan.md"), "# Kept\n")
     }
 
     func testLinesSplitOnlyAtNewlineBytes() async throws {

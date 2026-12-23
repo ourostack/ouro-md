@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.15.4",
+  "generator": "ouro-actions 1.16.0",
   "set": "document",
   "tools": [
     {
@@ -159,7 +159,7 @@
     {
       "name": "replace_document",
       "title": "Replace Markdown Document",
-      "description": "Replaces a document's whole Markdown. It overwrites every line, so it asks first: without confirmed: true it changes nothing and says what to ask the person. Send confirmed: true only after the person has said yes.",
+      "description": "Replaces a document's whole Markdown and saves it. It overwrites every line of this file and no other, and there is no undo, so read it first and keep what should stay. Returns the outcome, checked by reading the document back.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -170,10 +170,6 @@
           "document": {
             "type": "string",
             "description": "The document: its name as list_documents shows it (\"Plan\"), or its path, absolute or relative to a served folder."
-          },
-          "confirmed": {
-            "type": "boolean",
-            "description": "true once the person has confirmed replacing this document; leave it out to ask."
           }
         },
         "required": [
@@ -185,34 +181,32 @@
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
-        "openWorldHint": true
-      },
-      "_meta": {
-        "ouro.bot/confirm": "Replace a document's whole Markdown, as one undoable edit, after you confirm."
+        "openWorldHint": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
           "state": {
             "type": "string",
-            "description": "done, uncertain when the text read back differs beyond Markdown formatting, or needs-human until the person confirms."
+            "description": "done, or uncertain when the text read back differs beyond Markdown formatting."
           },
           "summary": {
             "type": "string",
-            "description": "What happened, or what to ask the person, in a sentence."
+            "description": "What happened, in a sentence."
           },
           "checked": {
             "type": "string",
-            "description": "How the result was checked."
+            "description": "How the result was checked: the document was read back after the edit."
           },
           "next": {
             "type": "string",
-            "description": "The call to make once the person has said yes, or after an uncertain edit."
+            "description": "The call to make next, when the outcome is uncertain."
           }
         },
         "required": [
           "state",
-          "summary"
+          "summary",
+          "checked"
         ],
         "additionalProperties": false
       }

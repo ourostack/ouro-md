@@ -30,10 +30,8 @@ enum DocumentActionHandlers {
             return AppendToDocumentOutput(state: outcome.state.rawValue, summary: outcome.summary, checked: outcome.postcondition.how, next: outcome.next.first?.command)
         }
         ReplaceDocumentAction.perform = { input in
-            // The door has already asked the person (the intent's confirmation, the menu's alert, the MCP call's
-            // `confirmed`), so this replaces.
             let workspace = try liveWorkspace()
-            let outcome = try checked(await DocumentActions.replace(with: input.markdown, in: try locate(input.document, in: workspace), confirmed: true, in: workspace))
+            let outcome = try checked(await DocumentActions.replace(with: input.markdown, in: try locate(input.document, in: workspace), in: workspace))
             return ReplaceDocumentOutput(state: outcome.state.rawValue, summary: outcome.summary, checked: outcome.postcondition.how, next: outcome.next.first?.command)
         }
         OpenDocumentAction.perform = { input in

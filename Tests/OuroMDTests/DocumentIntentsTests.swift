@@ -24,6 +24,7 @@ private final class FakeWorkspace: MarkdownDocumentWorkspace {
     var refuseEdits: DocumentIntentError?
     func replaceMarkdown(_ markdown: String, in url: URL) async throws {
         if let refuseEdits { throw refuseEdits }
+        guard isReadable(url) else { throw DocumentIntentError.unreadable(url.lastPathComponent) }  // as both real workspaces do
         replacements.append((url, markdown))
         documents[url] = markdown
     }
@@ -114,7 +115,7 @@ final class DocumentIntentsTests: XCTestCase {
     }
 
     func testReplaceGoesToTheDocumentNamedEvenIfAnotherWindowComesForward() async throws {
-        // The intent's document is required: the person confirms that document, not whichever is in front by then.
+        // The document is required: Replace overwrites the one that was named, not whichever is in front by then.
         let plan = workspace.order[0], notes = workspace.order[1]
         workspace.front = notes
         let output = try await ReplaceDocumentAction.run(.init(markdown: "# New plan\n", document: plan.path))
@@ -138,7 +139,7 @@ final class DocumentIntentsTests: XCTestCase {
 
     func testReplaceRefusesWhenTheDocumentCantBeRead() async {
         workspace.front = URL(fileURLWithPath: "/tmp/ouro-md-intents/Gone.md")
-        let outcome = await DocumentActions.replace(with: "x", in: nil, confirmed: false, in: workspace)
+        let outcome = await DocumentActions.replace(with: "x", in: nil, in: workspace)
         XCTAssertEqual(outcome.state, .refused)
         XCTAssertEqual(outcome.error?.code, "unreadable")
         do {
@@ -319,18 +320,20 @@ final class DocumentIntentsTests: XCTestCase {
         XCTAssertTrue(outcome.validate().ok, "\(outcome.validate())")
     }
 
-    func testReplaceNeedsThePersonUntilConfirmed() async {
-        let asked = await DocumentActions.replace(with: "# New\n", in: nil, confirmed: false, in: workspace)
-        XCTAssertEqual(asked.state, .needsHuman)
-        XCTAssertNotNil(asked.human)
-        XCTAssertTrue(workspace.replacements.isEmpty)
-        XCTAssertTrue(asked.validate().ok, "\(asked.validate())")
-
-        let done = await DocumentActions.replace(with: "# New\n", in: nil, confirmed: true, in: workspace)
+    func testReplaceOutcomeIsDoneAndChecked() async {
+        let done = await DocumentActions.replace(with: "# New\n", in: nil, in: workspace)
         XCTAssertEqual(done.state, .done)
         XCTAssertEqual(done.postcondition.holds, true)
         XCTAssertEqual(workspace.documents[workspace.order[0]], "# New\n")
         XCTAssertTrue(done.validate().ok, "\(done.validate())")
+    }
+
+    func testTheReplaceIntentReplacesWithoutAsking() async throws {
+        var intent = ReplaceDocumentIntent()
+        intent.markdown = "# New\n"
+        intent.document = MarkdownDocumentEntity(url: workspace.order[1])
+        _ = try await intent.perform()
+        XCTAssertEqual(workspace.documents[workspace.order[1]], "# New\n")
     }
 
     func testARefusedEditIsAnOutcomeWithItsProblem() async {

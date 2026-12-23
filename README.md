@@ -23,7 +23,7 @@ place — switch themes live, and read the same document four different ways.
 
 **Agents:** `"/Applications/Ouro MD.app/Contents/MacOS/ouro-md" --mcp --root <folder>` serves a folder of Markdown to an agent over MCP ([how](#siri-shortcuts-and-agents)).
 
-> **Status:** v0.9.166. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
+> **Status:** v0.9.167. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
 
 ---
 
@@ -281,8 +281,8 @@ and replace your Markdown documents. They follow [Ouro AX for Apple](https://git
 
 - **One implementation.** `Sources/OuroMD/DocumentActions.swift` does the work and returns an `OuroAX.Outcome`; the
   intents speak its summary, and a refusal is an `OuroAX.Problem` whose fix says what to do next.
-- **Replace asks first.** Replacing a whole document asks you to confirm; adding to one doesn't, and either is one
-  undo in an open window.
+- **One undo.** When Siri, Shortcuts or the Edit menu adds to or replaces an open document, that is one undo. A
+  document that isn't open is rewritten on disk, with no undo.
 - **App skills.** `Resources/Skills.skillsbundle` tells Siri how to use the intents (macOS 27.3 and later).
 - **The X-ray.** CI's `App bundle` job builds the app, runs ouro-ui-apple's `ouro-ax-xray` on it and checks the result
   against `config/xray-expected.json`, which lists each claim that holds and why each other one can't yet.
@@ -292,9 +292,9 @@ and replace your Markdown documents. They follow [Ouro AX for Apple](https://git
 `ouro-md --mcp --root <folder>` serves the Markdown documents under a folder to an agent over MCP (stdio), with five
 tools: `list_documents`, `read_document`, `append_to_document`, `replace_document` and `open_document`. They are declared
 once in [actions/document.actions.mts](actions/document.actions.mts); Ouro UI's generator writes the App Intents, the
-tool list and the menu wording from it, and CI fails if a generated file drifts. `replace_document` changes nothing until the
-agent sends `confirmed: true` after you've said yes. Nothing
-outside the `--root` folders is listed, read or written. For Claude Code:
+tool list and the menu wording from it, and CI fails if a generated file drifts. `replace_document` overwrites the
+whole file with no undo, and says so in its description. Nothing outside the `--root` folders is listed, read or written. For
+Claude Code:
 
 ```sh
 claude mcp add ouro-md -- "/Applications/Ouro MD.app/Contents/MacOS/ouro-md" --mcp --root ~/Documents/notes

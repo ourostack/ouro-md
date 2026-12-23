@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.15.4",
+  "generator": "ouro-actions 1.16.0",
   "set": "document",
   "tool": "ouro-md",
   "actions": [
@@ -138,10 +138,11 @@
     },
     {
       "id": "replace_document",
-      "consent": "consequential",
+      "consent": "write",
+      "destructive": true,
       "label": "Replace Markdown Document",
-      "description": "Replace a document's whole Markdown, as one undoable edit, after you confirm.",
-      "agent": "Replaces a document's whole Markdown. It overwrites every line, so it asks first: without confirmed: true it changes nothing and says what to ask the person. Send confirmed: true only after the person has said yes.",
+      "description": "Replace a document's whole Markdown. In an open window it's one undoable edit.",
+      "agent": "Replaces a document's whole Markdown and saves it. It overwrites every line of this file and no other, and there is no undo, so read it first and keep what should stay. Returns the outcome, checked by reading the document back.",
       "input": {
         "markdown": {
           "label": "Markdown",
@@ -155,35 +156,27 @@
           "optional": false,
           "ask": "Which document?",
           "kind": "string"
-        },
-        "confirmed": {
-          "label": "Confirmed",
-          "description": "true once the person has confirmed replacing this document; leave it out to ask.",
-          "optional": true,
-          "protocolOnly": true,
-          "kind": "boolean"
         }
       },
       "output": {
         "state": {
           "label": "State",
-          "description": "done, uncertain when the text read back differs beyond Markdown formatting, or needs-human until the person confirms.",
+          "description": "done, or uncertain when the text read back differs beyond Markdown formatting.",
           "kind": "string"
         },
         "summary": {
           "label": "Summary",
-          "description": "What happened, or what to ask the person, in a sentence.",
+          "description": "What happened, in a sentence.",
           "kind": "string"
         },
         "checked": {
           "label": "Checked",
-          "description": "How the result was checked.",
-          "optional": true,
+          "description": "How the result was checked: the document was read back after the edit.",
           "kind": "string"
         },
         "next": {
           "label": "Next",
-          "description": "The call to make once the person has said yes, or after an uncertain edit.",
+          "description": "The call to make next, when the outcome is uncertain.",
           "optional": true,
           "kind": "string"
         }
