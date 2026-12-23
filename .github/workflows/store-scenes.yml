@@ -105,7 +105,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Every shot shows a different picture
-        uses: ourostack/apple-distribution-kit/screenshots@8ba55eaa2be6cb8c499c99aea78414af1ae252ee
+        uses: ourostack/apple-distribution-kit/screenshots@bcbca489f0a6b3651e372e2a76b439b7b760a646
         with:
           root: .build/store-frames/mac
       - uses: actions/upload-artifact@v6
