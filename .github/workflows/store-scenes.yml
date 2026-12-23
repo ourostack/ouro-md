@@ -104,6 +104,10 @@ jobs:
             jq -r '.frames | to_entries[] | "\(.value)  \(.key)"' .build/store-frames/manifest.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Every shot shows a different picture
+        uses: ourostack/apple-distribution-kit/screenshots@8ba55eaa2be6cb8c499c99aea78414af1ae252ee
+        with:
+          root: .build/store-frames/mac
       - uses: actions/upload-artifact@v6
         with:
           name: store-frames

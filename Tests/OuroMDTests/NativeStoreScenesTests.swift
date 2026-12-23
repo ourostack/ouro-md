@@ -82,6 +82,11 @@ final class NativeStoreScenesTests: XCTestCase {
             controller.syncChrome()
             await settle(0.8)
         }
+        // Each shot shows its own page: the App Store set may not show a picture twice.
+        func document(_ url: URL, showing words: String) async throws {
+            controller.model.openFile(url)
+            try await wait(web, "document.body.textContent.includes('\(words)')")
+        }
         func sidebar(_ mode: SidebarMode?) async {
             if let mode {
                 controller.revealSidebar(mode: mode)
@@ -111,7 +116,8 @@ final class NativeStoreScenesTests: XCTestCase {
         try await wait(web, "document.querySelectorAll('.ouro-change-mark').length >= 2")
         try await capture("agent-change")
 
-        // 3. Search the whole folder.
+        // 3. Search the whole folder, with a file it found open.
+        try await document(project.appendingPathComponent("Volunteer notes.md"), showing: "Hang lanterns")
         await sidebar(.search)
         controller.model.searchQuery = "lantern"
         controller.model.runFolderSearch()
@@ -121,14 +127,16 @@ final class NativeStoreScenesTests: XCTestCase {
         XCTAssertFalse(controller.model.searchResults.isEmpty, "search finds the lanterns")
         try await capture("folder-search")
 
-        // 4. The command palette, asked for themes.
+        // 4. The command palette, asked for themes, over the stall list.
+        try await document(project.appendingPathComponent("Stall list.md"), showing: "Twelve stalls")
         await sidebar(nil)
         controller.model.showCommandPalette()
         controller.model.commandPaletteQuery = "theme"
         try await capture("command-palette")
         controller.model.closeCommandPalette()
 
-        // 5. The same page in the other three themes.
+        // 5. The plan in the other three themes.
+        try await document(plan, showing: "Lantern Night")
         for id in ["graphite", "manuscript", "newsprint"] {
             await theme(id)
             await sidebar(id == "graphite" ? .files : nil)
