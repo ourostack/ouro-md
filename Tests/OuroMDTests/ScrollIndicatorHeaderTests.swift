@@ -120,7 +120,6 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
                 """, contentWorld: .page)
             }
             try await scroll()
-            try await Task.sleep(for: .milliseconds(100))
             try await verifyIndicatorStyles(in: web, mode: mode, label: "\(theme)-\(mode) at \(scrollTo)")
             let bitmap = try await drawnSnapshot(of: web, scrolling: scroll)
             let scale = Double(bitmap.pixelsWide) / Double(web.bounds.width)
@@ -129,14 +128,14 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
                 blankCaptures.append("\(theme)-\(mode) at \(scrollTo) [\(lastState)]")
                 continue
             }
-            if neverVisible, indicatorTop(in: bitmap, scale: scale) == nil {
+            let drawnTop = indicatorTop(in: bitmap, scale: scale)
+            if drawnTop == nil { lastState = try await pageState(web) }
+            if neverVisible, drawnTop == nil {
                 // A page the host keeps hidden gets no rendering updates, so no indicator is no verdict.
-                lastState = try await pageState(web)
                 blankCaptures.append("\(theme)-\(mode) at \(scrollTo) [\(lastState)]")
                 continue
             }
-            let top = try XCTUnwrap(indicatorTop(in: bitmap, scale: scale),
-                                    "\(theme)-\(mode) at \(scrollTo): no scroll indicator was drawn")
+            let top = try XCTUnwrap(drawnTop, "\(theme)-\(mode) at \(scrollTo): no scroll indicator was drawn [\(lastState)]")
             XCTAssertGreaterThanOrEqual(top, headerInset - 1,
                                         "\(theme)-\(mode) at \(scrollTo): the scroll indicator starts under the header")
         }
@@ -146,17 +145,22 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
     /// is visible, and its track starts at the header's lower edge.
     private func verifyIndicatorStyles(in web: WKWebView, mode: String, label: String) async throws {
         let element = mode == "sv" ? "document.querySelector('.vditor-preview')" : "document.documentElement"
-        let json = try await web.evaluateJavaScript("""
-        (() => {
+        // The page marks itself from its scroll event, late on a slow or hidden host, and for a second.
+        // Scroll until it has, and read the styles in the same turn, before the mark can lapse.
+        let json = try await web.callAsyncJavaScript("""
           const e = \(element);
+          const at = e.scrollTop;
+          for (let i = 0; i < 40 && !document.documentElement.classList.contains('ouro-scrolling'); i++) {
+            e.scrollTo(0, at + (i % 2 ? 0 : 10));
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
           const style = (pseudo, name) => getComputedStyle(e, pseudo).getPropertyValue(name);
           const borders = parseFloat(getComputedStyle(e).borderLeftWidth) + parseFloat(getComputedStyle(e).borderRightWidth);
           const gutter = e === document.documentElement ? window.innerWidth - e.clientWidth : e.offsetWidth - e.clientWidth - borders;
           return JSON.stringify({ scrolling: document.documentElement.classList.contains('ouro-scrolling'), gutter,
             width: style('::-webkit-scrollbar', 'width'), trackTop: style('::-webkit-scrollbar-track', 'margin-top'),
             thumb: style('::-webkit-scrollbar-thumb', 'background-color') });
-        })()
-        """) as? String
+        """, contentWorld: .page) as? String
         let styles = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(XCTUnwrap(json).utf8)) as? [String: Any])
         XCTAssertEqual(styles["scrolling"] as? Bool, true, "\(label): the page did not mark itself as scrolling")
         // The preview pane's width can be fractional, so its rounded gutter may be off by one.
@@ -213,9 +217,10 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
                 return bitmap
             }
             if let window = web.window {
-                if let screen = NSScreen.main {
-                    window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 10, y: screen.visibleFrame.minY + 10))
-                }
+                // A page the window server hides after the test began would keep its text and draw no
+                // new indicator, so bring it back before judging another capture.
+                try await waitUntilVisible(web, in: window)
+                if neverVisible { return bitmap }
                 window.orderFrontRegardless()
                 web.setNeedsDisplay(web.bounds)
                 window.displayIfNeeded()
