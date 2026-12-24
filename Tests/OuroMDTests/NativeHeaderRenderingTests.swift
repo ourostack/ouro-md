@@ -217,6 +217,9 @@ final class NativeHeaderRenderingTests: XCTestCase {
                           scrollers.forEach(node => {
                             \(avoidsHeader ? "node.style.removeProperty('scroll-padding-top');" : "node.style.setProperty('scroll-padding-top','0px','important');")
                           });
+                          // Vditor's undo snapshot, 800 ms after an edit, marks the caret by splitting its text in two.
+                          // On a slow Mac it lands after the pass before has put the caret in this very paragraph.
+                          root.normalize();
                           const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
                           let node;
                           while ((node = walker.nextNode())) {
