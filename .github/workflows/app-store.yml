@@ -1,7 +1,8 @@
 name: App Store
 
-# Keeps the Mac App Store on the newest uploaded version: it goes to App Review by itself and live on approval, and
-# replaces one still waiting. A rejection, or anything else Apple refuses, opens an `app-review` issue here.
+# Keeps the Mac App Store on the newest uploaded version: it goes to App Review by itself and live on approval.
+# One already with App Review keeps its place, and the newest goes after it. A rejection, or anything else Apple refuses,
+# opens an `app-review` issue here.
 # https://github.com/ourostack/apple-distribution-kit/blob/main/docs/manual.md#every-green-build-reaches-the-app-store
 on:
   workflow_run: { workflows: [App Store upload], types: [completed], branches: [main] }
