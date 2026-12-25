@@ -102,4 +102,26 @@ changed() {
     caret; key " later"; sleep 5; shot "changed-$v-9-typed-after-keeping"; file "$g"
   done
 }
+
+conflict() { # opens $1 in 0.9.176 with an edit of mine and another program's version on disk
+  fresh; doc "$1"; open -a "$T/app/0.9.176/Ouro MD.app" "$1"; sleep 9
+  caret; key " mine"; other "$1" "Other program, version one."; sleep 5
+}
+asks() {
+  local f="$D/quit.md" g="$D/close.md"
+  conflict "$f"; quit; press "Save All"; sleep 3; shot asks-1-quit-save-all; file "$f"
+  press Cancel; sleep 3; shot asks-2-quit-replace-cancelled; file "$f"; say "still running: $(pid)"
+  quit; press "Save All"; sleep 3; press Replace; sleep 4; say "after Replace, running: $(pid)"; file "$f"
+  conflict "$g"; key w " using command down"; sleep 3; shot asks-3-close; press Save || press "Save All"; sleep 3
+  shot asks-4-close-save; file "$g"; press Cancel; sleep 3; shot asks-5-close-replace-cancelled; file "$g"
+}
+title() {
+  for v in 0.9.176 0.9.175; do
+    local f="$D/title-$v.md"
+    fresh; doc "$f"; open -a "$T/app/$v/Ouro MD.app" "$f"; sleep 9; caret; key " autosaved"; sleep 5
+    shot "title-$v-1-autosaved-5s"; file "$f"; sleep 15; shot "title-$v-2-autosaved-20s"
+    key " again"; sleep 0.7; key s " using command down"; sleep 5; shot "title-$v-3-command-s"; file "$f"
+    osascript -e 'tell application "Finder" to activate'; sleep 2; front; sleep 3; shot "title-$v-4-back-from-finder"
+  done
+}
 "$1"; stop; exit 0

@@ -23,7 +23,7 @@ jobs:
       - name: Get the releases from their release pages
         run: |
           sw_vers
-          for v in 0.9.176 0.9.175 0.9.172 0.9.171; do
+          for v in 0.9.176 0.9.175; do
             mkdir -p "$RUNNER_TEMP/dl/$v" "$RUNNER_TEMP/app/$v"
             gh release download "v$v" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/dl/$v" -p '*.zip'
             shasum -a 256 "$RUNNER_TEMP/dl/$v"/*.zip
@@ -31,17 +31,11 @@ jobs:
             spctl -a -vv "$RUNNER_TEMP/app/$v/Ouro MD.app" || true
           done
           swiftc -o "$RUNNER_TEMP/ax" .github/probe/ax.swift
-      - name: Launch after an update
-        run: bash .github/probe/see.sh update
-      - name: Launch with a document that can't be read
+      - name: Save while quitting or closing, with the file changed by another program
+        run: bash .github/probe/see.sh asks
+      - name: What the title says after a save
         if: always()
-        run: bash .github/probe/see.sh unreadable
-      - name: Type while the file can't be saved
-        if: always()
-        run: bash .github/probe/see.sh unsaved
-      - name: Type while another program changes the file
-        if: always()
-        run: bash .github/probe/see.sh changed
+        run: bash .github/probe/see.sh title
       - uses: actions/upload-artifact@v6
         if: always()
         with:
