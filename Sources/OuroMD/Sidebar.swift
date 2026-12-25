@@ -435,13 +435,18 @@ struct EditorPane: View {
     /// Only the document backdrop extends under native chrome. Floating editor
     /// controls stay in the safe area; flow and scroll padding keep editing clear.
     @ViewBuilder private func editor(topInset: CGFloat) -> some View {
+        // Under a notice the page starts below the bar, so it has no title to keep clear of.
+        let inset = model.notice == nil ? topInset : 0
         VStack(spacing: 0) {
+            if let notice = model.notice {
+                DocumentNoticeBar(model: model, notice: notice)
+            }
             ZStack {
                 if SystemDesign.usesGlass {
-                    EditorWebView(model: model, headerInset: topInset)
+                    EditorWebView(model: model, headerInset: inset)
                         .ignoresSafeArea(.container, edges: .top)
                     VStack(spacing: 0) {
-                        DocumentHeaderBackdrop().frame(height: topInset)
+                        DocumentHeaderBackdrop().frame(height: inset)
                         Spacer(minLength: 0)
                     }
                     .ignoresSafeArea(.container, edges: .top)
@@ -489,6 +494,40 @@ struct EditorPane: View {
                 .overlay(Divider(), alignment: .top)
             }
         }
+    }
+}
+
+/// Says what happened to the file, above the page, with the ways to put it right.
+struct DocumentNoticeBar: View {
+    @ObservedObject var model: AppModel
+    let notice: DocumentNotice
+
+    var body: some View {
+        Group {
+            switch notice {
+            case .changedOnDisk:
+                OuroBanner("\(model.windowTitle) changed on disk",
+                           description: "Another program changed this file while you had unsaved edits. Nothing is saved until you choose.",
+                           tone: .warning) {
+                    HStack(spacing: 8) {
+                        OuroButton("Keep My Edits", variant: .soft, size: .sm) { model.keepEdits() }
+                        OuroButton("Reload from Disk", variant: .soft, size: .sm) { model.reloadFromDisk() }
+                            .disabled(model.writingToolsActive)
+                    }
+                }
+            case let .couldNotSave(reason):
+                OuroBanner("Could not save \(model.windowTitle)",
+                           description: "\(reason) Your edits are only in this window until a save works.",
+                           tone: .destructive) {
+                    HStack(spacing: 8) {
+                        OuroButton("Try Again", variant: .soft, size: .sm) { model.save() }
+                        OuroButton("Save As…", variant: .soft, size: .sm) { model.saveAs() }
+                    }
+                }
+            }
+        }
+        .padding(8)
+        .background(Color(nsColor: NSColor(hex: model.theme.backgroundHex) ?? .windowBackgroundColor), ignoresSafeAreaEdges: .top)
     }
 }
 

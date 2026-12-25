@@ -224,9 +224,6 @@ final class AppModelReloadTests: XCTestCase {
         model.bridge = bridge
         model.editorDidBecomeReady()
         model.loadInitialFile(url.path)
-        var asked: [URL] = []
-        model.externalConflictChooser = { asked.append($0); return false }
-
         model.setWritingToolsActive(true)
         XCTAssertTrue(model.hasUnsavedWork, "closing or quitting mid-session must ask")
         bridge.current = "# Rewritten\n"
@@ -235,9 +232,121 @@ final class AppModelReloadTests: XCTestCase {
 
         model.setWritingToolsActive(false, editorChanged: true)
         XCTAssertTrue(bridge.reloads.isEmpty, "the rewrite must not be reloaded over")
-        XCTAssertEqual(asked.count, 1, "the person chooses between the rewrite and the agent's version")
+        XCTAssertEqual(model.notice, .changedOnDisk, "the person chooses between the rewrite and the agent's version")
         XCTAssertTrue(model.isDirty)
         XCTAssertEqual(bridge.current, "# Rewritten\n")
+    }
+
+    /// A document with an unsaved edit, open on a file the test can change.
+    private func editedDocument(_ url: URL) -> (AppModel, MockBridge) {
+        try? "# Original\n".write(to: url, atomically: true, encoding: .utf8)
+        let model = AppModel()
+        let bridge = MockBridge()
+        model.bridge = bridge
+        model.telemetryHandler = { _, _ in }
+        model.presentErrorHandler = { message, _ in XCTFail("a dialog opened by itself: \(message)") }
+        model.editorDidBecomeReady()
+        model.loadInitialFile(url.path)
+        bridge.current = "# Mine\n"
+        return (model, bridge)
+    }
+
+    private func waitForFile(_ url: URL, toBe text: String) {
+        let written = expectation(for: NSPredicate { _, _ in (try? String(contentsOf: url, encoding: .utf8)) == text }, evaluatedWith: nil)
+        wait(for: [written], timeout: 10)
+    }
+
+    /// The editor reports one unsaved edit, not each one, so nothing but autosave itself can try again.
+    func testAFailedAutosaveSaysSoAndTriesAgainUntilItWorks() throws {
+        let folder = tempFile()
+        let away = tempFile()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { [folder, away].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let url = folder.appendingPathComponent("note.md")
+        let (model, _) = editedDocument(url)
+        let failed = expectation(description: "autosave failed")
+        model.telemetryHandler = { event, _ in if event == "ouro_md_document_save_failed" { failed.fulfill() } }
+
+        try FileManager.default.moveItem(at: folder, to: away)
+        model.setDirty(true)
+        wait(for: [failed], timeout: 10)
+        guard case .couldNotSave = model.notice else { return XCTFail("nothing says the edits aren't saved") }
+        XCTAssertTrue(model.isDirty)
+
+        try FileManager.default.moveItem(at: away, to: folder)
+        waitForFile(url, toBe: "# Mine\n")
+        XCTAssertFalse(model.isDirty)
+        XCTAssertNil(model.notice, "the bar goes once a save works")
+    }
+
+    func testAutosaveHoldsUntilThePersonKeepsTheirEditsThenSavesThem() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, _) = editedDocument(url)
+        model.setDirty(true)
+        try "# Theirs\n".write(to: url, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+        XCTAssertEqual(model.notice, .changedOnDisk)
+
+        let held = expectation(description: "past autosave's delay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { held.fulfill() }
+        wait(for: [held], timeout: 5)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Theirs\n", "nothing is saved before the person chooses")
+
+        model.keepEdits()
+        XCTAssertNil(model.notice)
+        waitForFile(url, toBe: "# Mine\n")
+        XCTAssertFalse(model.isDirty)
+    }
+
+    func testReloadLoadsTheNewestVersionOnDisk() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, bridge) = editedDocument(url)
+        model.setDirty(true)
+        try "# Theirs\n".write(to: url, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+        try "# Theirs, again\n".write(to: url, atomically: true, encoding: .utf8)
+
+        model.reloadFromDisk()
+        XCTAssertEqual(bridge.reloads, ["# Theirs, again\n"])
+        XCTAssertFalse(model.isDirty)
+        XCTAssertNil(model.notice)
+    }
+
+    func testTheFirstEditAfterTheEditorCrashesIsAutosaved() {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, bridge) = editedDocument(url)
+        model.setDirty(true)
+        model.editorCrashed()
+        model.editorDidBecomeReady()
+        XCTAssertEqual(bridge.current, "# Original\n")
+
+        bridge.current = "# Mine, again\n"
+        model.setDirty(true)
+        waitForFile(url, toBe: "# Mine, again\n")
+    }
+
+    func testSavingOverAnotherProgramsVersionAsksFirst() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, _) = editedDocument(url)
+        model.setDirty(true)
+        try "# Theirs\n".write(to: url, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+
+        var results: [Bool] = []
+        model.replaceOnDiskChooser = { _ in false }
+        model.performSave { results.append($0) }
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Theirs\n")
+        XCTAssertEqual(model.notice, .changedOnDisk)
+
+        model.replaceOnDiskChooser = { _ in true }
+        model.performSave { results.append($0) }
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Mine\n")
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(results, [false, true])
     }
 
     func testAssistantEditWaitsOutWritingToolsAndCrashEndsTheSession() {
