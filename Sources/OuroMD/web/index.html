@@ -47,6 +47,10 @@
     html.ouro-scrolling::-webkit-scrollbar-thumb, html.ouro-scrolling .vditor-preview::-webkit-scrollbar-thumb {
       background-color: color-mix(in srgb, var(--ouro-scroll-thumb, CanvasText) 45%, transparent);
     }
+    /* WebKit redraws the pane's indicator only when a style of the pane itself changes. Without this it never fades
+       (ourostack/ouro-md#169). */
+    .vditor-preview { --ouro-indicator-shows: 0; }
+    html.ouro-scrolling .vditor-preview { --ouro-indicator-shows: 1; }
     html::-webkit-scrollbar-thumb:hover, .vditor-preview::-webkit-scrollbar-thumb:hover {
       background-color: color-mix(in srgb, var(--ouro-scroll-thumb, CanvasText) 60%, transparent);
     }

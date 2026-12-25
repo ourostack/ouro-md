@@ -151,6 +151,14 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(top, headerInset - 1,
                                         "\(theme)-\(mode) at \(scrollTo): the scroll indicator starts under the header")
         }
+        if !neverVisible, blankCaptures.isEmpty {
+            // It goes a second after the last scroll.
+            try await Task.sleep(for: .milliseconds(1500))
+            let rested = try await snapshot(of: web)
+            XCTAssertGreaterThan(contentSamples(in: rested), 0)
+            XCTAssertNil(indicatorTop(in: rested, scale: Double(rested.pixelsWide) / Double(web.bounds.width)),
+                         "\(theme)-\(mode): the scroll indicator stays after the scrolling stops")
+        }
     }
 
     /// While the page scrolls, the scroller has the styled 12-point indicator, its thumb
