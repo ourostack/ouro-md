@@ -1,0 +1,49 @@
+name: Probe, see 0.9.176 working
+
+# Throwaway, for #298: runs the released app on made-up documents and photographs what it shows. Never merged.
+on:
+  push:
+    branches: [probe/see-0-9-176]
+
+permissions:
+  contents: read
+
+jobs:
+  see:
+    name: See the released app
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - name: Get the releases from their release pages
+        run: |
+          sw_vers
+          for v in 0.9.176 0.9.175 0.9.172 0.9.171; do
+            mkdir -p "$RUNNER_TEMP/dl/$v" "$RUNNER_TEMP/app/$v"
+            gh release download "v$v" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/dl/$v" -p '*.zip'
+            shasum -a 256 "$RUNNER_TEMP/dl/$v"/*.zip
+            ditto -x -k "$RUNNER_TEMP/dl/$v/Ouro-MD-$v.zip" "$RUNNER_TEMP/app/$v"
+            spctl -a -vv "$RUNNER_TEMP/app/$v/Ouro MD.app" || true
+          done
+          swiftc -o "$RUNNER_TEMP/ax" .github/probe/ax.swift
+      - name: Launch after an update
+        run: bash .github/probe/see.sh update
+      - name: Launch with a document that can't be read
+        if: always()
+        run: bash .github/probe/see.sh unreadable
+      - name: Type while the file can't be saved
+        if: always()
+        run: bash .github/probe/see.sh unsaved
+      - name: Type while another program changes the file
+        if: always()
+        run: bash .github/probe/see.sh changed
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: pictures
+          path: ${{ runner.temp }}/pictures/*.png
