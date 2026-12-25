@@ -35,12 +35,6 @@ enum OuroMDShellWindow {
         styleMask: [.titled]
     )
 
-    static let updateInstalled = AppShellWindowSpec(
-        title: "Ouro MD Updated",
-        width: 360,
-        height: 140
-    )
-
     static let preferences = AppShellWindowSpec(
         title: "Preferences",
         width: 560,

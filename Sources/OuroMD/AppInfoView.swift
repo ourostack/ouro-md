@@ -88,22 +88,3 @@ struct OuroMDReleaseControls: View {
         }
     }
 }
-
-struct OuroMDUpdateInstalledNotice: View {
-    let version: String
-    let onOpenAbout: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        OuroAppShellUI.UpdateInstalledConfirmationView(
-            appName: OuroMDRelease.appName,
-            version: version,
-            openAboutLabel: "What's New",
-            openAboutSystemImage: nil,
-            dismissLabel: "OK",
-            onOpenAbout: onOpenAbout,
-            onDismiss: onDismiss
-        )
-        .frame(width: 360)
-    }
-}
