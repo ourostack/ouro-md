@@ -42,4 +42,4 @@ TEST_RUNNER_OURO_FEEL_APP="$app" TEST_RUNNER_OURO_FEEL_DOCUMENT="$document" \
   xcodebuild test -project UITests/OuroMDFeel.xcodeproj -scheme OuroMDFeel -destination 'platform=macOS' \
   -derivedDataPath "$out/derived" -resultBundlePath "$result" > "$out/feel.log" 2>&1 || status=$?
 grep -E "error:|passed|failed|Executed|TEST (SUCCEEDED|FAILED)" "$out/feel.log" | tail -60 || true
-exit "$status"
+cp "$out/feel.log" "$out/feel-$(date +%H%M%S).log"; exit "$status"

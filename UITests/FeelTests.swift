@@ -28,11 +28,15 @@ final class FeelTests: XCTestCase {
 
     func testThePageHoldsStillSideways() {
         let feel = feel()
-        feel.expect(feel.viewportHolds(poses: [.current]))
+        let result = feel.viewportHolds(poses: [.current])
+        print("PROBE \(result.text)")
+        feel.expect(result)
     }
 
     func testTheHeaderFloatsOverThePageAndClearsItsEnd() {
         let feel = feel()
-        feel.expect(feel.chromeFloats(["File status"], poses: [.current]))
+        let result = feel.chromeFloats(["File status"], poses: [.current])
+        print("PROBE \(result.text)\n\(app.debugDescription.prefix(9000))")
+        feel.expect(result)
     }
 }
