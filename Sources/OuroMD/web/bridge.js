@@ -86,6 +86,7 @@
   var typing = false;
   var lastRead = null;
   var savedAhead = null;
+  var typedSinceRead = false;
   function setDirty(d) {
     if (d === dirty && !typing) { return; }
     typing = false;
@@ -96,7 +97,12 @@
   // Vditor reports an edit only once the person has paused for 0.8 seconds. Say so at the first keystroke, or a save, a
   // close or another program's write in between would take the document for unchanged and lose the words.
   function noteTyping(e) {
-    if (dirty || !e.target.isContentEditable) { return; }
+    if (!e.target.isContentEditable) { return; }
+    typedSinceRead = true;
+    if (!dirty) { postTyping(); }
+  }
+
+  function postTyping() {
     dirty = true;
     typing = true;
     post("dirty", { dirty: true, typing: true });
@@ -2510,6 +2516,7 @@
       // a save never writes `word**bold**` for the author's `word **bold**`.
       try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
       try { lastRead = vditor ? vditor.getValue() : state.value; } catch (e) { lastRead = state.value; }
+      typedSinceRead = false;
       return lastRead;
     },
     getHTML: function (profilePreparation) {
@@ -2632,6 +2639,8 @@
       // Vditor's report of the last words typed may be still to come, and this save already holds them.
       savedAhead = lastRead;
       dirty = typing = false;
+      // A key pressed while the file was being written isn't in it.
+      if (typedSinceRead) { postTyping(); }
     },
     undo: function () {
       if (!state.editable) { return; }
