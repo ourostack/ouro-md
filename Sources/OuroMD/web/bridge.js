@@ -1291,7 +1291,7 @@
         state.value = value;
         invalidateReferenceLinkCache();
         cancelAnchorRequests();
-        if (value !== savedAhead) { setDirty(true); }
+        if (dirty || value !== savedAhead) { setDirty(true); }
         savedAhead = null;
         postCount(value);
         schedulePostRender();
@@ -2638,8 +2638,8 @@
       }
     },
     markSaved: function () {
-      // Vditor's report of typing that this save already holds is still to come.
-      savedAhead = typing ? lastRead : null;
+      // Vditor's report of the last words typed may be still to come, and this save already holds them.
+      savedAhead = lastRead;
       dirty = typing = false;
     },
     undo: function () {
