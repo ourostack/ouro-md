@@ -121,6 +121,18 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
             }
             try await scroll()
             try await verifyIndicatorStyles(in: web, mode: mode, label: "\(theme)-\(mode) at \(scrollTo)")
+            if mode == "sv" {
+                // Just below the header there is only the document: Vditor's row of preview buttons stayed there,
+                // over the text (ourostack/ouro-md#292).
+                let top = try await web.evaluateJavaScript("""
+                (() => {
+                  const pane = document.querySelector('.vditor-preview').getBoundingClientRect();
+                  const e = document.elementFromPoint(pane.left + pane.width / 2, \(headerInset + 20));
+                  return e.closest('.vditor-preview .vditor-reset') || e.matches('.vditor-preview') ? 'document' : e.className;
+                })()
+                """)
+                XCTAssertEqual(top as? String, "document", "\(theme)-\(mode) at \(scrollTo): something covers the text")
+            }
             let bitmap = try await drawnSnapshot(of: web, scrolling: scroll)
             let scale = Double(bitmap.pixelsWide) / Double(web.bounds.width)
             captureCount += 1
