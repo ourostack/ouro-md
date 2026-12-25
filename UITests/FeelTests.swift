@@ -35,7 +35,7 @@ final class FeelTests: XCTestCase {
 
     func testTheHeaderFloatsOverThePageAndClearsItsEnd() {
         let feel = feel()
-        let result = feel.chromeFloats(["File status"], poses: [.current])
+        let result = feel.chromeFloats(["File Status"], poses: [.current])
         print("PROBE \(result.text)\n\(app.toolbars.firstMatch.debugDescription)")
         feel.expect(result)
     }
