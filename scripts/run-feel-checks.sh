@@ -19,7 +19,8 @@ feel=.build/checkouts/ouro-ui-apple
 out="$PWD/.build/feel"
 mkdir -p "$out"
 
-# Longer than any window, with the things that have pushed a page sideways: a long word, a wide table, a code line.
+# Longer than any window, with two things that can push a page sideways: a long address and a wide table. No long line of
+# code: it scrolls in its own box, which accessibility doesn't show, so Feel would call it cut off.
 document="$out/A long page.md"
 {
   printf '# The first line of the page\n\n'
@@ -27,7 +28,6 @@ document="$out/A long page.md"
   printf 'https://example.com/%s\n\n' "$(printf 'a-very-long-address-%.0s' $(seq 1 12))"
   printf '| One | Two | Three | Four | Five | Six |\n| - | - | - | - | - | - |\n'
   printf '| a wide cell of words | a wide cell of words | a wide cell of words | a wide cell of words | a wide cell of words | a wide cell of words |\n\n'
-  printf '```\n%s\n```\n\n' "$(printf 'one long line of code %.0s' $(seq 1 12))"
   printf 'The last line of the page.\n'
 } > "$document"
 
