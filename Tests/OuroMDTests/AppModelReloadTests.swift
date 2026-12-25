@@ -240,11 +240,15 @@ final class AppModelReloadTests: XCTestCase {
         XCTAssertEqual(bridge.current, "# Rewritten\n")
     }
 
+    /// The model holds its editor weakly, as the app does, so a test has to keep it.
+    private var editors: [MockBridge] = []
+
     /// A document with an unsaved edit, open on a file the test can change.
     private func editedDocument(_ url: URL) -> (AppModel, MockBridge) {
         try? "# Original\n".write(to: url, atomically: true, encoding: .utf8)
         let model = AppModel()
         let bridge = MockBridge()
+        editors.append(bridge)
         model.bridge = bridge
         model.telemetryHandler = { _, _ in }
         model.presentErrorHandler = { message, _ in _ = message }
@@ -295,12 +299,16 @@ final class AppModelReloadTests: XCTestCase {
         waitForFile(url, toBe: "# Mine\n")
     }
 
+    /// Autosave comes due while the editor is down, so it can't save and the document would stay "edited".
     func testTheFirstEditAfterTheEditorCrashesIsAutosaved() {
         let url = tempFile()
         defer { try? FileManager.default.removeItem(at: url) }
         let (model, bridge) = editedDocument(url)
         model.setDirty(true)
         model.editorCrashed()
+        let due = expectation(description: "past autosave's delay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { due.fulfill() }
+        wait(for: [due], timeout: 5)
         model.editorDidBecomeReady()
         XCTAssertEqual(bridge.current, "# Original\n")
 
