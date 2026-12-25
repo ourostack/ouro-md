@@ -267,63 +267,67 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
         }
     }
 
-    /// Today's code and two fixes, on a pane whose scrollbar was just made: does the first scroll show the bar?
+    /// What a person sees (screencapture of an ordinary window) beside what the test reads (cacheDisplay).
     func testProbeVariants() async throws {
-        let model = AppModel(); model.setMode("sv"); model.setTheme(id: "quartz")
-        let host = NSHostingView(rootView: EditorWebView(model: model, headerInset: headerInset))
-        let window = NonActivatingHeadlessHostWindow(contentRect: NSRect(x: 10, y: 73, width: 1000, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = host
-        if let screen = NSScreen.main { window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 10, y: screen.visibleFrame.minY + 10)) }
-        defer { window.close() }
-        window.orderFront(nil)
-        func editor(in view: NSView) -> WKWebView? { (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first }
-        host.layoutSubtreeIfNeeded()
-        for _ in 0..<200 { if model.isReady { break }; try await Task.sleep(for: .milliseconds(50)) }
-        let web = try XCTUnwrap(editor(in: host))
-        try await waitUntilVisible(web, in: window)
-        web.setValue(false, forKey: "windowOcclusionDetectionEnabled")
-        model.bridge?.setMarkdown((1...120).map { "Paragraph \($0) of the scroll indicator fixture." }.joined(separator: "\n\n"))
-        try await Task.sleep(for: .seconds(4))
         setvbuf(stdout, nil, _IONBF, 0)
-        print("PROBE page ready")
-        for variant in ["now", "class", "property"] {
-            _ = try await web.callAsyncJavaScript("""
-              window.probeVariant = variant;
-              if (!window.probeOn) {
-                window.probeOn = true;
-                const css = document.createElement('style'); css.id = 'probe-css'; document.head.append(css);
-                let t = null;
-                window.addEventListener('scroll', e => {
-                  const p = document.querySelector('.vditor-preview');
-                  const on = () => { if (window.probeVariant === 'class') p.classList.add('ouro-scrolling'); if (window.probeVariant === 'property') p.style.setProperty('--ouro-thumb', 'gray'); };
-                  on(); clearTimeout(t);
-                  t = setTimeout(() => { p.classList.remove('ouro-scrolling'); p.style.removeProperty('--ouro-thumb'); }, 1000);
-                }, { passive: true, capture: true });
-              }
-              document.getElementById('probe-css').textContent = variant === 'class'
-                ? '.vditor-preview.ouro-scrolling::-webkit-scrollbar-thumb { background-color: gray !important; }'
-                : variant === 'property' ? '.vditor-preview::-webkit-scrollbar-thumb, html.ouro-scrolling .vditor-preview::-webkit-scrollbar-thumb { background-color: var(--ouro-thumb, transparent) !important; }' : '';
-              return true;
-            """, arguments: ["variant": variant], contentWorld: .page)
-            for remade in ["remade", "remade while scrolling", "kept"] {
-                var drew = 0
-                for _ in 0..<8 {
-                    _ = try await web.callAsyncJavaScript("""
-                      const e = document.querySelector('.vditor-preview');
-                      const wait = ms => new Promise(r => setTimeout(r, ms));
-                      const remake = () => { e.style.overflow = 'hidden'; e.offsetHeight; return new Promise(r => setTimeout(() => { e.style.overflow = ''; e.offsetHeight; r(); }, 50)); };
-                      await wait(1300);
-                      if (remade === 'remade') { await remake(); await wait(100); }
-                      e.scrollTo(0, 10); await wait(50); e.scrollTo(0, 1200);
-                      if (remade === 'remade while scrolling') { await wait(100); await remake(); e.scrollTo(0, 10); await wait(50); e.scrollTo(0, 1200); }
-                      return true;
-                    """, arguments: ["remade": remade], contentWorld: .page)
-                    try await Task.sleep(for: .milliseconds(250))
-                    let shot = try await snapshot(of: web)
-                    if indicatorTop(in: shot, scale: Double(shot.pixelsWide) / Double(web.bounds.width)) != nil { drew += 1 }
-                }
-                print("PROBE variant \(variant), bar \(remade): drew \(drew) of 8")
+        let run = ProcessInfo.processInfo.environment["PROBE_RUN"] ?? "0"
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PROBE_OUT"] ?? "/tmp")
+        NSApplication.shared.setActivationPolicy(.regular); NSApplication.shared.finishLaunching()
+        for visible in [true, false] {
+          for round in 0..<3 {
+            let model = AppModel(); model.setMode("sv"); model.setTheme(id: "graphite")
+            let host = NSHostingView(rootView: EditorWebView(model: model, headerInset: headerInset))
+            let window: NSWindow = visible
+                ? NSWindow(contentRect: NSRect(x: 10, y: 80, width: 1000, height: 640), styleMask: [.borderless], backing: .buffered, defer: false)
+                : NonActivatingHeadlessHostWindow(contentRect: NSRect(x: 10, y: 80, width: 1000, height: 640), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = host
+            if !visible { window.alphaValue = 0 }
+            window.orderFrontRegardless()
+            func editor(in view: NSView) -> WKWebView? { (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first }
+            host.layoutSubtreeIfNeeded()
+            for _ in 0..<200 { if model.isReady { break }; try await Task.sleep(for: .milliseconds(50)) }
+            let web = try XCTUnwrap(editor(in: host))
+            if !visible { try await waitUntilVisible(web, in: window); web.setValue(false, forKey: "windowOcclusionDetectionEnabled") }
+            model.bridge?.setMarkdown((1...120).map { "Paragraph \($0) of the scroll indicator fixture." }.joined(separator: "\n\n"))
+            for _ in 0..<100 {
+                if (try await web.evaluateJavaScript("(document.querySelector('.vditor-preview')||{}).scrollHeight || 0") as? Double ?? 0) > 3000 { break }
+                try await Task.sleep(for: .milliseconds(50))
             }
+            for step in ["first", "lapsed", "kept on", "redrawn", "redrawn, lapsed"] {
+                let y = 1200 + Int.random(in: 0..<200)
+                if step == "redrawn" {
+                    model.bridge?.setMarkdown((1...120).map { "Paragraph \($0) of the changed fixture." }.joined(separator: "\n\n"))
+                    try await Task.sleep(for: .milliseconds(1500))
+                }
+                let state = try await web.callAsyncJavaScript("""
+                  const e = document.querySelector('.vditor-preview'); const wait = ms => new Promise(r => setTimeout(r, ms));
+                  if (step.includes('lapsed')) await wait(1500);
+                  e.scrollTo(0, 10); await wait(50); e.scrollTo(0, y); await wait(20);
+                  return JSON.stringify({ cls: document.documentElement.classList.contains('ouro-scrolling'), at: e.scrollTop, v: document.visibilityState });
+                """, arguments: ["step": step, "y": y], contentWorld: .page) as? String ?? "?"
+                var seen: [String] = []
+                for ms in [100, 250, 250] {
+                    try await Task.sleep(for: .milliseconds(ms))
+                    let cached = try await snapshot(of: web)
+                    let scale = Double(cached.pixelsWide) / Double(web.bounds.width)
+                    var line = "cache=\(indicatorTop(in: cached, scale: scale).map { String(Int($0)) } ?? "none")/\(contentSamples(in: cached))"
+                    let name = "\(run)-\(visible ? "seen" : "hidden")-\(round)-\(step.replacingOccurrences(of: ", ", with: "-").replacingOccurrences(of: " ", with: "-"))-\(ms)-\(seen.count)"
+                    if visible {
+                        let file = dir.appendingPathComponent(name + "-screen.png")
+                        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                        p.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", file.path]
+                        try p.run(); p.waitUntilExit()
+                        if let shot = (try? Data(contentsOf: file)).flatMap(NSBitmapImageRep.init(data:)) {
+                            line += " screen=\(indicatorTop(in: shot, scale: Double(shot.pixelsWide) / Double(web.bounds.width)).map { String(Int($0)) } ?? "none")/\(contentSamples(in: shot))"
+                        }
+                    }
+                    if round == 0 { try save(cached, name + "-cache") }
+                    seen.append(line)
+                }
+                print("PROBE \(visible ? "seen" : "hidden") \(round) \(step): \(seen.joined(separator: " | ")) \(state)")
+            }
+            window.close(); model.teardown()
+          }
         }
     }
 
