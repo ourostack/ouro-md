@@ -49,7 +49,6 @@ enum OuroMDShellContract {
             ),
             utilityWindows: [
                 .init(id: "update-progress", surface: .releaseUpdates, title: OuroMDShellWindow.updateProgress.title),
-                .init(id: "update-installed", surface: .releaseUpdates, title: OuroMDShellWindow.updateInstalled.title),
                 .init(id: "preferences", surface: .settings, title: OuroMDShellWindow.preferences.title),
                 .init(id: "keyboard-shortcuts", surface: .keyboardShortcuts, title: OuroMDShellWindow.keyboardShortcuts.title),
                 .init(id: "about", surface: .about, title: OuroMDShellWindow.about.title)

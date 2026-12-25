@@ -67,11 +67,9 @@ final class AccessibilityAuditTester {
         let about = OuroMDAboutView(updateCoordinator: makeCurrentUpdateCoordinator())
         let controls = OuroMDReleaseControls(updateCoordinator: availableUpdateCoordinator, showTitle: true)
             .frame(width: 560, alignment: .leading)
-        let notice = OuroMDUpdateInstalledNotice(version: "0.10.0", onOpenAbout: {}, onDismiss: {})
         let rendered = [
             renderedText(about, size: NSSize(width: 540, height: 540)),
             renderedText(controls, size: NSSize(width: 560, height: 220)),
-            renderedText(notice, size: NSSize(width: 380, height: 140)),
         ]
         // Text recognition doesn't work on some machines (the Xcode 27 CI
         // image). There the check fails unless CI says a job on another runner
@@ -103,21 +101,12 @@ final class AccessibilityAuditTester {
         let missingShellRendered = renderedElsewhere ? [] : shellRenderedRequired.filter { expected in
             !shellText.contains { renderedTextContains($0, expected) }
         }
-        let shellRenderedAlternatives = [
-            ("installed update dismiss action", ["OK", "Done"]),
-        ]
-        let missingShellRenderedAlternatives = renderedElsewhere ? [] : shellRenderedAlternatives.compactMap { label, alternatives in
-            alternatives.contains { expected in
-                shellText.contains { renderedTextContains($0, expected) }
-            } ? nil : "\(label) (\(alternatives.joined(separator: " or ")))"
-        }
         let source = sourceAccessibilityAudit()
         let menu = menuAudit()
         let discoverability = commandDiscoverabilityAudit()
         let labelsOK = missingRuntime.isEmpty
             && missingDocumentTruth.isEmpty
             && missingShellRendered.isEmpty
-            && missingShellRenderedAlternatives.isEmpty
             && source.missing.isEmpty
             && discoverability.missing.isEmpty
 
@@ -134,14 +123,10 @@ final class AccessibilityAuditTester {
         if renderedElsewhere {
             print("shell rendered accessibility labels: deferred (text recognition is unavailable on this machine; CI runs this check in the Rendered text audit job)")
         } else {
-            print("shell rendered accessibility labels: \(missingShellRendered.isEmpty && missingShellRenderedAlternatives.isEmpty ? "✓" : "✗")\(recognitionUnavailable ? " (text recognition is unavailable on this machine)" : "")")
+            print("shell rendered accessibility labels: \(missingShellRendered.isEmpty ? "✓" : "✗")\(recognitionUnavailable ? " (text recognition is unavailable on this machine)" : "")")
         }
         if !missingShellRendered.isEmpty {
             print("missing shell rendered labels: \(missingShellRendered.joined(separator: " | "))")
-            print("observed shell text: \(shellText.sorted().joined(separator: " | "))")
-        }
-        if !missingShellRenderedAlternatives.isEmpty {
-            print("missing shell rendered alternative labels: \(missingShellRenderedAlternatives.joined(separator: " | "))")
             print("observed shell text: \(shellText.sorted().joined(separator: " | "))")
         }
         print("source accessibility labels: \(source.missing.isEmpty ? "✓" : "✗")")

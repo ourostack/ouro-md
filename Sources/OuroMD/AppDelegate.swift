@@ -95,11 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         if OuroMDDistribution.allowsDirectUpdates() {
             Task { await updateCoordinator.runAutoUpdateCheckIfDue() }
-            if let version = updateCoordinator.recordObservedVersionOnLaunch() {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                    self?.showUpdateInstalledConfirmation(version: version)
-                }
-            }
+            updateCoordinator.recordObservedVersionOnLaunch()
         }
     }
 
@@ -151,21 +147,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func closeUpdateProgressWindow() {
         shellWindows.close(id: "update-progress")
-    }
-
-    private func showUpdateInstalledConfirmation(version: String) {
-        shellWindows.present(id: "update-installed", spec: OuroMDShellWindow.updateInstalled) {
-            OuroMDUpdateInstalledNotice(
-                version: version,
-                onOpenAbout: { [weak self] in
-                    self?.shellWindows.close(id: "update-installed")
-                    self?.showAbout(nil)
-                },
-                onDismiss: { [weak self] in
-                    self?.shellWindows.close(id: "update-installed")
-                }
-            )
-        }
     }
 
     private func openInitial(_ path: String?) {
