@@ -17,7 +17,11 @@ jobs:
       - name: Without load, then with it
         run: |
           mkdir -p shots; export PROBE_OUT="$PWD/shots"
-          go() { PROBE_RUN="$1" swift test --skip-build --filter 'ScrollIndicatorHeaderTests/testProbeVariants' > log.txt 2>&1 || true; grep -E 'error:' log.txt | head -5; grep -E "^PROBE|Test Case.*(passed|failed|skipped) \(" log.txt | sed "s/^PROBE/FRAME/; s/^/PROBE $1 /" | cut -c1-420; }
+          go() {
+            echo "== $1"
+            PROBE_RUN="$1" perl -e 'alarm shift; exec @ARGV' 420 swift test --skip-build --filter 'ScrollIndicatorHeaderTests/testProbeVariants' 2>&1 | grep --line-buffered -E "^PROBE|error:|Test Case.*(passed|failed|skipped) \(" | cut -c1-420 || true
+            pkill -x xctest || true
+          }
           for i in $(seq 2); do go "quiet$i"; done
           for n in $(seq $(( $(sysctl -n hw.ncpu) * 2 ))); do (while :; do :; done) & done
           for i in $(seq 2); do go "load$i"; done

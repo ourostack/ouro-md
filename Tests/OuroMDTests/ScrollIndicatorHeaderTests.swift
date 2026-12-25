@@ -284,6 +284,8 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
         web.setValue(false, forKey: "windowOcclusionDetectionEnabled")
         model.bridge?.setMarkdown((1...120).map { "Paragraph \($0) of the scroll indicator fixture." }.joined(separator: "\n\n"))
         try await Task.sleep(for: .seconds(4))
+        setvbuf(stdout, nil, _IONBF, 0)
+        print("PROBE page ready")
         for variant in ["now", "class", "property"] {
             _ = try await web.callAsyncJavaScript("""
               window.probeVariant = variant;
@@ -309,7 +311,7 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
                     _ = try await web.callAsyncJavaScript("""
                       const e = document.querySelector('.vditor-preview');
                       const wait = ms => new Promise(r => setTimeout(r, ms));
-                      const remake = () => { e.style.overflow = 'hidden'; e.offsetHeight; return new Promise(r => requestAnimationFrame(() => { e.style.overflow = ''; e.offsetHeight; r(); })); };
+                      const remake = () => { e.style.overflow = 'hidden'; e.offsetHeight; return new Promise(r => setTimeout(() => { e.style.overflow = ''; e.offsetHeight; r(); }, 50)); };
                       await wait(1300);
                       if (remade === 'remade') { await remake(); await wait(100); }
                       e.scrollTo(0, 10); await wait(50); e.scrollTo(0, 1200);
