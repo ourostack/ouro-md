@@ -1,0 +1,57 @@
+name: Probe drain flakes
+on:
+  push:
+    branches: [probe/drain-flakes]
+permissions:
+  contents: read
+concurrency:
+  group: probe-drain
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: new }
+      - uses: actions/checkout@v5
+        with: { ref: main, path: old }
+      - name: Build both
+        run: |
+          mkdir -p shots
+          for side in old new; do
+            cp new/.probe/OutlineShotProbe.swift $side/Tests/OuroMDTests/
+            (cd $side && swift build --build-tests 2>&1 | tail -25; exit ${PIPESTATUS[0]})
+          done
+      - name: Outline, before and after
+        if: '!cancelled()'
+        run: |
+          for side in old new; do
+            (cd $side && PROBE_LABEL=$side PROBE_OUT=$GITHUB_WORKSPACE/shots swift test --skip-build --filter OutlineShotProbe 2>&1 | grep -E "PROBE|error:|Executed")
+          done
+          cd new && swift test --skip-build --filter OutlineTreeTests 2>&1 | grep -E "error:|Test Case|Executed"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: outline-shots, path: shots }
+      - name: Change marks under load, old and new
+        if: '!cancelled()'
+        run: |
+          for n in $(seq $(( $(sysctl -n hw.ncpu) * 2 ))); do (while :; do :; done) & done
+          for i in $(seq 12); do for side in old new; do
+            start=$SECONDS
+            if perl -e 'alarm 90; exec @ARGV' $side/.build/debug/ouro-md --changehighlighttest > log.txt 2>&1; then r=pass; else r=FAIL; fi
+            echo "PROBE marks $side $i $r $((SECONDS-start))s"; grep -E "✗|timed out" log.txt | cut -c1-400 || true
+          done; done
+          kill $(jobs -p) || true
+      - name: Scroll indicator and queued export under load
+        if: '!cancelled()'
+        run: |
+          cd new
+          for n in $(seq $(( $(sysctl -n hw.ncpu) * 2 ))); do (while :; do :; done) & done
+          for i in $(seq 25); do
+            swift test --skip-build --filter 'ScrollIndicatorHeaderTests/test(Quartz|Graphite)SV|testSubmittingDuringPreviewPreparation' > log.txt 2>&1 || true
+            grep -E "Test Case.*(passed|failed|skipped) \(|error:|skipped:" log.txt | sed "s/^/PROBE run $i /" | cut -c1-420
+          done
+          kill $(jobs -p) || true
