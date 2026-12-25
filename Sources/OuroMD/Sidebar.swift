@@ -17,24 +17,56 @@ struct OutlineItem: Identifiable {
 
 /// Headings nested into a tree by level, for a collapsible outline.
 struct OutlineNode: Identifiable {
-    let id = UUID()
+    /// The headings above this one and its own, by text, with a count for a repeated name. The outline is rebuilt
+    /// as somebody types, so what they opened or closed has to be found again by name.
+    let id: [String]
     let item: OutlineItem
     var children: [OutlineNode]?
 
+    /// The top two levels start open, so a title over its sections shows them and what is under each.
+    var startsOpen: Bool { id.count <= 2 }
+
     static func build(from items: [OutlineItem]) -> [OutlineNode] {
         var index = 0
-        func parse(minLevel: Int) -> [OutlineNode] {
+        func parse(minLevel: Int, under parent: [String]) -> [OutlineNode] {
             var nodes: [OutlineNode] = []
+            var seen: [String: Int] = [:]
             while index < items.count {
                 let item = items[index]
                 if item.level < minLevel { break }
                 index += 1
-                let children = parse(minLevel: item.level + 1)
-                nodes.append(OutlineNode(item: item, children: children.isEmpty ? nil : children))
+                let repeats = seen[item.text, default: 0]
+                seen[item.text] = repeats + 1
+                let id = parent + ["\(repeats) \(item.text)"]
+                let children = parse(minLevel: item.level + 1, under: id)
+                nodes.append(OutlineNode(id: id, item: item, children: children.isEmpty ? nil : children))
             }
             return nodes
         }
-        return parse(minLevel: 1)
+        return parse(minLevel: 1, under: [])
+    }
+}
+
+/// One heading in the outline and, while it is open, the headings under it.
+private struct OutlineBranch<Row: View>: View {
+    let node: OutlineNode
+    /// Only what the reader changed by hand, by node id.
+    @Binding var changed: [[String]: Bool]
+    let row: (OutlineItem) -> Row
+
+    var body: some View {
+        if let children = node.children {
+            DisclosureGroup(isExpanded: Binding(
+                get: { changed[node.id] ?? node.startsOpen },
+                set: { changed[node.id] = $0 }
+            )) {
+                ForEach(children) { OutlineBranch(node: $0, changed: $changed, row: row) }
+            } label: {
+                row(node.item)
+            }
+        } else {
+            row(node.item)
+        }
     }
 }
 
@@ -48,6 +80,7 @@ struct FolderItem: Identifiable {
 /// Left sidebar: document outline (from rendered headings) or the mounted folder.
 struct SidebarView: View {
     @ObservedObject var model: AppModel
+    @State private var outlineChanged: [[String]: Bool] = [:]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -94,10 +127,13 @@ struct SidebarView: View {
                     .listStyle(.sidebar)
                 }
             } else {
-                List(model.outlineTree, children: \.children) { node in
-                    outlineRow(node.item, indent: false)
+                List {
+                    ForEach(model.outlineTree) { node in
+                        OutlineBranch(node: node, changed: $outlineChanged) { outlineRow($0, indent: false) }
+                    }
                 }
                 .listStyle(.sidebar)
+                .onChange(of: model.currentURL) { outlineChanged = [:] }
             }
         }
     }
