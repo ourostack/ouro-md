@@ -451,9 +451,9 @@ struct EditorPane: View {
                             Spacer(minLength: 0)
                         }
                         .ignoresSafeArea(.container, edges: .top)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 } else {
                     EditorWebView(model: model)
                 }
