@@ -8,6 +8,7 @@ private final class MockBridge: EditorBridge {
     var getMarkdownCalls = 0
     var onReload: ((String) -> Void)?
     var returnsNilMarkdown = false
+    var beforeMarkdown: (() -> Void)?
     struct RevealedMatch: Equatable {
         var lineNumber: Int
         var sourceColumn: Int
@@ -27,6 +28,7 @@ private final class MockBridge: EditorBridge {
     func applyEdit(_ markdown: String) { current = markdown; assistantEdits.append(markdown) }
     func getMarkdown(_ completion: @escaping (String?) -> Void) {
         getMarkdownCalls += 1
+        beforeMarkdown?()
         completion(returnsNilMarkdown ? nil : current)
     }
     func getHTML(_ completion: @escaping (String?) -> Void) { completion("") }
@@ -224,9 +226,6 @@ final class AppModelReloadTests: XCTestCase {
         model.bridge = bridge
         model.editorDidBecomeReady()
         model.loadInitialFile(url.path)
-        var asked: [URL] = []
-        model.externalConflictChooser = { asked.append($0); return false }
-
         model.setWritingToolsActive(true)
         XCTAssertTrue(model.hasUnsavedWork, "closing or quitting mid-session must ask")
         bridge.current = "# Rewritten\n"
@@ -235,9 +234,203 @@ final class AppModelReloadTests: XCTestCase {
 
         model.setWritingToolsActive(false, editorChanged: true)
         XCTAssertTrue(bridge.reloads.isEmpty, "the rewrite must not be reloaded over")
-        XCTAssertEqual(asked.count, 1, "the person chooses between the rewrite and the agent's version")
+        XCTAssertEqual(model.notice, .changedOnDisk, "the person chooses between the rewrite and the agent's version")
         XCTAssertTrue(model.isDirty)
         XCTAssertEqual(bridge.current, "# Rewritten\n")
+    }
+
+    /// The model holds its editor weakly, as the app does, so a test has to keep it.
+    private var editors: [MockBridge] = []
+
+    /// A document with an unsaved edit, open on a file the test can change.
+    private func editedDocument(_ url: URL) -> (AppModel, MockBridge) {
+        try? "# Original\n".write(to: url, atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.autoSaveEnabled = true
+        let bridge = MockBridge()
+        editors.append(bridge)
+        model.bridge = bridge
+        model.telemetryHandler = { _, _ in }
+        model.presentErrorHandler = { message, _ in XCTFail("a dialog opened by itself: \(message)") }
+        model.editorDidBecomeReady()
+        model.loadInitialFile(url.path)
+        bridge.current = "# Mine\n"
+        return (model, bridge)
+    }
+
+    private func waitForFile(_ url: URL, toBe text: String) {
+        let written = expectation(for: NSPredicate { _, _ in (try? String(contentsOf: url, encoding: .utf8)) == text }, evaluatedWith: nil)
+        wait(for: [written], timeout: 10)
+    }
+
+    /// The editor reports one unsaved edit, not each one, so nothing but autosave itself can try again.
+    func testAFailedAutosaveSaysSoAndTriesAgainUntilItWorks() throws {
+        let folder = tempFile()
+        let away = tempFile()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { [folder, away].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let url = folder.appendingPathComponent("note.md")
+        let (model, _) = editedDocument(url)
+        let failed = expectation(description: "autosave failed")
+        model.telemetryHandler = { event, _ in if event == "ouro_md_document_save_failed" { failed.fulfill() } }
+
+        try FileManager.default.moveItem(at: folder, to: away)
+        model.setDirty(true)
+        wait(for: [failed], timeout: 10)
+        XCTAssertEqual(model.notice, .couldNotSave("Its folder, “\(folder.lastPathComponent)”, is no longer there."))
+        XCTAssertTrue(model.isDirty)
+
+        try FileManager.default.moveItem(at: away, to: folder)
+        waitForFile(url, toBe: "# Mine\n")
+        XCTAssertFalse(model.isDirty)
+        XCTAssertNil(model.notice, "the bar goes once a save works")
+    }
+
+    func testAutosaveHoldsUntilThePersonKeepsTheirEditsThenSavesThem() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, _) = editedDocument(url)
+        model.setDirty(true)
+        try "# Theirs\n".write(to: url, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+        XCTAssertEqual(model.notice, .changedOnDisk)
+
+        let held = expectation(description: "past autosave's delay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { held.fulfill() }
+        wait(for: [held], timeout: 5)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Theirs\n", "nothing is saved before the person chooses")
+
+        model.keepEdits()
+        XCTAssertNil(model.notice)
+        waitForFile(url, toBe: "# Mine\n")
+        XCTAssertFalse(model.isDirty)
+    }
+
+    func testReloadLoadsTheNewestVersionOnDisk() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, bridge) = editedDocument(url)
+        model.setDirty(true)
+        try "# Theirs\n".write(to: url, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+        try "# Theirs, again\n".write(to: url, atomically: true, encoding: .utf8)
+
+        model.reloadFromDisk()
+        XCTAssertEqual(bridge.reloads, ["# Theirs, again\n"])
+        XCTAssertFalse(model.isDirty)
+        XCTAssertNil(model.notice)
+    }
+
+    /// Autosave comes due while the editor is down, so it can't save and the document would stay "edited".
+    func testTheFirstEditAfterTheEditorCrashesIsAutosaved() {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, bridge) = editedDocument(url)
+        model.setDirty(true)
+        model.editorCrashed()
+        let due = expectation(description: "past autosave's delay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { due.fulfill() }
+        wait(for: [due], timeout: 5)
+        model.editorDidBecomeReady()
+        XCTAssertEqual(bridge.current, "# Original\n")
+
+        bridge.current = "# Mine, again\n"
+        model.setDirty(true)
+        waitForFile(url, toBe: "# Mine, again\n")
+    }
+
+    /// The watcher can be a second behind, so autosave can come due before it.
+    func testAutosaveNeverReplacesAVersionNobodyWasAskedAbout() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, bridge) = editedDocument(url)
+        // Written as the save asks the editor for its text: no watcher can have seen it yet.
+        bridge.beforeMarkdown = { try? "# Theirs\n".write(to: url, atomically: true, encoding: .utf8) }
+        model.setDirty(true)
+        let due = expectation(description: "past autosave's delay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { due.fulfill() }
+        wait(for: [due], timeout: 5)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Theirs\n")
+        XCTAssertEqual(model.notice, .changedOnDisk)
+        XCTAssertTrue(model.isDirty)
+    }
+
+    func testSaveNeverReplacesAVersionNobodyWasAskedAbout() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, _) = editedDocument(url)
+        model.setDirty(true)
+        try "# Theirs\n".write(to: url, atomically: true, encoding: .utf8)
+        var saved: Bool?
+        model.performSave { saved = $0 }
+        XCTAssertEqual(saved, false)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Theirs\n")
+        XCTAssertEqual(model.notice, .changedOnDisk)
+    }
+
+    /// What was typed after the bar appeared is only in the page, so the model has to keep taking a copy.
+    private func crashAndRecover(_ model: AppModel, _ bridge: MockBridge, notice: DocumentNotice) {
+        XCTAssertEqual(model.notice, notice)
+        bridge.current = "# Mine, and more\n"
+        let copied = expectation(description: "the copy is refreshed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { copied.fulfill() }
+        wait(for: [copied], timeout: 8)
+        model.editorCrashed()
+        bridge.current = ""
+        model.editorDidBecomeReady()
+        XCTAssertEqual(bridge.current, "# Mine, and more\n")
+        XCTAssertTrue(model.isDirty)
+        XCTAssertEqual(model.notice, notice)
+    }
+
+    func testACrashKeepsTheEditsWhileTheFileHasChangedOnDisk() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, bridge) = editedDocument(url)
+        model.setDirty(true)
+        try "# Theirs\n".write(to: url, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+        crashAndRecover(model, bridge, notice: .changedOnDisk)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Theirs\n")
+    }
+
+    func testACrashKeepsTheEditsWhileTheFileCannotBeSaved() throws {
+        let folder = tempFile()
+        let away = tempFile()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { [folder, away].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let url = folder.appendingPathComponent("note.md")
+        let (model, bridge) = editedDocument(url)
+        let failed = expectation(description: "autosave failed")
+        failed.assertForOverFulfill = false
+        model.telemetryHandler = { event, _ in if event == "ouro_md_document_save_failed" { failed.fulfill() } }
+        try FileManager.default.moveItem(at: folder, to: away)
+        model.setDirty(true)
+        wait(for: [failed], timeout: 10)
+        crashAndRecover(model, bridge, notice: .couldNotSave("Its folder, “\(folder.lastPathComponent)”, is no longer there."))
+        try FileManager.default.moveItem(at: away, to: folder)
+        waitForFile(url, toBe: "# Mine, and more\n")
+    }
+
+    func testSavingOverAnotherProgramsVersionAsksFirst() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, _) = editedDocument(url)
+        model.setDirty(true)
+        try "# Theirs\n".write(to: url, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+
+        var results: [Bool] = []
+        model.replaceOnDiskChooser = { _ in false }
+        model.performSave { results.append($0) }
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Theirs\n")
+        XCTAssertEqual(model.notice, .changedOnDisk)
+
+        model.replaceOnDiskChooser = { _ in true }
+        model.performSave { results.append($0) }
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Mine\n")
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(results, [false, true])
     }
 
     func testAssistantEditWaitsOutWritingToolsAndCrashEndsTheSession() {
@@ -858,7 +1051,7 @@ final class AppModelReloadTests: XCTestCase {
         assertTelemetryDoesNotLeak(recorder.events, forbidden: [url.path, url.lastPathComponent])
     }
 
-    func testInitialUnreadableFileShowsErrorAndLoadsWelcome() {
+    func testInitialUnreadableFileSaysSoInTheWindowAndLoadsWelcome() {
         let url = tempFile()
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -866,14 +1059,13 @@ final class AppModelReloadTests: XCTestCase {
         let model = AppModel()
         let recorder = recordTelemetry(on: model)
         let bridge = MockBridge()
-        var errorMessage = ""
         model.bridge = bridge
-        model.presentErrorHandler = { message, _ in errorMessage = message }
+        model.presentErrorHandler = { message, _ in XCTFail("a dialog opened by itself: \(message)") }
         model.editorDidBecomeReady()
 
         XCTAssertFalse(model.loadInitialFile(url.path))
 
-        XCTAssertEqual(errorMessage, "Could not open \(url.lastPathComponent)")
+        XCTAssertEqual(model.notice, .couldNotOpen(url.lastPathComponent))
         XCTAssertNil(model.currentURL)
         XCTAssertEqual(model.windowTitle, "Untitled")
         XCTAssertTrue(bridge.current.contains("# Welcome to Ouro MD"))
@@ -886,6 +1078,12 @@ final class AppModelReloadTests: XCTestCase {
                 "markdown_type": .bool(true),
             ]
         )
+        model.dismissCouldNotOpen()
+        XCTAssertNil(model.notice)
+
+        XCTAssertFalse(model.loadInitialFile(url.path))
+        model.newDocument()
+        XCTAssertNil(model.notice, "another document ends it")
         assertTelemetryDoesNotLeak(recorder.events, forbidden: [url.path])
     }
 

@@ -65,11 +65,34 @@ extension EditorBridge {
     }
 }
 
+/// What a document has to tell the person, drawn as a bar above the page. A dialog would open over someone who is typing.
+enum DocumentNotice: Equatable {
+    /// Another program changed the file under unsaved edits. Autosave holds until the person chooses a version.
+    case changedOnDisk
+    /// Autosave couldn't write the file, and why. It keeps trying.
+    case couldNotSave(String)
+    /// The file this window came back with can't be read, so it shows the welcome page instead.
+    case couldNotOpen(String)
+}
+
 /// Owns document state (current file, dirty flag, theme/mode) and orchestrates
 /// file, theme, and export operations against the web editor.
 final class AppModel: ObservableObject {
     private(set) var currentURL: URL?
-    private(set) var isDirty = false
+    private(set) var isDirty = false {
+        // Set when another document loads and when edits are saved, and either ends what a notice is about.
+        didSet {
+            guard !isDirty else { return }
+            heldEdits = nil
+            if notice != nil { notice = nil }
+        }
+    }
+    @Published private(set) var notice: DocumentNotice? {
+        didSet { if notice != nil, oldValue == nil { holdEdits() } }
+    }
+    /// The unsaved text while a notice is up, in case the editor crashes before it reaches the disk.
+    private var heldEdits: String?
+    private var holdEditsItem: DispatchWorkItem?
     /// The open file was deleted or moved on disk while we held it. The buffer is
     /// kept and the chrome shows a "deleted" marker. It is deliberately NOT marked
     /// as a normal unsaved edit, but close/quit still prompt and a save re-creates
@@ -161,12 +184,11 @@ final class AppModel: ObservableObject {
     private let defaults = UserDefaults.standard
     private var pendingMarkdown: String?
     private var pendingAssistantEdit: String?
-    /// Tests answer the external-change conflict here (true reloads from
-    /// disk) instead of the modal alert.
-    var externalConflictChooser: ((URL) -> Bool)?
+    /// Tests answer here (true replaces the version on disk) instead of the modal alert.
+    var replaceOnDiskChooser: ((URL) -> Bool)?
     /// True while Writing Tools is editing the page. Autosave and live reload
     /// wait for it to finish, so neither writes or replaces text mid-rewrite.
-    private(set) var writingToolsActive = false
+    @Published private(set) var writingToolsActive = false
     private var externalContentDuringWritingTools: (disk: String, url: URL)?
     private var pendingAnchorFragment: String?
     private var autosaveItem: DispatchWorkItem?
@@ -320,7 +342,7 @@ final class AppModel: ObservableObject {
     func setFileLocked(_ locked: Bool) {
         guard locked != isFileLocked else { return }
         isFileLocked = locked
-        if locked { autosaveItem?.cancel() }
+        if locked { autosaveItem?.cancel() } else { scheduleAutosave() }
         bridge?.setEditable(!locked)
         onChromeUpdate?()
     }
@@ -398,24 +420,47 @@ final class AppModel: ObservableObject {
             externalContentDuringWritingTools = nil
             if deferred.url == currentURL { reconcileExternalContent(deferred.disk, url: deferred.url) }
         }
-        if isDirty { scheduleAutosave() }
+        scheduleAutosave()
     }
 
-    private func scheduleAutosave() {
-        guard autoSaveEnabled, currentURL != nil, !writingToolsActive, !isFileLocked else { return }
+    private var canAutosave: Bool {
+        autoSaveEnabled && isDirty && currentURL != nil && !writingToolsActive && !isFileLocked && notice != .changedOnDisk
+    }
+
+    /// The editor reports only the first unsaved edit, so a failed autosave schedules the next try itself: nothing the
+    /// person types would.
+    private func scheduleAutosave(after delay: TimeInterval = 1.5) {
+        guard canAutosave else { return }
         autosaveItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.isDirty, self.currentURL != nil, !self.writingToolsActive, !self.isFileLocked else { return }
-            self.performSave(source: "autosave") { _ in }
+            guard let self, self.canAutosave else { return }
+            self.performSave(source: "autosave") { [weak self] saved in
+                if !saved { self?.scheduleAutosave(after: 3) }
+            }
         }
         autosaveItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    /// Keeps `heldEdits` a few seconds fresh for as long as a notice is up.
+    private func holdEdits() {
+        holdEditsItem?.cancel()
+        guard notice != nil else { return }
+        if isReady, isDirty {
+            bridge?.getMarkdown { [weak self] markdown in
+                guard let self, self.isReady, self.isDirty, let markdown else { return }
+                self.heldEdits = markdown
+            }
+        }
+        let item = DispatchWorkItem { [weak self] in self?.holdEdits() }
+        holdEditsItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: item)
     }
 
     func setAutoSave(_ enabled: Bool) {
         autoSaveEnabled = enabled
         defaults.set(enabled, forKey: "ouro.autosave")
-        if enabled, isDirty { scheduleAutosave() }
+        scheduleAutosave()
     }
 
     func setAutoPair(_ enabled: Bool) {
@@ -578,9 +623,8 @@ final class AppModel: ObservableObject {
     func loadInitialFile(_ path: String) -> Bool {
         let url = URL(fileURLWithPath: path)
         guard let text = AppModel.readText(at: url) else {
-            presentError("Could not open \(url.lastPathComponent)",
-                         NSError(domain: "ouro-md", code: 2, userInfo: [NSLocalizedDescriptionKey: "The file isn't a readable text document, or its encoding isn't supported."]))
             loadWelcome()
+            notice = .couldNotOpen(url.lastPathComponent)
             captureTelemetry(
                 "ouro_md_document_open_failed",
                 properties: [
@@ -740,7 +784,7 @@ final class AppModel: ObservableObject {
         if !isDirty, let previousURL {
             writeOriginalFileBytes(from: previousURL, to: url, telemetrySource: "save_as_copy", completion: finish)
         } else {
-            writeMarkdown(to: url, allowCleanNoOp: false, telemetrySource: "save_as", completion: finish)
+            writeMarkdown(to: url, allowCleanNoOp: false, replacing: true, telemetrySource: "save_as", completion: finish)
         }
     }
 
@@ -751,7 +795,9 @@ final class AppModel: ObservableObject {
 
     private func performSave(source: String, completion: @escaping (Bool) -> Void) {
         if let url = currentURL {
-            writeMarkdown(to: url, telemetrySource: source, completion: completion)
+            let replacing = notice == .changedOnDisk
+            guard !replacing || confirmReplacingOnDisk(url) else { completion(false); return }
+            writeMarkdown(to: url, replacing: replacing, telemetrySource: source, completion: completion)
         } else {
             runSavePanel(defaultName: "Untitled.md") { [weak self] url in
                 guard let self, let url else { completion(false); return }
@@ -763,6 +809,7 @@ final class AppModel: ObservableObject {
     private func writeMarkdown(
         to url: URL,
         allowCleanNoOp: Bool = true,
+        replacing: Bool = false,
         telemetrySource: String = "manual",
         completion: @escaping (Bool) -> Void
     ) {
@@ -814,6 +861,13 @@ final class AppModel: ObservableObject {
                 completion(false)
                 return
             }
+            // The watcher can be a second behind, so look at the file itself before writing over it.
+            if !replacing, let baseline = self.lastLoadedContent,
+               let disk = AppModel.readText(at: target), disk != baseline {
+                self.reconcileExternalContent(disk, url: url)
+                completion(!self.isDirty && !self.writingToolsActive)
+                return
+            }
             let tidied = MarkdownTidy.tidy(markdown)
             // Resolve symlinks so an atomic write updates the real file rather
             // than replacing the link with a regular file.
@@ -840,7 +894,17 @@ final class AppModel: ObservableObject {
             markSaveSucceeded(telemetrySource: telemetrySource, result: "written")
             completion(true)
         } catch {
-            presentError("Could not save \(displayURL.lastPathComponent)", error)
+            if telemetrySource == "autosave" {
+                // macOS names the file as the missing folder.
+                let folder = target.deletingLastPathComponent()
+                let failure = DocumentNotice.couldNotSave(FileManager.default.fileExists(atPath: folder.path)
+                    ? error.localizedDescription : "Its folder, “\(folder.lastPathComponent)”, is no longer there.")
+                // Trying again and failing the same way is not news.
+                guard notice != failure else { completion(false); return }
+                notice = failure
+            } else {
+                presentError("Could not save \(displayURL.lastPathComponent)", error)
+            }
             captureTelemetry(
                 "ouro_md_document_save_failed",
                 properties: ["source": .string(telemetrySource), "code": .string("write_failed")]
@@ -945,12 +1009,17 @@ final class AppModel: ObservableObject {
             onChromeUpdate?()
             captureTelemetry("ouro_md_document_restored_on_disk")
         }
-        // Our own save (or no real change) — nothing to do.
-        guard disk != lastLoadedContent else { return }
+        // Our own save (or no real change) — nothing to do, unless the other
+        // program just put back the version the edits were made on.
+        guard disk != lastLoadedContent else {
+            if notice == .changedOnDisk { resumeAutosave() }
+            return
+        }
 
         if isDirty {
+            guard notice != .changedOnDisk else { return }
+            notice = .changedOnDisk
             captureTelemetry("ouro_md_document_external_change_conflict")
-            presentExternalChangeConflict(diskContent: disk, url: url)
         } else {
             lastLoadedContent = disk
             refreshDocumentTruth()
@@ -981,6 +1050,8 @@ final class AppModel: ObservableObject {
             }
             guard !self.deletedOnDisk else { return }
             self.deletedOnDisk = true
+            // The other version is gone, so there is nothing left to choose between.
+            if self.notice == .changedOnDisk { self.resumeAutosave() }
             self.refreshDocumentTruth()
             self.onChromeUpdate?()
             self.captureTelemetry("ouro_md_document_deleted_on_disk")
@@ -999,34 +1070,45 @@ final class AppModel: ObservableObject {
     }
     #endif
 
-    /// The file changed on disk while the reader had unsaved edits — never
-    /// clobber silently; let them choose.
-    private func presentExternalChangeConflict(diskContent: String, url: URL) {
+    // MARK: - The person's answer to a notice
+
+    /// Loads the version on disk as it is now, dropping the unsaved edits.
+    func reloadFromDisk() {
+        guard let url = currentURL, let disk = AppModel.readText(at: url) else { return }
+        lastLoadedContent = disk
+        bridge?.reloadMarkdown(disk)
+        isDirty = false
+        refreshDocumentTruth()
+        onChromeUpdate?()
+        captureTelemetry("ouro_md_document_external_conflict_resolved", properties: ["choice": .string("reload")])
+    }
+
+    /// Keeps the unsaved edits; autosave writes them over the version on disk.
+    func keepEdits() {
+        // The version they were asked about is the new baseline, so it isn't raised again.
+        lastLoadedContent = currentURL.flatMap(AppModel.readText(at:)) ?? lastLoadedContent
+        resumeAutosave()
+        captureTelemetry("ouro_md_document_external_conflict_resolved", properties: ["choice": .string("keep_edits")])
+    }
+
+    func dismissCouldNotOpen() {
+        if case .couldNotOpen = notice { notice = nil }
+    }
+
+    private func resumeAutosave() {
+        notice = nil
+        scheduleAutosave()
+    }
+
+    /// Asked only when the person saves, closes or quits while the two versions still differ.
+    private func confirmReplacingOnDisk(_ url: URL) -> Bool {
+        if let replaceOnDiskChooser { return replaceOnDiskChooser(url) }
         let alert = NSAlert()
-        alert.messageText = "\(url.lastPathComponent) changed on disk"
-        alert.informativeText = "This file was modified by another program while you had unsaved changes. Reload the new version (discarding your edits), or keep your edits?"
-        alert.addButton(withTitle: "Reload from Disk")
-        alert.addButton(withTitle: "Keep My Edits")
-        let response: NSApplication.ModalResponse
-        if let choose = externalConflictChooser {
-            response = choose(url) ? .alertFirstButtonReturn : .alertSecondButtonReturn
-        } else {
-            response = alert.runModal()
-        }
-        // Either way, treat the on-disk content as the new baseline so we don't
-        // re-prompt for the same external change.
-        lastLoadedContent = diskContent
-        if response == .alertFirstButtonReturn {
-            bridge?.reloadMarkdown(diskContent)
-            isDirty = false
-            refreshDocumentTruth()
-            onChromeUpdate?()
-            captureTelemetry("ouro_md_document_external_conflict_resolved", properties: ["choice": .string("reload")])
-        } else {
-            refreshDocumentTruth()
-            captureTelemetry("ouro_md_document_external_conflict_resolved", properties: ["choice": .string("keep_edits")])
-        }
-        // "Keep My Edits": leave the dirty buffer untouched; a later save wins.
+        alert.messageText = "Replace the version of \(url.lastPathComponent) on disk?"
+        alert.informativeText = "Another program changed this file while you had unsaved edits. Saving replaces its version with yours."
+        alert.addButton(withTitle: "Replace")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     // MARK: - Export
@@ -1175,9 +1257,22 @@ final class AppModel: ObservableObject {
         // autosave and reloads held for one that is gone.
         writingToolsActive = false
         externalContentDuringWritingTools = nil
+        if isDirty, let heldEdits {
+            // Put them back as an edit on the version they were made on, so a save still sees another program's.
+            pendingMarkdown = lastLoadedContent ?? ""
+            pendingAssistantEdit = pendingAssistantEdit ?? heldEdits
+            pendingRecoverySource = "unsaved_edits"
+            captureTelemetry("ouro_md_editor_webview_crashed")
+            return
+        }
         let diskContent = currentURL.flatMap { AppModel.readText(at: $0) }
         let recovered = diskContent ?? lastLoadedContent ?? ""
         pendingMarkdown = recovered
+        // The page now holds the version on disk, so the next edit is a first edit again and autosaves.
+        if diskContent != nil {
+            lastLoadedContent = diskContent
+            isDirty = false
+        }
         pendingRecoverySource = diskContent != nil ? "disk" : (lastLoadedContent != nil ? "last_loaded" : "empty")
         captureTelemetry("ouro_md_editor_webview_crashed")
     }
