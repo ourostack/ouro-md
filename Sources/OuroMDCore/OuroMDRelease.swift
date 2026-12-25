@@ -4,11 +4,12 @@ public enum OuroMDRelease {
     public static let appName = "Ouro MD"
     public static let bundleIdentifier = "bot.ouro.md"
     public static let repository = "ourostack/ouro-md"
-    public static let version = "0.9.173"
+    public static let version = "0.9.175"
     public static let userAgent = "OuroMD/\(version)"
     public static let releaseDate = "2026-12-25"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "The sidebar's outline opens two levels deep, so a document under one main heading shows its sections. What you open or close stays that way while you type.",
         "Ouro MD no longer opens a window by itself after an update. What's New is in the Help menu.",
         "Replace Markdown Document now runs straight away from Siri, Shortcuts and agents, without a second question. The Edit menu still asks.",
         "Pasting from Teams, mail or a web page no longer freezes the editor when the text includes large pictures, and picture emoji arrive as real emoji.",
