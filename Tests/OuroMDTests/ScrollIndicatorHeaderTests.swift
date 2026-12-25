@@ -267,6 +267,64 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
         }
     }
 
+    /// Today's code and two fixes, on a pane whose scrollbar was just made: does the first scroll show the bar?
+    func testProbeVariants() async throws {
+        let model = AppModel(); model.setMode("sv"); model.setTheme(id: "quartz")
+        let host = NSHostingView(rootView: EditorWebView(model: model, headerInset: headerInset))
+        let window = NonActivatingHeadlessHostWindow(contentRect: NSRect(x: 10, y: 73, width: 1000, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.alphaValue = 0; window.contentView = host
+        if let screen = NSScreen.main { window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 10, y: screen.visibleFrame.minY + 10)) }
+        defer { window.close() }
+        window.orderFront(nil)
+        func editor(in view: NSView) -> WKWebView? { (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first }
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<200 { if model.isReady { break }; try await Task.sleep(for: .milliseconds(50)) }
+        let web = try XCTUnwrap(editor(in: host))
+        try await waitUntilVisible(web, in: window)
+        web.setValue(false, forKey: "windowOcclusionDetectionEnabled")
+        model.bridge?.setMarkdown((1...120).map { "Paragraph \($0) of the scroll indicator fixture." }.joined(separator: "\n\n"))
+        try await Task.sleep(for: .seconds(4))
+        for variant in ["now", "class", "property"] {
+            _ = try await web.callAsyncJavaScript("""
+              window.probeVariant = variant;
+              if (!window.probeOn) {
+                window.probeOn = true;
+                const css = document.createElement('style'); css.id = 'probe-css'; document.head.append(css);
+                let t = null;
+                window.addEventListener('scroll', e => {
+                  const p = document.querySelector('.vditor-preview');
+                  const on = () => { if (window.probeVariant === 'class') p.classList.add('ouro-scrolling'); if (window.probeVariant === 'property') p.style.setProperty('--ouro-thumb', 'gray'); };
+                  on(); clearTimeout(t);
+                  t = setTimeout(() => { p.classList.remove('ouro-scrolling'); p.style.removeProperty('--ouro-thumb'); }, 1000);
+                }, { passive: true, capture: true });
+              }
+              document.getElementById('probe-css').textContent = variant === 'class'
+                ? '.vditor-preview.ouro-scrolling::-webkit-scrollbar-thumb { background-color: gray !important; }'
+                : variant === 'property' ? '.vditor-preview::-webkit-scrollbar-thumb, html.ouro-scrolling .vditor-preview::-webkit-scrollbar-thumb { background-color: var(--ouro-thumb, transparent) !important; }' : '';
+              return true;
+            """, arguments: ["variant": variant], contentWorld: .page)
+            for remade in ["remade", "remade while scrolling", "kept"] {
+                var drew = 0
+                for _ in 0..<8 {
+                    _ = try await web.callAsyncJavaScript("""
+                      const e = document.querySelector('.vditor-preview');
+                      const wait = ms => new Promise(r => setTimeout(r, ms));
+                      const remake = () => { e.style.overflow = 'hidden'; e.offsetHeight; return new Promise(r => requestAnimationFrame(() => { e.style.overflow = ''; e.offsetHeight; r(); })); };
+                      await wait(1300);
+                      if (remade === 'remade') { await remake(); await wait(100); }
+                      e.scrollTo(0, 10); await wait(50); e.scrollTo(0, 1200);
+                      if (remade === 'remade while scrolling') { await wait(100); await remake(); e.scrollTo(0, 10); await wait(50); e.scrollTo(0, 1200); }
+                      return true;
+                    """, arguments: ["remade": remade], contentWorld: .page)
+                    try await Task.sleep(for: .milliseconds(250))
+                    let shot = try await snapshot(of: web)
+                    if indicatorTop(in: shot, scale: Double(shot.pixelsWide) / Double(web.bounds.width)) != nil { drew += 1 }
+                }
+                print("PROBE variant \(variant), bar \(remade): drew \(drew) of 8")
+            }
+        }
+    }
+
     private func pageState(_ web: WKWebView) async throws -> String {
         let visibility = try await web.evaluateJavaScript("document.visibilityState") as? String ?? "?"
         let occlusion = web.window?.occlusionState.rawValue ?? 0
