@@ -1050,7 +1050,7 @@ final class AppModelReloadTests: XCTestCase {
         assertTelemetryDoesNotLeak(recorder.events, forbidden: [url.path, url.lastPathComponent])
     }
 
-    func testInitialUnreadableFileShowsErrorAndLoadsWelcome() {
+    func testInitialUnreadableFileSaysSoInTheWindowAndLoadsWelcome() {
         let url = tempFile()
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -1058,14 +1058,13 @@ final class AppModelReloadTests: XCTestCase {
         let model = AppModel()
         let recorder = recordTelemetry(on: model)
         let bridge = MockBridge()
-        var errorMessage = ""
         model.bridge = bridge
-        model.presentErrorHandler = { message, _ in errorMessage = message }
+        model.presentErrorHandler = { message, _ in XCTFail("a dialog opened by itself: \(message)") }
         model.editorDidBecomeReady()
 
         XCTAssertFalse(model.loadInitialFile(url.path))
 
-        XCTAssertEqual(errorMessage, "Could not open \(url.lastPathComponent)")
+        XCTAssertEqual(model.notice, .couldNotOpen(url.lastPathComponent))
         XCTAssertNil(model.currentURL)
         XCTAssertEqual(model.windowTitle, "Untitled")
         XCTAssertTrue(bridge.current.contains("# Welcome to Ouro MD"))
@@ -1078,6 +1077,12 @@ final class AppModelReloadTests: XCTestCase {
                 "markdown_type": .bool(true),
             ]
         )
+        model.dismissCouldNotOpen()
+        XCTAssertNil(model.notice)
+
+        XCTAssertFalse(model.loadInitialFile(url.path))
+        model.newDocument()
+        XCTAssertNil(model.notice, "another document ends it")
         assertTelemetryDoesNotLeak(recorder.events, forbidden: [url.path])
     }
 

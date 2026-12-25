@@ -526,6 +526,12 @@ struct DocumentNoticeBar: View {
                         OuroButton("Save As…", variant: .soft, size: .sm) { model.saveAs() }
                     }
                 }
+            case let .couldNotOpen(name):
+                OuroBanner("Could not open \(name)",
+                           description: "It was moved or deleted, or it isn’t a text file Ouro MD can read.",
+                           tone: .warning, onDismiss: { model.dismissCouldNotOpen() }) {
+                    OuroButton("Open…", variant: .soft, size: .sm) { model.openPanel() }
+                }
             }
         }
         .padding(8)
