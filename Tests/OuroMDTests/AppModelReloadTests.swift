@@ -246,6 +246,7 @@ final class AppModelReloadTests: XCTestCase {
     private func editedDocument(_ url: URL) -> (AppModel, MockBridge) {
         try? "# Original\n".write(to: url, atomically: true, encoding: .utf8)
         let model = AppModel()
+        model.autoSaveEnabled = true
         let bridge = MockBridge()
         editors.append(bridge)
         model.bridge = bridge
