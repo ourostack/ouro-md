@@ -1,0 +1,33 @@
+name: Probe scroll bar seen
+on:
+  push:
+    branches: [probe/scroll-bar-seen]
+permissions:
+  contents: read
+concurrency:
+  group: probe-scroll-seen
+  cancel-in-progress: true
+jobs:
+  seen:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift build --build-tests 2>&1 | tail -3
+      - name: Today's page and four fixes
+        run: |
+          web=$(dirname "$(find -L .build/debug/ -path '*.bundle*' -name bridge.js | head -1)"); echo "page in $web"
+          mkdir -p src shots; cp Sources/OuroMD/web/index.html Sources/OuroMD/web/bridge.js src/
+          for v in now class property outline width; do
+            python3 .probe-variants.py $v src "$web"
+            PROBE_VARIANT=$v PROBE_OUT="$PWD/shots" perl -e 'alarm 300; exec @ARGV' swift test --skip-build --filter ScrollBarSeenProbe 2>&1 | grep -E "^PROBE|error:|Executed" || true
+          done
+      - name: The tests this branch adds
+        run: |
+          python3 .probe-variants.py now src "$(dirname "$(find -L .build/debug/ -path '*.bundle*' -name bridge.js | head -1)")"
+          swift test --skip-build --filter 'TypingCountsAtOnceTests|ScrollIndicatorHeaderTests' 2>&1 | grep -E "error:|Test Case.*(passed|failed|skipped) \(|Executed" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: "shots/*-0-*.png" }
