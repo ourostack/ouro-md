@@ -45,7 +45,9 @@ curl -fsSL https://ouroboros.bot/ouro-md-install.sh | OURO_MD_NO_OPEN=1 bash
 
 When a document is already saved to disk, Ouro MD auto-saves after edits. If an
 external tool changes the same file, Ouro MD reloads it when there are no local
-edits and asks before replacing unsaved local edits.
+edits. If you have unsaved edits, a bar above the page lets you keep them or
+reload, and nothing is saved until you choose. If a save fails, the bar says why,
+and auto-save keeps trying.
 
 For reports, include:
 
