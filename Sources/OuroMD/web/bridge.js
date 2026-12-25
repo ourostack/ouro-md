@@ -82,10 +82,22 @@
     });
   }
 
+  // Typing has marked the document edited, and Vditor hasn't reported the edit yet.
+  var typing = false;
   function setDirty(d) {
-    if (d === dirty) { return; }
+    if (d === dirty && !typing) { return; }
+    typing = false;
     dirty = d;
     post("dirty", { dirty: d });
+  }
+
+  // Vditor reports an edit only once the person has paused for 0.8 seconds. Say so at the first keystroke, or a save, a
+  // close or another program's write in between would take the document for unchanged and lose the words.
+  function noteTyping(e) {
+    if (dirty || !e.target.isContentEditable) { return; }
+    dirty = true;
+    typing = true;
+    post("dirty", { dirty: true, typing: true });
   }
 
   var countTimer = null;
@@ -1770,6 +1782,8 @@
     var guard = function (e) { if (writingToolsActive) { e.stopImmediatePropagation(); } };
     el.addEventListener("beforeinput", guard, true);
     el.addEventListener("input", guard, true);
+    // After the guard, which stops the events it holds back from reaching this.
+    el.addEventListener("input", noteTyping, true);
   }
 
   // --- Change highlight -------------------------------------------------
