@@ -18,9 +18,9 @@ jobs:
         run: |
           mkdir -p shots; export PROBE_OUT="$PWD/shots"
           go() {
-            echo "== $1"
-            PROBE_RUN="$1" perl -e 'alarm shift; exec @ARGV' 420 swift test --skip-build --filter 'ScrollIndicatorHeaderTests/testProbeVariants' 2>&1 | grep --line-buffered -E "^PROBE|error:|Test Case.*(passed|failed|skipped) \(" | cut -c1-420 || true
-            pkill -x xctest || true
+            echo "== $1"; ( sleep 420; echo "== $1 ran out of time"; pkill -x xctest ) & local limit=$!
+            PROBE_RUN="$1" swift test --skip-build --filter 'ScrollIndicatorHeaderTests/testProbeVariants' 2>&1 | grep --line-buffered -E "^PROBE|error:|Test Case.*(passed|failed|skipped) \(" | cut -c1-420 || true
+            kill $limit 2>/dev/null || true
           }
           for i in $(seq 2); do go "quiet$i"; done
           for n in $(seq $(( $(sysctl -n hw.ncpu) * 2 ))); do (while :; do :; done) & done
