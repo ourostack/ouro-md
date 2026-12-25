@@ -26,7 +26,8 @@ jobs:
           ref: v0.9.95
           path: .ci/flat
       - run: ./make-app.sh
-      - run: sed -i '' 's|path: ../.build/checkouts/ouro-ui-apple|path: ../.ci/feel|' UITests/project.yml
+      - run: |
+          sed -i '' 's|path: ../.build/checkouts/ouro-ui-apple|path: ../.ci/feel|' UITests/project.yml
       - name: The app as it is (should pass)
         run: ./scripts/run-feel-checks.sh OuroMD.app
       - name: A page wider than its window (viewport should fail)
