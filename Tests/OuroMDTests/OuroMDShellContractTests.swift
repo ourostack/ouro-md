@@ -68,20 +68,17 @@ final class OuroMDShellContractTests: XCTestCase {
 
         XCTAssertEqual(contract.utilityWindows.map(\.id), [
             "update-progress",
-            "update-installed",
             "preferences",
             "keyboard-shortcuts",
             "about"
         ])
         XCTAssertEqual(contract.utilityWindows.map(\.title), [
             OuroMDShellWindow.updateProgress.title,
-            OuroMDShellWindow.updateInstalled.title,
             OuroMDShellWindow.preferences.title,
             OuroMDShellWindow.keyboardShortcuts.title,
             OuroMDShellWindow.about.title
         ])
         XCTAssertEqual(contract.utilityWindows.map(\.surface), [
-            .releaseUpdates,
             .releaseUpdates,
             .settings,
             .keyboardShortcuts,
