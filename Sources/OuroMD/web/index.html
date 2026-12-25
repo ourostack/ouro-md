@@ -127,19 +127,6 @@
   /* An image that can't load shows its [description] instead of a broken icon. */
   .vditor-ir__node[data-type="img"] > img.ouro-image-missing { display: none; }
   .vditor-ir__node[data-type="img"]:has(> img.ouro-image-missing) > .vditor-ir__marker--bracket { display: inline; width: auto; height: auto; }
-  .vditor-preview__action {
-    position: sticky;
-    top: var(--ouro-header-inset,0px);
-    z-index: 2;
-  }
-  .vditor-preview .vditor-reset h1,
-  .vditor-preview .vditor-reset h2,
-  .vditor-preview .vditor-reset h3,
-  .vditor-preview .vditor-reset h4,
-  .vditor-preview .vditor-reset h5,
-  .vditor-preview .vditor-reset h6 {
-    scroll-margin-top: 44px;
-  }
   /* The [!WARNING] marker sits on its own source line; in the reading view
      collapse that newline so the label sits directly above the body instead of
      leaving an empty line. Editing state keeps pre-wrap for source fidelity. */

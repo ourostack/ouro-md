@@ -1164,11 +1164,7 @@
       var scrollable = (style.overflowY === "auto" || style.overflowY === "scroll") &&
         container.scrollHeight > container.clientHeight + 1;
       if (scrollable) {
-        var toolbar = container.matches(".vditor-preview")
-          ? container.querySelector(".vditor-preview__action")
-          : null;
-        var offset = toolbar ? toolbar.getBoundingClientRect().height : 0;
-        offset += Math.max(0, editorViewportTop() - container.getBoundingClientRect().top);
+        var offset = Math.max(0, editorViewportTop() - container.getBoundingClientRect().top);
         container.scrollTop += target.getBoundingClientRect().top -
           container.getBoundingClientRect().top - offset;
         return;
@@ -1176,14 +1172,7 @@
       container = container.parentElement;
     }
 
-    var page = document.scrollingElement || document.documentElement;
-    var before = page.scrollTop;
     target.scrollIntoView({ behavior: "auto", block: "start", inline: "nearest" });
-    if (state.mode === "sv" && page.scrollTop !== before) {
-      var preview = target.closest(".vditor-preview");
-      var action = preview && preview.querySelector(".vditor-preview__action");
-      if (action) { page.scrollTop = Math.max(0, page.scrollTop - action.getBoundingClientRect().height); }
-    }
   }
 
   function scrollToAnchorTarget(fragment, root) {
@@ -1275,6 +1264,8 @@
       typewriterMode: state.typewriter,
       preview: {
         delay: 80,
+        // Vditor's own buttons (phone widths, copy for WeChat) would stay over the text as it scrolls.
+        actions: [],
         hljs: { enable: true, lineNumber: false, style: state.codeTheme },
         math: { engine: "KaTeX", inlineDigit: true },
         markdown: {
