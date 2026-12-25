@@ -16,20 +16,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: swift build --build-tests 2>&1 | tail -3
-      - name: On screen, before the fix and with it
+      - name: The on-screen test alone, then the whole suite, before the fix and with it
         run: |
-          web=$(dirname "$(find -L .build/debug/ -path '*.bundle*' -name bridge.js | head -1)"); echo "WEB=$web" >> "$GITHUB_ENV"
-          mkdir -p src shots; cp Sources/OuroMD/web/index.html src/
+          web=$(dirname "$(find -L .build/debug/ -path '*.bundle*' -name bridge.js | head -1)")
+          mkdir -p src; cp Sources/OuroMD/web/index.html src/
           for v in before fixed; do
             python3 .probe-variants.py $v src "$web"
-            PROBE_VARIANT=$v PROBE_OUT="$PWD/shots" perl -e 'alarm 300; exec @ARGV' swift test --skip-build --filter ScrollBarSeenProbe 2>&1 | grep -E "^PROBE|error:|Executed" || true
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: shots, path: "shots/*-0-*.png" }
-      - name: The whole suite, before the fix and with it
-        run: |
-          for v in before fixed; do
-            python3 .probe-variants.py $v src "$WEB"; echo "PROBE suite $v"
-            perl -e 'alarm 780; exec @ARGV' swift test --skip-build --skip ScrollBarSeenProbe 2>&1 | grep -E "ScrollIndicatorHeaderTests|TypingCounts.*(passed|failed)|Executed" | cut -c1-300 || true
+            for i in 1 2 3; do echo "PROBE alone $v $i"; swift test --skip-build --filter SourceModeScrollBarOnScreenTests 2>&1 | grep -E "error:|Test Case.*(passed|failed|skipped) \\(" | cut -c1-300 || true; done
+            echo "PROBE suite $v"
+            perl -e 'alarm 780; exec @ARGV' swift test --skip-build 2>&1 | grep -E "error:|Scroll.*(passed|failed|skipped) \\(|Executed 5[0-9][0-9]|Executed 6" | cut -c1-300 || true
           done
