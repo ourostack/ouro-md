@@ -1,0 +1,16 @@
+name: Probe autosave (throwaway)
+on:
+  push:
+    branches: [probe/autosave-gaps]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          swift test --filter 'AppModelReloadTests/(testAutosaveNever|testSaveNever|testACrashKeeps)' > out.txt 2>&1 || true
+          grep -E "KEPT|Test Case|error:" out.txt || tail -40 out.txt
+          grep -E "KEPT|Test Case|error:" out.txt >> "$GITHUB_STEP_SUMMARY" || true
