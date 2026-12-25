@@ -240,6 +240,75 @@ final class AppModelReloadTests: XCTestCase {
         XCTAssertEqual(bridge.current, "# Rewritten\n")
     }
 
+    /// A document with an unsaved edit, open on a file the test can change.
+    private func editedDocument(_ url: URL) -> (AppModel, MockBridge) {
+        try? "# Original\n".write(to: url, atomically: true, encoding: .utf8)
+        let model = AppModel()
+        let bridge = MockBridge()
+        model.bridge = bridge
+        model.telemetryHandler = { _, _ in }
+        model.presentErrorHandler = { message, _ in _ = message }
+        model.editorDidBecomeReady()
+        model.loadInitialFile(url.path)
+        bridge.current = "# Mine\n"
+        return (model, bridge)
+    }
+
+    private func waitForFile(_ url: URL, toBe text: String) {
+        let written = expectation(for: NSPredicate { _, _ in (try? String(contentsOf: url, encoding: .utf8)) == text }, evaluatedWith: nil)
+        wait(for: [written], timeout: 10)
+    }
+
+    /// The editor reports one unsaved edit, not each one, so nothing but autosave itself can try again.
+    func testAFailedAutosaveSaysSoAndTriesAgainUntilItWorks() throws {
+        let folder = tempFile()
+        let away = tempFile()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { [folder, away].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let url = folder.appendingPathComponent("note.md")
+        let (model, _) = editedDocument(url)
+        let failed = expectation(description: "autosave failed")
+        model.telemetryHandler = { event, _ in if event == "ouro_md_document_save_failed" { failed.fulfill() } }
+
+        try FileManager.default.moveItem(at: folder, to: away)
+        model.setDirty(true)
+        wait(for: [failed], timeout: 10)
+        XCTAssertTrue(model.isDirty)
+
+        try FileManager.default.moveItem(at: away, to: folder)
+        waitForFile(url, toBe: "# Mine\n")
+        XCTAssertFalse(model.isDirty)
+    }
+
+    func testKeptEditsAreAutosaved() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, _) = editedDocument(url)
+        model.externalConflictChooser = { _ in false }
+        model.setDirty(true)
+        let past = expectation(description: "first autosave spent")
+        try "# Theirs\n".write(to: url, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { past.fulfill() }
+        wait(for: [past], timeout: 5)
+        print("KEPT on disk:", (try? String(contentsOf: url, encoding: .utf8)) ?? "nil")
+        waitForFile(url, toBe: "# Mine\n")
+    }
+
+    func testTheFirstEditAfterTheEditorCrashesIsAutosaved() {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, bridge) = editedDocument(url)
+        model.setDirty(true)
+        model.editorCrashed()
+        model.editorDidBecomeReady()
+        XCTAssertEqual(bridge.current, "# Original\n")
+
+        bridge.current = "# Mine, again\n"
+        model.setDirty(true)
+        waitForFile(url, toBe: "# Mine, again\n")
+    }
+
     func testAssistantEditWaitsOutWritingToolsAndCrashEndsTheSession() {
         let model = AppModel()
         let bridge = MockBridge()
