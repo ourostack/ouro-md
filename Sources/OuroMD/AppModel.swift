@@ -861,7 +861,10 @@ final class AppModel: ObservableObject {
             completion(true)
         } catch {
             if telemetrySource == "autosave" {
-                let failure = DocumentNotice.couldNotSave(error.localizedDescription)
+                // macOS names the file as the missing folder.
+                let folder = target.deletingLastPathComponent()
+                let failure = DocumentNotice.couldNotSave(FileManager.default.fileExists(atPath: folder.path)
+                    ? error.localizedDescription : "Its folder, “\(folder.lastPathComponent)”, is no longer there.")
                 // Trying again and failing the same way is not news.
                 guard notice != failure else { completion(false); return }
                 notice = failure

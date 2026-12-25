@@ -237,11 +237,15 @@ final class AppModelReloadTests: XCTestCase {
         XCTAssertEqual(bridge.current, "# Rewritten\n")
     }
 
+    /// The model holds its editor weakly, as the app does, so a test has to keep it.
+    private var editors: [MockBridge] = []
+
     /// A document with an unsaved edit, open on a file the test can change.
     private func editedDocument(_ url: URL) -> (AppModel, MockBridge) {
         try? "# Original\n".write(to: url, atomically: true, encoding: .utf8)
         let model = AppModel()
         let bridge = MockBridge()
+        editors.append(bridge)
         model.bridge = bridge
         model.telemetryHandler = { _, _ in }
         model.presentErrorHandler = { message, _ in XCTFail("a dialog opened by itself: \(message)") }
@@ -270,7 +274,7 @@ final class AppModelReloadTests: XCTestCase {
         try FileManager.default.moveItem(at: folder, to: away)
         model.setDirty(true)
         wait(for: [failed], timeout: 10)
-        guard case .couldNotSave = model.notice else { return XCTFail("nothing says the edits aren't saved") }
+        XCTAssertEqual(model.notice, .couldNotSave("Its folder, “\(folder.lastPathComponent)”, is no longer there."))
         XCTAssertTrue(model.isDirty)
 
         try FileManager.default.moveItem(at: away, to: folder)
@@ -314,12 +318,16 @@ final class AppModelReloadTests: XCTestCase {
         XCTAssertNil(model.notice)
     }
 
+    /// Autosave comes due while the editor is down, so it can't save and the document would stay "edited".
     func testTheFirstEditAfterTheEditorCrashesIsAutosaved() {
         let url = tempFile()
         defer { try? FileManager.default.removeItem(at: url) }
         let (model, bridge) = editedDocument(url)
         model.setDirty(true)
         model.editorCrashed()
+        let due = expectation(description: "past autosave's delay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { due.fulfill() }
+        wait(for: [due], timeout: 5)
         model.editorDidBecomeReady()
         XCTAssertEqual(bridge.current, "# Original\n")
 
