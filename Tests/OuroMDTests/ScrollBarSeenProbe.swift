@@ -21,9 +21,9 @@ final class ScrollBarSeenProbe: XCTestCase {
             guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return [0, 0, 0] }
             return [c.redComponent * 255, c.greenComponent * 255, c.blueComponent * 255]
         }
-        let ground = rgb(bitmap.pixelsWide - Int(30 * scale), bitmap.pixelsHigh / 2)
         var rows: [Int] = []
-        for y in 0..<bitmap.pixelsHigh where zip(rgb(bitmap.pixelsWide - Int(6 * scale), y), ground).contains(where: { abs($0 - $1) > 24 }) { rows.append(y) }
+        for y in Int(40 * scale)..<(bitmap.pixelsHigh - Int(14 * scale))
+        where zip(rgb(bitmap.pixelsWide - Int(6 * scale), y), rgb(bitmap.pixelsWide - Int(16 * scale), y)).contains(where: { abs($0 - $1) > 24 }) { rows.append(y) }
         guard let first = rows.first, let last = rows.last else { return "none" }
         return "\(Int(Double(first) / scale))-\(Int(Double(last) / scale))"
     }

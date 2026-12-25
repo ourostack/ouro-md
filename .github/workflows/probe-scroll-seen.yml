@@ -16,18 +16,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: swift build --build-tests 2>&1 | tail -3
-      - name: Today's page and four fixes
+      - name: On screen, before the fix and with it
         run: |
-          web=$(dirname "$(find -L .build/debug/ -path '*.bundle*' -name bridge.js | head -1)"); echo "page in $web"
-          mkdir -p src shots; cp Sources/OuroMD/web/index.html Sources/OuroMD/web/bridge.js src/
-          for v in now class property outline width; do
+          web=$(dirname "$(find -L .build/debug/ -path '*.bundle*' -name bridge.js | head -1)"); echo "WEB=$web" >> "$GITHUB_ENV"
+          mkdir -p src shots; cp Sources/OuroMD/web/index.html src/
+          for v in before fixed; do
             python3 .probe-variants.py $v src "$web"
             PROBE_VARIANT=$v PROBE_OUT="$PWD/shots" perl -e 'alarm 300; exec @ARGV' swift test --skip-build --filter ScrollBarSeenProbe 2>&1 | grep -E "^PROBE|error:|Executed" || true
           done
-      - name: The tests this branch adds
-        run: |
-          python3 .probe-variants.py now src "$(dirname "$(find -L .build/debug/ -path '*.bundle*' -name bridge.js | head -1)")"
-          swift test --skip-build --filter 'TypingCountsAtOnceTests|ScrollIndicatorHeaderTests' 2>&1 | grep -E "error:|Test Case.*(passed|failed|skipped) \(|Executed" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: "shots/*-0-*.png" }
+      - name: The whole suite, before the fix and with it
+        run: |
+          for v in before fixed; do
+            python3 .probe-variants.py $v src "$WEB"; echo "PROBE suite $v"
+            perl -e 'alarm 780; exec @ARGV' swift test --skip-build --skip ScrollBarSeenProbe 2>&1 | grep -E "ScrollIndicatorHeaderTests|TypingCounts.*(passed|failed)|Executed" | cut -c1-300 || true
+          done
