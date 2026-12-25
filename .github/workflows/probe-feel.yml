@@ -42,7 +42,7 @@ jobs:
           mkdir -p .ci/flat && gh release download v0.9.95 --repo ourostack/ouro-md --pattern '*.zip' --dir .ci/flat
           ditto -x -k .ci/flat/*.zip .ci/flat && ls .ci/flat
           pkill -x ouro-md || true
-          ./scripts/run-feel-checks.sh .ci/flat/OuroMD.app
+          ./scripts/run-feel-checks.sh ".ci/flat/Ouro MD.app"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
