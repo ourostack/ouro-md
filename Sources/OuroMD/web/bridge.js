@@ -84,6 +84,8 @@
 
   // Typing has marked the document edited, and Vditor hasn't reported the edit yet.
   var typing = false;
+  var lastRead = null;
+  var savedAhead = null;
   function setDirty(d) {
     if (d === dirty && !typing) { return; }
     typing = false;
@@ -1289,7 +1291,8 @@
         state.value = value;
         invalidateReferenceLinkCache();
         cancelAnchorRequests();
-        setDirty(true);
+        if (value !== savedAhead) { setDirty(true); }
+        savedAhead = null;
         postCount(value);
         schedulePostRender();
       },
@@ -2515,7 +2518,8 @@
       // Repair lute's dropped table-cell boundary spaces before serializing, so
       // a save never writes `word**bold**` for the author's `word **bold**`.
       try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
-      try { return vditor ? vditor.getValue() : state.value; } catch (e) { return state.value; }
+      try { lastRead = vditor ? vditor.getValue() : state.value; } catch (e) { lastRead = state.value; }
+      return lastRead;
     },
     getHTML: function (profilePreparation) {
       try {
@@ -2633,7 +2637,11 @@
         if (state.editable) { vditor.enable(); } else { vditor.disabled(); }
       }
     },
-    markSaved: function () { dirty = false; },
+    markSaved: function () {
+      // Vditor's report of typing that this save already holds is still to come.
+      savedAhead = typing ? lastRead : null;
+      dirty = typing = false;
+    },
     undo: function () {
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }

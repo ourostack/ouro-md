@@ -81,6 +81,11 @@ final class TypingCountsAtOnceTests: XCTestCase {
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
 
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("New words."))
+        // Vditor reports the same words after its pause.
+        try await Task.sleep(for: .seconds(1.2))
+        XCTAssertFalse(model.isDirty, "the words are saved, so the document isn't edited")
+        try await type(" More.")
+        XCTAssertTrue(model.isDirty, "typing after a save is a new edit")
     }
 
     func testAutosaveStillFollowsAPauseInTyping() async throws {
