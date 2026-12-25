@@ -14,20 +14,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: swift build --build-tests
-      - name: Without load, then with it
+      - name: The real test, on today's page and two fixes, quiet and loaded
         run: |
-          mkdir -p shots; export PROBE_OUT="$PWD/shots"
+          web=$(dirname "$(find -L .build/debug/ -path '*.bundle*' -name bridge.js | head -1)"); echo "page in $web"
+          mkdir -p src; cp Sources/OuroMD/web/index.html Sources/OuroMD/web/bridge.js src/
           go() {
-            echo "== $1"; ( sleep 420; echo "== $1 ran out of time"; pkill -x xctest ) & local limit=$!
-            PROBE_RUN="$1" swift test --skip-build --filter 'ScrollIndicatorHeaderTests/testProbeVariants' 2>&1 | grep --line-buffered -E "^PROBE|error:|Test Case.*(passed|failed|skipped) \(" | cut -c1-420 || true
-            kill $limit 2>/dev/null || true
+            python3 .probe-variants.py "$2" src "$web"
+            swift test --skip-build --filter 'ScrollIndicatorHeaderTests/test(Quartz|Graphite)SV' > log.txt 2>&1 || true
+            echo "PROBE $1 $2 $(grep -E "Test Case.*(passed|failed|skipped) \\(" log.txt | grep -oE "(Quartz|Graphite)|passed|failed|skipped" | tr '\n' ' ')"
           }
-          for i in $(seq 2); do go "quiet$i"; done
+          for i in 1 2; do for v in now class property; do go "quiet$i" $v; done; done
           for n in $(seq $(( $(sysctl -n hw.ncpu) * 2 ))); do (while :; do :; done) & done
-          for i in $(seq 2); do go "load$i"; done
+          for i in $(seq 12); do for v in now class property; do go "load$i" $v; done; done
           kill $(jobs -p) || true
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: shots
-          path: shots
