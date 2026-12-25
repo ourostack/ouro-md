@@ -1,0 +1,158 @@
+name: Probe, see 0.9.175 working
+
+# Throwaway, for #297: opens the released app on made-up documents and photographs its outline. Never merged.
+on:
+  push:
+    branches: [probe/see-0-9-175]
+
+permissions:
+  contents: read
+
+jobs:
+  see:
+    name: See the released app
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - name: Get both releases from their release pages
+        run: |
+          sw_vers
+          for v in 0.9.175 0.9.173; do
+            mkdir -p "$RUNNER_TEMP/dl/$v" "$RUNNER_TEMP/app/$v"
+            gh release download "v$v" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/dl/$v" -p '*.zip' -p '*.manifest.json'
+            shasum -a 256 "$RUNNER_TEMP/dl/$v"/*.zip
+            cat "$RUNNER_TEMP/dl/$v"/*.manifest.json
+            ditto -x -k "$RUNNER_TEMP/dl/$v/Ouro-MD-$v.zip" "$RUNNER_TEMP/app/$v"
+            ls "$RUNNER_TEMP/app/$v"
+            "$RUNNER_TEMP/app/$v/Ouro MD.app/Contents/MacOS/ouro-md" --version
+            spctl -a -vv "$RUNNER_TEMP/app/$v/Ouro MD.app" || true
+          done
+      - name: Write the made-up documents and helpers
+        run: |
+          mkdir -p "$RUNNER_TEMP/docs" "$RUNNER_TEMP/pictures"
+          cd "$RUNNER_TEMP/docs"
+          cat > one-title.md <<'MD'
+          # Paper Boat Regatta: plan for the day
+
+          A made-up plan.
+
+          ## Before the race
+
+          Fold the boats.
+
+          ### Paper
+
+          Use thick paper.
+
+          #### Colours
+
+          Red and blue.
+
+          ### Wax
+
+          Rub the hull.
+
+          ## The race
+
+          Three heats.
+
+          ### Heat rules
+
+          No blowing.
+
+          ## Prizes
+
+          A tin medal.
+          MD
+          cat > two-titles.md <<'MD'
+          # Morning
+
+          ## Breakfast
+
+          ### Toast
+
+          Warm.
+
+          # Evening
+
+          ## Supper
+
+          ### Soup
+
+          Hot.
+          MD
+          cat > "$RUNNER_TEMP/front-window.swift" <<'SW'
+          import CoreGraphics
+          let pid = Int(CommandLine.arguments[1])!
+          let all = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+          for w in all where (w[kCGWindowOwnerPID as String] as? Int) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
+            let b = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
+            if (b["Width"] ?? 0) * (b["Height"] ?? 0) > 60000 { print(w[kCGWindowNumber as String]!); break }
+          }
+          SW
+          swiftc -o "$RUNNER_TEMP/front-window" "$RUNNER_TEMP/front-window.swift"
+      - name: Open each document and show the outline
+        run: |
+          set -u
+          shot() {
+            local pid id
+            pid="$(pgrep -nx ouro-md || true)"
+            id="$("$RUNNER_TEMP/front-window" "${pid:-0}" || true)"
+            echo "$1: pid ${pid:-none} window ${id:-none}"
+            [[ -n "$id" ]] && screencapture -x -o -l "$id" "$RUNNER_TEMP/pictures/$1-window.png"
+            screencapture -x "$RUNNER_TEMP/pictures/$1-screen.png"
+          }
+          for v in 0.9.175 0.9.173; do
+            app="$RUNNER_TEMP/app/$v/Ouro MD.app"
+            for doc in one-title two-titles; do
+              cp "$RUNNER_TEMP/docs/$doc.md" "$RUNNER_TEMP/docs/$doc-$v.md"
+              open -a "$app" "$RUNNER_TEMP/docs/$doc-$v.md"
+              sleep 12
+              shot "$v-$doc-1-opened"
+              osascript -e 'tell application "System Events" to tell (first process whose name is "ouro-md" or name is "Ouro MD")' \
+                -e 'set frontmost to true' -e 'delay 1' \
+                -e 'click menu item "Outline" of menu "View" of menu bar 1' -e 'end tell' || echo "menu click refused"
+              sleep 5
+              shot "$v-$doc-2-outline"
+              if [[ "$doc" == one-title ]]; then
+                printf '\n## Clearing up\n\nPut the boats away.\n\n### Bins\n\nPaper only.\n' >> "$RUNNER_TEMP/docs/$doc-$v.md"
+                sleep 6
+                shot "$v-$doc-3-section-added"
+              fi
+              osascript -e 'tell application "System Events" to tell (first process whose name is "ouro-md" or name is "Ouro MD") to get name of every window' || true
+            done
+            ps -axo command | grep '[o]uro-md' || true
+            osascript -e "tell application \"$app\" to quit" || true
+            sleep 4
+            pkill -x ouro-md || true
+            sleep 2
+          done
+          ls -l "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: outline-pictures
+          path: ${{ runner.temp }}/pictures/*.png
+      - name: Run each released app's own change-mark check many times, four at once
+        if: always()
+        run: |
+          set +e
+          for v in 0.9.175 0.9.173; do
+            exe="$RUNNER_TEMP/app/$v/Ouro MD.app/Contents/MacOS/ouro-md"
+            logs="$RUNNER_TEMP/cues/$v"; mkdir -p "$logs"
+            end=$((SECONDS + 420)); n=0
+            while (( SECONDS < end && n < 60 )); do
+              for _ in 1 2 3 4; do
+                n=$((n + 1))
+                ( "$exe" --changehighlighttest > "$logs/$n.log" 2>&1; echo "exit $?" >> "$logs/$n.log" ) &
+              done
+              wait
+            done
+            echo "== $v: $n runs, $(grep -lx 'exit 0' "$logs"/*.log | wc -l | tr -d ' ') passed"
+            echo "late image reflow: $(grep -h 'late image reflow' "$logs"/*.log | grep -vc '✗') passed, $(grep -h 'late image reflow' "$logs"/*.log | grep -c '✗') failed"
+            grep -h '✗\|timed out\|script failed' "$logs"/*.log | cut -c1-260 | sort | uniq -c | head -20
+          done
+          exit 0
