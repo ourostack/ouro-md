@@ -1,0 +1,26 @@
+name: Probe notice bars
+on:
+  push:
+    branches: [probe/notice-bars]
+permissions:
+  contents: read
+concurrency:
+  group: probe-bars
+  cancel-in-progress: true
+jobs:
+  bars:
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift build --build-tests
+      - run: |
+          mkdir -p shots; export PROBE_OUT="$PWD/shots"
+          swift test --skip-build --filter NoticeBarShotProbe 2>&1 | grep -E "^PROBE|error:|Executed"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: bars
+          path: shots/*.png
