@@ -445,11 +445,13 @@ struct EditorPane: View {
                 if SystemDesign.usesGlass {
                     EditorWebView(model: model, headerInset: inset)
                         .ignoresSafeArea(.container, edges: .top)
-                    VStack(spacing: 0) {
-                        DocumentHeaderBackdrop().frame(height: inset)
-                        Spacer(minLength: 0)
+                    if inset > 0 {
+                        VStack(spacing: 0) {
+                            DocumentHeaderBackdrop().frame(height: inset)
+                            Spacer(minLength: 0)
+                        }
+                        .ignoresSafeArea(.container, edges: .top)
                     }
-                    .ignoresSafeArea(.container, edges: .top)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 } else {
