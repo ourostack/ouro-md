@@ -71,6 +71,8 @@ enum DocumentNotice: Equatable {
     case changedOnDisk
     /// Autosave couldn't write the file, and why. It keeps trying.
     case couldNotSave(String)
+    /// The file this window came back with can't be read, so it shows the welcome page instead.
+    case couldNotOpen(String)
 }
 
 /// Owns document state (current file, dirty flag, theme/mode) and orchestrates
@@ -78,7 +80,7 @@ enum DocumentNotice: Equatable {
 final class AppModel: ObservableObject {
     private(set) var currentURL: URL?
     private(set) var isDirty = false {
-        // Both notices are about unsaved edits.
+        // Set when another document loads and when edits are saved, and either ends what a notice is about.
         didSet {
             guard !isDirty else { return }
             heldEdits = nil
@@ -444,7 +446,7 @@ final class AppModel: ObservableObject {
     private func holdEdits() {
         holdEditsItem?.cancel()
         guard notice != nil else { return }
-        if isReady {
+        if isReady, isDirty {
             bridge?.getMarkdown { [weak self] markdown in
                 guard let self, self.isReady, self.isDirty, let markdown else { return }
                 self.heldEdits = markdown
@@ -621,9 +623,8 @@ final class AppModel: ObservableObject {
     func loadInitialFile(_ path: String) -> Bool {
         let url = URL(fileURLWithPath: path)
         guard let text = AppModel.readText(at: url) else {
-            presentError("Could not open \(url.lastPathComponent)",
-                         NSError(domain: "ouro-md", code: 2, userInfo: [NSLocalizedDescriptionKey: "The file isn't a readable text document, or its encoding isn't supported."]))
             loadWelcome()
+            notice = .couldNotOpen(url.lastPathComponent)
             captureTelemetry(
                 "ouro_md_document_open_failed",
                 properties: [
@@ -1088,6 +1089,10 @@ final class AppModel: ObservableObject {
         lastLoadedContent = currentURL.flatMap(AppModel.readText(at:)) ?? lastLoadedContent
         resumeAutosave()
         captureTelemetry("ouro_md_document_external_conflict_resolved", properties: ["choice": .string("keep_edits")])
+    }
+
+    func dismissCouldNotOpen() {
+        if case .couldNotOpen = notice { notice = nil }
     }
 
     private func resumeAutosave() {
