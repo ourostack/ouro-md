@@ -1,0 +1,54 @@
+name: Probe Feel host
+on:
+  push:
+    branches: [probe/feel-host]
+permissions:
+  contents: read
+concurrency:
+  group: probe-feel
+  cancel-in-progress: true
+jobs:
+  feel:
+    name: Feel on the built app, and on two apps it must fail
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ourostack/ouro-ui-apple
+          ref: arimendelow/feel-scrolls-on-a-mac
+          path: .ci/feel
+      - uses: actions/checkout@v5
+        with:
+          ref: v0.9.95
+          path: .ci/flat
+      - run: ./make-app.sh
+      - run: sed -i '' 's|path: ../.build/checkouts/ouro-ui-apple|path: ../.ci/feel|' UITests/project.yml
+      - name: The app as it is (should pass)
+        run: ./scripts/run-feel-checks.sh OuroMD.app
+      - name: A page wider than its window (viewport should fail)
+        if: '!cancelled()'
+        run: |
+          mkdir -p .ci/wide && cp -R OuroMD.app .ci/wide/
+          f=$(find .ci/wide/OuroMD.app -path '*web/index.html' | head -1)
+          sed -i '' 's|</head>|<style>html,body{overflow-x:auto!important}body{min-width:2000px!important}.vditor-reset{min-width:1800px!important}</style></head>|' "$f"
+          codesign --force --deep --sign - .ci/wide/OuroMD.app
+          pkill -x ouro-md || true
+          ./scripts/run-feel-checks.sh .ci/wide/OuroMD.app
+      - name: The released flat header (chrome should fail)
+        if: '!cancelled()'
+        run: |
+          (cd .ci/flat && ./make-app.sh)
+          pkill -x ouro-md || true
+          ./scripts/run-feel-checks.sh .ci/flat/OuroMD.app
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: feel
+          path: |
+            .build/feel/*.xcresult
+            .build/feel/feel.log
+          include-hidden-files: true
