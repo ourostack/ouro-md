@@ -79,9 +79,18 @@ final class AppModel: ObservableObject {
     private(set) var currentURL: URL?
     private(set) var isDirty = false {
         // Both notices are about unsaved edits.
-        didSet { if !isDirty, notice != nil { notice = nil } }
+        didSet {
+            guard !isDirty else { return }
+            heldEdits = nil
+            if notice != nil { notice = nil }
+        }
     }
-    @Published private(set) var notice: DocumentNotice?
+    @Published private(set) var notice: DocumentNotice? {
+        didSet { if notice != nil, oldValue == nil { holdEdits() } }
+    }
+    /// The unsaved text while a notice is up, in case the editor crashes before it reaches the disk.
+    private var heldEdits: String?
+    private var holdEditsItem: DispatchWorkItem?
     /// The open file was deleted or moved on disk while we held it. The buffer is
     /// kept and the chrome shows a "deleted" marker. It is deliberately NOT marked
     /// as a normal unsaved edit, but close/quit still prompt and a save re-creates
@@ -431,6 +440,21 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
+    /// Keeps `heldEdits` a few seconds fresh for as long as a notice is up.
+    private func holdEdits() {
+        holdEditsItem?.cancel()
+        guard notice != nil else { return }
+        if isReady {
+            bridge?.getMarkdown { [weak self] markdown in
+                guard let self, self.isReady, self.isDirty, let markdown else { return }
+                self.heldEdits = markdown
+            }
+        }
+        let item = DispatchWorkItem { [weak self] in self?.holdEdits() }
+        holdEditsItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: item)
+    }
+
     func setAutoSave(_ enabled: Bool) {
         autoSaveEnabled = enabled
         defaults.set(enabled, forKey: "ouro.autosave")
@@ -759,7 +783,7 @@ final class AppModel: ObservableObject {
         if !isDirty, let previousURL {
             writeOriginalFileBytes(from: previousURL, to: url, telemetrySource: "save_as_copy", completion: finish)
         } else {
-            writeMarkdown(to: url, allowCleanNoOp: false, telemetrySource: "save_as", completion: finish)
+            writeMarkdown(to: url, allowCleanNoOp: false, replacing: true, telemetrySource: "save_as", completion: finish)
         }
     }
 
@@ -770,8 +794,9 @@ final class AppModel: ObservableObject {
 
     private func performSave(source: String, completion: @escaping (Bool) -> Void) {
         if let url = currentURL {
-            guard notice != .changedOnDisk || confirmReplacingOnDisk(url) else { completion(false); return }
-            writeMarkdown(to: url, telemetrySource: source, completion: completion)
+            let replacing = notice == .changedOnDisk
+            guard !replacing || confirmReplacingOnDisk(url) else { completion(false); return }
+            writeMarkdown(to: url, replacing: replacing, telemetrySource: source, completion: completion)
         } else {
             runSavePanel(defaultName: "Untitled.md") { [weak self] url in
                 guard let self, let url else { completion(false); return }
@@ -783,6 +808,7 @@ final class AppModel: ObservableObject {
     private func writeMarkdown(
         to url: URL,
         allowCleanNoOp: Bool = true,
+        replacing: Bool = false,
         telemetrySource: String = "manual",
         completion: @escaping (Bool) -> Void
     ) {
@@ -832,6 +858,13 @@ final class AppModel: ObservableObject {
                     properties: ["source": .string(telemetrySource), "code": .string("editor_value_unavailable")]
                 )
                 completion(false)
+                return
+            }
+            // The watcher can be a second behind, so look at the file itself before writing over it.
+            if !replacing, let baseline = self.lastLoadedContent,
+               let disk = AppModel.readText(at: target), disk != baseline {
+                self.reconcileExternalContent(disk, url: url)
+                completion(!self.isDirty && !self.writingToolsActive)
                 return
             }
             let tidied = MarkdownTidy.tidy(markdown)
@@ -1219,6 +1252,14 @@ final class AppModel: ObservableObject {
         // autosave and reloads held for one that is gone.
         writingToolsActive = false
         externalContentDuringWritingTools = nil
+        if isDirty, let heldEdits {
+            // Put them back as an edit on the version they were made on, so a save still sees another program's.
+            pendingMarkdown = lastLoadedContent ?? ""
+            pendingAssistantEdit = pendingAssistantEdit ?? heldEdits
+            pendingRecoverySource = "unsaved_edits"
+            captureTelemetry("ouro_md_editor_webview_crashed")
+            return
+        }
         let diskContent = currentURL.flatMap { AppModel.readText(at: $0) }
         let recovered = diskContent ?? lastLoadedContent ?? ""
         pendingMarkdown = recovered
