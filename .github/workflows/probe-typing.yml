@@ -1,0 +1,28 @@
+name: Probe typing
+on:
+  push:
+    branches: [probe/typing]
+permissions:
+  contents: read
+concurrency:
+  group: probe-typing
+  cancel-in-progress: true
+jobs:
+  typing:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - name: Before the fix (three should fail or time out)
+        run: |
+          git checkout origin/main -- Sources
+          swift build --build-tests 2>&1 | tail -3
+          swift test --skip-build --filter TypingCountsAtOnceTests 2>&1 | grep -E "error:|Test Case.*(passed|failed)|Executed" || true
+      - name: With the fix
+        run: |
+          git checkout HEAD -- Sources
+          swift build --build-tests 2>&1 | tail -3
+          swift test --skip-build --filter TypingCountsAtOnceTests 2>&1 | grep -E "error:|Test Case.*(passed|failed)|Executed"
