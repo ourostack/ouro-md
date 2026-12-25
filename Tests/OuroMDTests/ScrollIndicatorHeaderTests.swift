@@ -130,6 +130,7 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
             }
             let drawnTop = indicatorTop(in: bitmap, scale: scale)
             if drawnTop == nil { lastState = try await pageState(web) }
+            if drawnTop == nil, !neverVisible { try await probe(web, bitmap, "\(theme)-\(mode)-\(Int(scrollTo))", scroll) }
             if neverVisible, drawnTop == nil {
                 // A page the host keeps hidden gets no rendering updates, so no indicator is no verdict.
                 blankCaptures.append("\(theme)-\(mode) at \(scrollTo) [\(lastState)]")
@@ -224,6 +225,44 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
                 window.orderFrontRegardless()
                 web.setNeedsDisplay(web.bounds)
                 window.displayIfNeeded()
+            }
+        }
+    }
+
+    private func save(_ bitmap: NSBitmapImageRep, _ name: String) throws {
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PROBE_OUT"] ?? "/tmp")
+        try bitmap.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name + ".png"))
+    }
+
+    private func probe(_ web: WKWebView, _ failed: NSBitmapImageRep, _ name: String, _ scroll: () async throws -> Void) async throws {
+        let run = ProcessInfo.processInfo.environment["PROBE_RUN"] ?? "0"
+        let scale = Double(failed.pixelsWide) / Double(web.bounds.width)
+        try save(failed, "\(run)-\(name)-a-failed")
+        func state(_ step: String, _ top: Double?) async throws {
+            let json = try await web.callAsyncJavaScript("""
+              const e = document.querySelector('.vditor-preview');
+              const t0 = performance.now(); let frames = 0;
+              const until = t0 + 500;
+              await new Promise(done => { const f = () => { frames++; performance.now() < until ? requestAnimationFrame(f) : done(); }; requestAnimationFrame(f); setTimeout(done, 1500); });
+              return JSON.stringify({ top: e.scrollTop, cls: document.documentElement.classList.contains('ouro-scrolling'), frames,
+                thumb: getComputedStyle(e, '::-webkit-scrollbar-thumb').backgroundColor, v: document.visibilityState });
+            """, contentWorld: .page) as? String
+            print("PROBE \(run) \(name) \(step) indicator=\(top.map { String($0) } ?? "none") \(json ?? "?")")
+        }
+        try await state("at failure", nil)
+        for (step, script) in [
+            ("b-scroll-again", "return 1"),
+            ("c-hide-show-bar", "const e = document.querySelector('.vditor-preview'); e.style.overflow = 'hidden'; e.offsetHeight; e.style.overflow = ''; return 1"),
+            ("d-far-scroll", "document.querySelector('.vditor-preview').scrollTo(0, 2400); await new Promise(r => setTimeout(r, 100)); return 1"),
+        ] {
+            _ = try await web.callAsyncJavaScript(script, contentWorld: .page)
+            try await scroll()
+            for wait in [150, 400] {
+                try await Task.sleep(for: .milliseconds(wait))
+                let shot = try await snapshot(of: web)
+                let top = indicatorTop(in: shot, scale: scale)
+                print("PROBE \(run) \(name) \(step) +\(wait) indicator=\(top.map { String($0) } ?? "none")")
+                if wait == 400 { try save(shot, "\(run)-\(name)-\(step)") ; try await state(step, top) }
             }
         }
     }

@@ -1,0 +1,29 @@
+name: Probe scroll indicator
+on:
+  push:
+    branches: [probe/scroll-indicator]
+permissions:
+  contents: read
+concurrency:
+  group: probe-scroll
+  cancel-in-progress: true
+jobs:
+  scroll:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift build --build-tests
+      - name: Without load, then with it
+        run: |
+          mkdir -p shots; export PROBE_OUT="$PWD/shots"
+          go() { PROBE_RUN="$1" swift test --skip-build --filter 'ScrollIndicatorHeaderTests/test(Quartz|Graphite)SV' > log.txt 2>&1 || true; grep -E "^PROBE|Test Case.*(passed|failed|skipped) \\(" log.txt | sed "s/^PROBE/FRAME/; s/^/PROBE $1 /" | cut -c1-420; }
+          for i in $(seq 10); do go "quiet$i"; done
+          for n in $(seq $(( $(sysctl -n hw.ncpu) * 2 ))); do (while :; do :; done) & done
+          for i in $(seq 8); do go "load$i"; done
+          kill $(jobs -p) || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: shots
+          path: shots
