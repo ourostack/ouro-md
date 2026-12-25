@@ -326,12 +326,15 @@ final class AppModel: ObservableObject {
         onChromeUpdate?()
     }
 
-    func setDirty(_ dirty: Bool) {
-        guard dirty != isDirty else { return }
-        isDirty = dirty
-        refreshDocumentTruth()
-        onChromeUpdate?()
-        if dirty { scheduleAutosave() }
+    /// `typing` is the first keystroke of an edit. The editor reports again once the person pauses, and autosave
+    /// waits for that.
+    func setDirty(_ dirty: Bool, typing: Bool = false) {
+        if dirty != isDirty {
+            isDirty = dirty
+            refreshDocumentTruth()
+            onChromeUpdate?()
+        }
+        if dirty, !typing { scheduleAutosave() }
     }
 
     func setCounts(words: Int, chars: Int) {

@@ -6,6 +6,15 @@ import XCTest
 /// Throwaway: photographs the three bars in the real document window, each brought up by the real cause.
 @MainActor
 final class NoticeBarShotProbe: XCTestCase {
+    private func settle(_ seconds: Double) async {
+        let end = ProcessInfo.processInfo.systemUptime + seconds
+        while ProcessInfo.processInfo.systemUptime < end {
+            if let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.005), inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+            NSApp.updateWindows()
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     func testBars() async throws {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.finishLaunching()
@@ -20,7 +29,7 @@ final class NoticeBarShotProbe: XCTestCase {
             let controller = DocumentWindowController(filePath: path, selfTest: false, useAutosave: false)
             controller.model.setTheme(id: theme); controller.syncChrome()
             controller.show(cascadeFrom: nil)
-            try await Task.sleep(for: .seconds(4))
+            await settle(4)
             func find(_ v: NSView) -> WKWebView? { (v as? WKWebView) ?? v.subviews.lazy.compactMap { find($0) }.first }
             let web = try XCTUnwrap(find(try XCTUnwrap(controller.window.contentView)))
             if shot != "open" {
@@ -32,7 +41,7 @@ final class NoticeBarShotProbe: XCTestCase {
                 """)
                 if shot == "changed" { try (text + "\n\nAdded by another program.").write(to: plan, atomically: true, encoding: .utf8) }
             }
-            try await Task.sleep(for: .seconds(5))
+            await settle(5)
             print("PROBE bar \(shot) \(theme): notice \(String(describing: controller.model.notice)) dirty \(controller.model.isDirty)")
             let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             p.arguments = ["-x", "-o", "-l", "\(controller.window.windowNumber)", out.appendingPathComponent("bar-\(shot)-\(theme).png").path]

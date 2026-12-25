@@ -82,10 +82,24 @@
     });
   }
 
+  // Typing has marked the document edited, and Vditor hasn't reported the edit yet.
+  var typing = false;
+  var lastRead = null;
+  var savedAhead = null;
   function setDirty(d) {
-    if (d === dirty) { return; }
+    if (d === dirty && !typing) { return; }
+    typing = false;
     dirty = d;
     post("dirty", { dirty: d });
+  }
+
+  // Vditor reports an edit only once the person has paused for 0.8 seconds. Say so at the first keystroke, or a save, a
+  // close or another program's write in between would take the document for unchanged and lose the words.
+  function noteTyping(e) {
+    if (dirty || !e.target.isContentEditable) { return; }
+    dirty = true;
+    typing = true;
+    post("dirty", { dirty: true, typing: true });
   }
 
   var countTimer = null;
@@ -1277,7 +1291,8 @@
         state.value = value;
         invalidateReferenceLinkCache();
         cancelAnchorRequests();
-        setDirty(true);
+        if (dirty || value !== savedAhead) { setDirty(true); }
+        savedAhead = null;
         postCount(value);
         schedulePostRender();
       },
@@ -1770,6 +1785,8 @@
     var guard = function (e) { if (writingToolsActive) { e.stopImmediatePropagation(); } };
     el.addEventListener("beforeinput", guard, true);
     el.addEventListener("input", guard, true);
+    // After the guard, which stops the events it holds back from reaching this.
+    el.addEventListener("input", noteTyping, true);
   }
 
   // --- Change highlight -------------------------------------------------
@@ -2501,7 +2518,8 @@
       // Repair lute's dropped table-cell boundary spaces before serializing, so
       // a save never writes `word**bold**` for the author's `word **bold**`.
       try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
-      try { return vditor ? vditor.getValue() : state.value; } catch (e) { return state.value; }
+      try { lastRead = vditor ? vditor.getValue() : state.value; } catch (e) { lastRead = state.value; }
+      return lastRead;
     },
     getHTML: function (profilePreparation) {
       try {
@@ -2619,7 +2637,11 @@
         if (state.editable) { vditor.enable(); } else { vditor.disabled(); }
       }
     },
-    markSaved: function () { dirty = false; },
+    markSaved: function () {
+      // Vditor's report of the last words typed may be still to come, and this save already holds them.
+      savedAhead = lastRead;
+      dirty = typing = false;
+    },
     undo: function () {
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }
