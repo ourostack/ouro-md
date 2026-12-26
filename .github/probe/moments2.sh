@@ -24,6 +24,11 @@ start() { # TITLE [MAKER] [TEXT TO CLICK]
 }
 m() { "$T/moment" "$f" "$@"; }
 
+if [[ "${ONLY:-}" == repeat ]]; then
+  echo "#### Another program writes about 655 ms after a word, $v"
+  for gap in 560 600 600 600 600 640 680; do start "repeat: write $gap ms after typing ' mine'"; m " mine" 60 $gap write 3000; state; done
+  stop; exit 0
+fi
 echo "#### Another program writes, at different moments"
 for keys in "mine" " mine"; do for gap in 400 600 700 800 900 1100 1400; do
   start "write $gap ms after typing '$keys'"; m "$keys" 60 $gap write 3000; state
