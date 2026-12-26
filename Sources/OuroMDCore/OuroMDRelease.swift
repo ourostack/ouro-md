@@ -4,11 +4,12 @@ public enum OuroMDRelease {
     public static let appName = "Ouro MD"
     public static let bundleIdentifier = "bot.ouro.md"
     public static let repository = "ourostack/ouro-md"
-    public static let version = "0.9.178"
+    public static let version = "0.9.179"
     public static let userAgent = "OuroMD/\(version)"
     public static let releaseDate = "2026-12-25"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "The title no longer keeps saying Edited after your words are saved.",
         "Source mode no longer shows a row of Desktop, Tablet and Wechat buttons over the text as you scroll.",
         "The scroll bar in Source mode fades when you stop scrolling, as it does in the normal view.",
         "Words you have only just typed are no longer lost when you save or close straight away, or when another app changes the file while you type.",

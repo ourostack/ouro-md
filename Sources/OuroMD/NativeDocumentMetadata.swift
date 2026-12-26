@@ -28,6 +28,19 @@ final class NativeDocumentMetadata: NSDocument {
     }
     override var isDocumentEdited: Bool { false }
 
+    /// AppKit writes "Edited" in the title from this document's count of
+    /// changes. It counts each edit typed into the web view, but AppModel does
+    /// the saving, so AppKit never sees a save and the word would stay. Its own
+    /// counting is ignored; AppModel's unsaved state sets the count instead.
+    override func updateChangeCount(_ change: NSDocument.ChangeType) {}
+    private var countsAsEdited = false
+
+    func synchronizeEdited() {
+        guard let model, model.isDirty != countsAsEdited else { return }
+        countsAsEdited = model.isDirty
+        super.updateChangeCount(countsAsEdited ? .changeDone : .changeCleared)
+    }
+
     override class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool { false }
     override func read(from data: Data, ofType typeName: String) throws {}
 
