@@ -1,0 +1,47 @@
+name: Probe, see 0.9.181 working
+
+# Throwaway, for #312: tries the released app. Never merged.
+on:
+  push:
+    branches: [probe/see-0-9-181]
+
+permissions:
+  contents: read
+
+jobs:
+  see:
+    name: See the released app
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - name: Get the releases from their release pages
+        run: |
+          sw_vers
+          for v in 0.9.181 0.9.178 0.9.176; do
+            mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/app/$v" "$RUNNER_TEMP/vol/$v"
+            gh release download "v$v" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/dl" -p "Ouro-MD-$v.dmg"
+            hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/vol/$v" "$RUNNER_TEMP/dl/Ouro-MD-$v.dmg" >/dev/null
+            ditto "$RUNNER_TEMP/vol/$v/Ouro MD.app" "$RUNNER_TEMP/app/$v/Ouro MD.app"
+            shasum -a 256 "$RUNNER_TEMP/dl/Ouro-MD-$v.dmg"
+            spctl -a -vv "$RUNNER_TEMP/app/$v/Ouro MD.app" || true
+            defaults read "$RUNNER_TEMP/app/$v/Ouro MD.app/Contents/Info" CFBundleShortVersionString
+          done
+          swiftc -o "$RUNNER_TEMP/ax" .github/probe/ax.swift
+          swiftc -o "$RUNNER_TEMP/moment" .github/probe/moment.swift
+      - name: Try 0.9.181
+        run: bash .github/probe/see.sh 0.9.181
+      - name: Try 0.9.178
+        run: bash .github/probe/see.sh 0.9.178
+      - name: Try 0.9.176
+        run: bash .github/probe/see.sh 0.9.176
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: pictures
+          path: ${{ runner.temp }}/pictures/*.png
