@@ -116,6 +116,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         // file has been removed/moved out from under us (the buffer is kept).
         window.subtitle = model.deletedOnDisk ? "deleted" : ""
         window.representedURL = model.currentURL
+        nativeDocument?.synchronizeEdited()
         window.isDocumentEdited = model.isDirty
         window.appearance = NSAppearance(named: model.theme.uiMode == "dark" ? .darkAqua : .aqua)
         if let background = NSColor(hex: model.theme.backgroundHex) { window.backgroundColor = background }

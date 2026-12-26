@@ -26,8 +26,21 @@ final class NativeDocumentMetadata: NSDocument {
     override func writableTypes(for saveOperation: NSDocument.SaveOperationType) -> [String] {
         Self.readableTypes
     }
-    static var probeTruth = false
-    override var isDocumentEdited: Bool { Self.probeTruth && model?.isDirty == true }
+    static var probeWay = "now"
+    override var isDocumentEdited: Bool { false }
+    private var countedEdited = false
+    override func updateChangeCount(_ change: NSDocument.ChangeType) {
+        print("PROBE   macOS change \(change.rawValue)")
+        if Self.probeWay != "owned" { super.updateChangeCount(change) }
+    }
+    func synchronizeEdited() {
+        guard let model else { return }
+        if Self.probeWay == "clear", !model.isDirty { super.updateChangeCount(.changeCleared) }
+        if Self.probeWay == "owned", model.isDirty != countedEdited {
+            countedEdited = model.isDirty
+            super.updateChangeCount(countedEdited ? .changeDone : .changeCleared)
+        }
+    }
 
     override class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool { false }
     override func read(from data: Data, ofType typeName: String) throws {}

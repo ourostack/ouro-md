@@ -18,8 +18,8 @@ jobs:
       - run: swift build --build-tests 2>&1 | grep -E "error:|Compiling|Build" | tail -5
       - run: |
           mkdir -p shots
-          for w in "now" "sync title" "cleared" "count" "truth" "truth cleared" "truth count" "controller flag" "subtitle first" "subtitle after" "url again" "own subtitle"; do
-            PROBE_WAY="$w" PROBE_OUT="$PWD/shots" perl -e 'alarm 60; exec @ARGV' swift test --skip-build --filter TitleEditedProbe 2>&1 | grep -E "^PROBE|error:" | cut -c1-700 || echo "PROBE $w: nothing"
+          for w in now clear owned; do
+            PROBE_WAY="$w" PROBE_OUT="$PWD/shots" perl -e 'alarm 120; exec @ARGV' swift test --skip-build --filter TitleEditedProbe 2>&1 | grep -E "^PROBE|error:" | uniq -c | cut -c1-400 || echo "PROBE $w: nothing"
           done
       - uses: actions/upload-artifact@v4
         if: always()

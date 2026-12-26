@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+import WebKit
 @testable import OuroMD
 
 @MainActor
@@ -20,53 +21,49 @@ final class TitleEditedProbe: XCTestCase {
         NSApplication.shared.setActivationPolicy(.regular); NSApp.finishLaunching(); NSApp.activate()
         let file = out.appendingPathComponent("Plan \(way).md")
         try "# Lantern Night\n\nLanterns.\n".write(to: file, atomically: true, encoding: .utf8)
-        NativeDocumentMetadata.probeTruth = way.hasPrefix("truth")
+        NativeDocumentMetadata.probeWay = way
         let controller = DocumentWindowController(filePath: file.path, selfTest: false, useAutosave: false)
         let model = controller.model, window = controller.window
         model.autoSaveEnabled = false
         controller.show(cascadeFrom: nil)
-        await settle(3)
-        let document = try XCTUnwrap(controller.nativeDocument)
+        await settle(5)
+        func find(_ v: NSView) -> WKWebView? { (v as? WKWebView) ?? v.subviews.lazy.compactMap { find($0) }.first }
+        let web = try XCTUnwrap(find(try XCTUnwrap(window.contentView)))
 
-        func texts() -> String {
-            var found: [String] = []
+        func edited() -> Bool {
+            var found = false
             func walk(_ v: NSView) {
                 if v === window.contentView { return }
-                if let t = v as? NSTextField, !t.isHiddenOrHasHiddenAncestor, !t.stringValue.isEmpty { found.append("\(t.stringValue)@\(t.alphaValue)") }
+                if let t = v as? NSTextField, !t.isHiddenOrHasHiddenAncestor, t.stringValue.contains("Edited") { found = true }
                 v.subviews.forEach(walk)
             }
             if let frame = window.contentView?.superview { walk(frame) }
-            return found.joined(separator: "|")
+            return found
         }
-        func set(_ dirty: Bool) async {
-            if way == "subtitle first", !dirty { window.subtitle = " " }
-            if way == "count", dirty { document.updateChangeCount(.changeDone) }
-            if way == "truth count", dirty { model.setDirty(true, typing: true); document.updateChangeCount(.changeDone) }
-            model.setDirty(dirty, typing: true)
-            controller.syncChrome()
-            switch way {
-            case "sync title": document.windowControllers.forEach { $0.synchronizeWindowTitleWithDocumentName() }
-            case "cleared", "count", "truth count", "truth cleared": if !dirty { document.updateChangeCount(.changeCleared) }
-            case "controller flag": document.windowControllers.forEach { $0.setDocumentEdited(dirty) }
-            case "subtitle after": window.subtitle = " "; window.subtitle = ""
-            case "url again": if !dirty { document.fileURL = nil; document.fileURL = model.currentURL }
-            case "own subtitle": window.subtitle = dirty ? "Edited" : ""
-            default: break
-            }
-            await settle(1.5)
+        func type(_ words: String) async {
+            _ = try? await web.callAsyncJavaScript("""
+            const page = document.querySelector('.vditor-ir .vditor-reset'); page.focus();
+            const line = page.querySelector('p').lastChild;
+            getSelection().setBaseAndExtent(line, line.length, line, line.length);
+            document.execCommand('insertText', false, words);
+            """, arguments: ["words": words], contentWorld: .page)
         }
-        func shot(_ name: String) {
+        func look(_ name: String) {
             let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             p.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", out.appendingPathComponent("\(way)-\(name).png").path]
             try? p.run(); p.waitUntilExit()
+            print("PROBE \(way) \(name): title says Edited=\(edited()) dot=\(window.isDocumentEdited) dirty=\(model.isDirty)")
         }
-        var line = ["open=\(texts())"]
-        for (name, dirty) in [("edited", true), ("saved", false), ("edited again", true), ("saved again", false)] {
-            await set(dirty); shot(name)
-            line.append("\(name)=\(texts()) dot=\(window.isDocumentEdited)")
-        }
-        let same = try String(contentsOf: file, encoding: .utf8) == "# Lantern Night\n\nLanterns.\n"
-        print("PROBE \(way): \(line.joined(separator: " ; ")) ; subtitle='\(window.subtitle)' file untouched=\(same)")
+        look("1-open")
+        await type(" One."); await settle(2); look("2-typed")
+        model.save(); await settle(3); look("3-saved")
+        await type(" Two."); await settle(2); look("4-typed-again")
+        await type(" Three."); model.save(); await settle(3); look("5-saved-straight-after-typing")
+        window.undoManager?.undo(); await settle(2); look("6-undone")
+        model.save(); await settle(3); look("7-saved-the-undo")
+        model.autoSaveEnabled = true
+        await type(" Four."); await settle(8); look("8-autosaved")
+        print("PROBE \(way) file: \((try? String(contentsOf: file, encoding: .utf8))?.debugDescription ?? "none")")
         model.teardown(); window.delegate = nil; window.close()
     }
 }
