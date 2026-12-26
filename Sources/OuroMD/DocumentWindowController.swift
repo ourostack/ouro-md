@@ -281,7 +281,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Don't Save")
         alert.addButton(withTitle: "Cancel")
-        switch alert.runModal() {
+        switch AppModel.askAboutUnsavedWork(in: [model], ask: alert.runModal) {
         case .alertFirstButtonReturn:
             model.performSave { ok in if ok { sender.close() } }
             return false

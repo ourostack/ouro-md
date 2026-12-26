@@ -426,8 +426,26 @@ final class AppModel: ObservableObject {
         scheduleAutosave()
     }
 
+    private var isAskingAboutUnsavedWork = false
+
+    /// Shows a question about unsaved work whose second button drops it. Autosave waits for the answer, or it would
+    /// write the changes while the person is choosing not to save them.
+    static func askAboutUnsavedWork(in models: [AppModel],
+                                    ask: @MainActor () -> NSApplication.ModalResponse) -> NSApplication.ModalResponse {
+        for model in models {
+            model.isAskingAboutUnsavedWork = true
+            model.autosaveItem?.cancel()
+        }
+        let answer = ask()
+        for model in models {
+            model.isAskingAboutUnsavedWork = false
+            if answer != .alertSecondButtonReturn { model.scheduleAutosave() }
+        }
+        return answer
+    }
+
     private var canAutosave: Bool {
-        autoSaveEnabled && isDirty && currentURL != nil && !writingToolsActive && !isFileLocked && notice != .changedOnDisk
+        !isAskingAboutUnsavedWork && autoSaveEnabled && isDirty && currentURL != nil && !writingToolsActive && !isFileLocked && notice != .changedOnDisk
     }
 
     /// The editor reports only the first unsaved edit, so a failed autosave schedules the next try itself: nothing the
@@ -856,6 +874,8 @@ final class AppModel: ObservableObject {
         bridge.getMarkdown { [weak self] markdown in
             guard let self else { completion(false); return }
             defer { self.pendingFileWrites -= 1 }
+            // An autosave already under way when the question came up.
+            if telemetrySource == "autosave", self.isAskingAboutUnsavedWork { completion(false); return }
             guard let markdown else {
                 self.captureTelemetry(
                     "ouro_md_document_save_failed",
@@ -1776,7 +1796,7 @@ final class AppModel: ObservableObject {
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Don't Save")
         alert.addButton(withTitle: "Cancel")
-        switch alert.runModal() {
+        switch AppModel.askAboutUnsavedWork(in: [self], ask: alert.runModal) {
         case .alertFirstButtonReturn: performSave { ok in if ok { proceed() } }
         case .alertSecondButtonReturn: proceed()
         default: break
