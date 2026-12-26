@@ -19,36 +19,20 @@ start() { # TITLE [MAKER] [TEXT TO CLICK]
   defaults write $dom ouro.hasLaunched -bool true; defaults write $dom ouro.autoupdate.enabled -bool false
   n=$((n + 1)); f="$D/again-$v-$n.md"; echo "== $v $n: $1"; "${2:-plain}" "$f"; open -a "$app" "$f"; sleep 4
   osascript -e 'tell application "System Events" to set frontmost of (first process whose name is "ouro-md") to true'; sleep 0.3
-  "$T/ax" clicktext "$(pid)" "${3:-First line.}"; sleep 0.3
+  local i; for i in 1 2 3 4 5 6; do "$T/ax" page "$(pid)" >/dev/null; "$T/ax" clicktext "$(pid)" "${3:-First line.}" >/dev/null && { echo "    clicked the text (try $i)"; break; }; sleep 0.6; done; sleep 0.3
   osascript -e 'tell application "System Events" to key code 124 using command down'; sleep 0.8
 }
 m() { "$T/moment" "$f" "$@"; }
 
-if [[ "${ONLY:-}" == repeat ]]; then
-  echo "#### Another program writes about 655 ms after a word, $v"
-  for gap in 560 600 600 600 600 640 680; do start "repeat: write $gap ms after typing ' mine'"; m " mine" 60 $gap write 3000; state; done
-  stop; exit 0
-fi
-echo "#### Another program writes, at different moments"
-for keys in "mine" " mine"; do for gap in 400 600 700 800 900 1100 1400; do
-  start "write $gap ms after typing '$keys'"; m "$keys" 60 $gap write 3000; state
-done; done
-echo "#### Paste"
-printf 'pasted' | pbcopy
-for gap in 0 100 300; do start "paste, Command-S after $gap ms"; m "@" 0 $gap save 3500; done
-for gap in 0 100 300; do start "paste, Command-W after $gap ms"; m "@" 0 $gap close 1000; state; [[ $gap == 0 ]] && shot paste-close; press Save; sleep 1; echo "    after Save: $(flat)"; done
-start "paste, Command-Q at once"; m "@" 0 0 quit 1000; state; press "Save All"; sleep 1; echo "    after Save All: $(flat)"
-for gap in 0 100; do start "paste, another program writes after $gap ms"; m "@" 0 $gap write 3000; state; done
-printf ' lead and trail ' | pbcopy; start "paste of text with a space at each end, nothing else"; m "@" 0 0 none 3500; state
-echo "#### Other edits, then Command-W at once"
-start "cut a word"; m "(%" 200 0 close 1000; state; press Save; sleep 1; echo "    after Save: $(flat)"
-echo "#### Closing and quitting at once, again"
-for i in 1 2 3; do start "type, Command-W ($i)"; m "mine" 60 0 close 700; state; press Save; sleep 1; echo "    after Save: $(flat)"; done
-for i in 1 2 3; do start "type, Command-Q ($i)"; m "mine" 60 0 quit 700; state; press "Save All"; sleep 1; echo "    after Save All: $(flat)"; done
-start "type, Command-W, wait, then Don't Save"; m "mine" 60 0 close 3000; state; press "Don't Save"; sleep 1; echo "    after Don't Save: $(flat)"
-echo "#### In a table and a code block"
+defaults read $dom ouro.autosave 2>/dev/null || echo "autosave: the app's default"
+for i in 1 2; do start "type, Command-W, wait 4 s, Don't Save ($i)"; m " mine" 60 0 close 4000; state; [[ $i == 1 ]] && shot dont-save; press "Don't Save"; sleep 1.5; echo "    after Don't Save: $(flat)"; done
+for i in 1 2; do start "type, Command-Q, wait 4 s, Discard ($i)"; m " mine" 60 0 quit 4000; state; press "Discard"; sleep 1.5; echo "    after Discard: $(flat)"; done
+start "type, Command-W, Don't Save at once"; m " mine" 60 0 close 300; state; press "Don't Save"; sleep 4; echo "    4 s after Don't Save: $(flat)"
+start "type, Command-Q, Discard at once"; m " mine" 60 0 quit 300; state; press "Discard"; sleep 4; echo "    4 s after Discard: $(flat)"
+other="$D/other-$v.md"; printf '# Kites\n\nAnother document.\n' > "$other"
+start "type, then open another file at once, wait 4 s, Don't Save"; m " mine" 60 0 none 0; open -a "$app" "$other"; sleep 1; echo "    1 s after opening: $(flat)"; state; sleep 4; echo "    5 s after opening: $(flat)"; state; press "Don't Save"; sleep 1.5; echo "    after Don't Save: $(flat)"; state
 table() { printf '# Paper Boats\n\n| Boat | Colour |\n| --- | --- |\n| Swift | Red |\n' > "$1"; }
 code() { printf '# Paper Boats\n\n```\nfold paper\n```\n\nLast line.\n' > "$1"; }
-start "table cell, Command-S at once" table Swift; m "x" 60 0 save 3000; state
-start "code block, Command-S at once" code "fold paper"; m "x" 60 0 save 3000; state; shot code
+start "table cell, Command-S at once" table Swift; m "x" 60 0 save 3000
+start "code block, Command-S at once" code "fold paper"; m "x" 60 0 save 3000
 stop; exit 0
