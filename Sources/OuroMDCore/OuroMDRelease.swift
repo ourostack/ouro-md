@@ -9,6 +9,9 @@ public enum OuroMDRelease {
     public static let releaseDate = "2026-12-25"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "What you have just pasted is saved, and kept, at once, as typed words are.",
+        "Don't Save leaves the file as it was. Autosave could write your changes while the question was still up.",
+        "The title no longer keeps saying Edited after your words are saved.",
         "Source mode no longer shows a row of Desktop, Tablet and Wechat buttons over the text as you scroll.",
         "The scroll bar in Source mode fades when you stop scrolling, as it does in the normal view.",
         "Words you have only just typed are no longer lost when you save or close straight away, or when another app changes the file while you type.",
