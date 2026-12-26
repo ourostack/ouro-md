@@ -22,10 +22,10 @@ jobs:
             swift build --build-tests > build.log 2>&1 || { grep -A4 'error:' build.log | head -60; exit 1; }
             for n in 1 2 3; do
               echo "PROBE $w $n"
-              swift test --skip-build --filter TypingCountsAtOnceTests 2>&1 | grep -E "error:|' (passed|failed|skipped)" || true
+              swift test --skip-build --filter "TypingCountsAtOnceTests|UnsavedWorkQuestionTests" 2>&1 | grep -E "error:|' (passed|failed|skipped)" || true
             done
             if [ $w = fixed ]; then
               swift test --skip-build > suite.log 2>&1 || true
-              echo "PROBE suite fixed"; grep -E "swift:[0-9]+: error|TypingCounts.*(passed|failed)|Executed [0-9]{3}" suite.log || true
+              echo "PROBE suite fixed"; grep -E "swift:[0-9]+: error|(TypingCounts|UnsavedWork).*(passed|failed)|Executed [0-9]{3}" suite.log || true
             fi
           done
