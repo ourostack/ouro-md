@@ -36,6 +36,17 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
         }
         let visibility = try await web.evaluateJavaScript("document.visibilityState") as? String
         XCTAssertEqual(visibility, "visible", "the page is hidden, so its pictures prove nothing")
+        var written = false
+        for _ in 0..<10 where !written {
+            await settle(0.3)
+            written = try textIsOnScreen(window)
+        }
+        if !written {
+            // GitHub's macOS 27 host draws no web content (ourostack/ouro-md#159). Anywhere else that is a fault.
+            XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.operatingSystemVersion.majorVersion, 27,
+                                        "the window's picture has no text in it")
+            throw XCTSkip("this host draws no web content, so its pictures show neither text nor a scroll bar")
+        }
 
         for target in [800, 1600] {
             _ = try await web.evaluateJavaScript("\(pane).scrollTo(0, \(target)); 1")
@@ -44,7 +55,7 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
                 await settle(0.15)
                 shown = try barIsOnScreen(window)
             }
-            XCTAssertTrue(shown, "no scroll bar while scrolling to \(target)")
+            XCTAssertTrue(shown, "the text is drawn, but no scroll bar while scrolling to \(target)")
             var gone = false
             for _ in 0..<8 where !gone {
                 await settle(0.5)
@@ -68,6 +79,26 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
 
     /// Whether the bar's column differs from the page just left of it, clear of the title bar and the window's corners.
     private func barIsOnScreen(_ window: NSWindow) throws -> Bool {
+        let (picture, scale) = try photograph(window)
+        let right = Double(picture.pixelsWide) / scale
+        return stride(from: 100, to: Double(picture.pixelsHigh) / scale - 20, by: 1 / scale).contains { y in
+            differ(color(picture, scale, right - 6, y), color(picture, scale, right - 16, y), by: 0.1)
+        }
+    }
+
+    /// Whether anything is written on the page. Each column is compared with its own top, so the line between the two
+    /// panes, which is the same all the way down, doesn't count.
+    private func textIsOnScreen(_ window: NSWindow) throws -> Bool {
+        let (picture, scale) = try photograph(window)
+        let columns = Array(stride(from: 40, to: Double(picture.pixelsWide) / scale - 40, by: 5))
+        let top = columns.map { color(picture, scale, $0, 100) }
+        let written = stride(from: 102, to: Double(picture.pixelsHigh) / scale - 20, by: 2).filter { y in
+            zip(columns, top).contains { x, first in differ(color(picture, scale, x, y), first, by: 0.3) }
+        }
+        return written.count >= 10
+    }
+
+    private func photograph(_ window: NSWindow) throws -> (NSBitmapImageRep, Double) {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("scroll-bar-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: file) }
         let capture = Process()
@@ -76,13 +107,15 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
         try capture.run()
         capture.waitUntilExit()
         let picture = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: file)))
-        let scale = Double(picture.pixelsWide) / Double(window.frame.width)
-        func color(_ fromRight: Double, _ y: Int) -> [Double] {
-            let c = picture.colorAt(x: picture.pixelsWide - Int(fromRight * scale), y: y)?.usingColorSpace(.sRGB)
-            return c.map { [$0.redComponent, $0.greenComponent, $0.blueComponent] } ?? []
-        }
-        return (Int(100 * scale)..<(picture.pixelsHigh - Int(20 * scale))).contains { y in
-            zip(color(6, y), color(16, y)).contains { abs($0 - $1) > 0.1 }
-        }
+        return (picture, Double(picture.pixelsWide) / Double(window.frame.width))
+    }
+
+    private func color(_ picture: NSBitmapImageRep, _ scale: Double, _ x: Double, _ y: Double) -> [Double] {
+        let c = picture.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB)
+        return c.map { [$0.redComponent, $0.greenComponent, $0.blueComponent] } ?? []
+    }
+
+    private func differ(_ a: [Double], _ b: [Double], by least: Double) -> Bool {
+        zip(a, b).contains { abs($0 - $1) > least }
     }
 }
