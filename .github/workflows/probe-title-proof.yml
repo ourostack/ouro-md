@@ -1,0 +1,31 @@
+name: Probe title proof
+on:
+  push:
+    branches: [probe/title-edited-proof]
+permissions:
+  contents: read
+concurrency:
+  group: probe-title-proof
+  cancel-in-progress: true
+jobs:
+  title:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - run: |
+          for w in fixed before; do
+            [ $w = before ] && git checkout origin/main -- Sources
+            swift build --build-tests > build.log 2>&1 || { grep -A4 'error:' build.log | head -60; exit 1; }
+            for n in 1 2 3; do
+              echo "PROBE $w $n"
+              swift test --skip-build --filter TitleEditedOnScreenTests 2>&1 | grep -E "error:|' (passed|failed|skipped)" || true
+            done
+            if [ $w = fixed ]; then
+              swift test --skip-build > suite.log 2>&1 || true
+              echo "PROBE suite fixed"; grep -E "swift:[0-9]+: error|TitleEdited.*(passed|failed)|Executed [0-9]{3}" suite.log || true
+            fi
+          done
