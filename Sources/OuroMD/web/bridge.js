@@ -97,9 +97,34 @@
   // Vditor reports an edit only once the person has paused for 0.8 seconds. Say so at the first keystroke, or a save, a
   // close or another program's write in between would take the document for unchanged and lose the words.
   function noteTyping(e) {
-    if (!e.target.isContentEditable) { return; }
+    if (e.target.isContentEditable) { countEdit(); }
+  }
+
+  function countEdit() {
     typedSinceRead = true;
     if (!dirty) { postTyping(); }
+  }
+
+  // A paste, and anything else Vditor puts in the page itself, sends no input event. In the normal view Vditor sets a
+  // timer to report every edit, so count the edit when the timer is set. Its setValue sets the timer too, and reports
+  // nothing. (Source mode reports at once.)
+  function countEditsVditorMakes() {
+    var ir = vditor.vditor.ir, timer = ir.processTimeoutId, loading = false;
+    var setValue = vditor.setValue;
+    vditor.setValue = function () {
+      loading = true;
+      savedAhead = null;
+      try { return setValue.apply(vditor, arguments); } finally { loading = false; }
+    };
+    Object.defineProperty(ir, "processTimeoutId", {
+      configurable: true,
+      enumerable: true,
+      get: function () { return timer; },
+      set: function (id) {
+        timer = id;
+        if (id && !loading) { countEdit(); }
+      }
+    });
   }
 
   function postTyping() {
@@ -1288,7 +1313,8 @@
         state.value = value;
         invalidateReferenceLinkCache();
         cancelAnchorRequests();
-        if (dirty || value !== savedAhead) { setDirty(true); }
+        // The same words as the last save's are no edit, though Vditor set its timer again after that save.
+        if (value !== savedAhead || (dirty && !typing)) { setDirty(true); } else { setDirty(false); }
         savedAhead = null;
         postCount(value);
         schedulePostRender();
@@ -1301,6 +1327,7 @@
         attachImageHandlers();
         installEditorQOL();
         installWritingToolsGuard();
+        countEditsVditorMakes();
         installPasteHighlight();
         changeMarks.update();
         postCount(state.value);
