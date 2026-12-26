@@ -826,7 +826,10 @@ final class PrintPreviewSessionTests: XCTestCase {
         var settings = PrintLayoutSettings.default
         settings.citationMode = .originalLinks
         settings.headingBreakLevel = 2
-        let body = (1...200).map { "<h2>Section \($0)</h2><p>QUEUED-PAGE-\($0)-TOKEN</p>" }.joined()
+        // Enough that the export is asked for while pages are still being prepared. Each is laid out and captured
+        // more than once, so 200 of them took a busy runner past the wait below (ourostack/ouro-md#161).
+        let pages = 40
+        let body = (1...pages).map { "<h2>Section \($0)</h2><p>QUEUED-PAGE-\($0)-TOKEN</p>" }.joined()
         let prepared = try await PrintDocumentRenderer().prepareDocument(bodyHTML: body, title: "Queued print output", baseURL: nil, settings: settings)
         let parent = makeParentWindow()
         defer { parent.close(); prepared.releaseHold() }
@@ -853,13 +856,13 @@ final class PrintPreviewSessionTests: XCTestCase {
         XCTAssertTrue(completed)
         guard case .success(true)? = result else { return XCTFail("Queued export did not finish successfully") }
         let pdf = try XCTUnwrap(PDFDocument(url: output))
-        XCTAssertEqual(pdf.pageCount, 200)
-        for index in 0..<200 {
+        XCTAssertEqual(pdf.pageCount, pages)
+        for index in 0..<pages {
             XCTAssertTrue(pdf.page(at: index)?.string?.contains("QUEUED-PAGE-\(index + 1)-TOKEN") == true)
         }
-        let finalPage = try XCTUnwrap(pdf.page(at: 199))
+        let finalPage = try XCTUnwrap(pdf.page(at: pages - 1))
         let text = try XCTUnwrap(finalPage.string)
-        let token = "QUEUED-PAGE-200-TOKEN"
+        let token = "QUEUED-PAGE-\(pages)-TOKEN"
         let tokenRange = try XCTUnwrap(text.range(of: token))
         let selection = try XCTUnwrap(finalPage.selection(for: NSRange(tokenRange, in: text)))
         let expectedFont = try XCTUnwrap(NSFont(name: "Georgia", size: 14))
