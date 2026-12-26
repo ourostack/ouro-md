@@ -65,6 +65,22 @@ if a[1] == "clicktext" { // clicks the page text that contains NAME, in the main
   }
   print("    no page text \(a[3])"); exit(1)
 }
+if a[1] == "webnames" { // every named thing in the page that isn't plain text, and every element named like the row of buttons
+  var seen: [String: Int] = [:], hits: [String] = []
+  func go(_ e: AXUIElement, _ web: Bool, _ d: Int) {
+    let r = attr(e, "AXRole") as? String ?? ""
+    let t = (text(e) + [attr(e, "AXHelp") as? String ?? ""]).joined(separator: " ")
+    if web {
+      seen[r, default: 0] += 1
+      if ["desktop", "tablet", "wechat", "zhihu"].contains(where: { t.lowercased().contains($0) }) { hits.append("\(r) \(t.prefix(60))") }
+    }
+    if d < 40 { for c in (attr(e, "AXChildren") as? [AXUIElement]) ?? [] { go(c, web || r == "AXWebArea", d + 1) } }
+  }
+  for w in windows { go(w, false, 0) }
+  print("    button names in the page: \(hits.isEmpty ? "none" : hits.joined(separator: " | "))")
+  print("    page elements: \(seen.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+  exit(0)
+}
 if a[1] == "page" {
   func all(_ e: AXUIElement, _ inWeb: Bool, _ d: Int, _ out: inout [String]) {
     let r = attr(e, "AXRole") as? String ?? ""

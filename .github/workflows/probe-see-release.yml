@@ -32,19 +32,13 @@ jobs:
           done
           swiftc -o "$RUNNER_TEMP/ax" .github/probe/ax.swift
           swiftc -o "$RUNNER_TEMP/wheel" .github/probe/wheel.swift
+          swiftc -o "$RUNNER_TEMP/ocr" .github/probe/ocr.swift
           python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" -q install pillow
+          "$RUNNER_TEMP/venv/bin/python" .github/probe/bar.py check
           defaults read -g AppleShowScrollBars || echo "scroll bars: system default"
       - name: Scroll both releases in a light and a dark theme
         run: |
           for v in 0.9.178 0.9.177; do for t in quartz graphite; do bash .github/probe/scroll.sh $v $t; done; done
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: strips
-          path: |
-            ${{ runner.temp }}/pictures/strip-*.png
-            ${{ runner.temp }}/pictures/*-0-top.png
-            ${{ runner.temp }}/pictures/*-7-heading.png
       - uses: actions/upload-artifact@v6
         if: always()
         with:

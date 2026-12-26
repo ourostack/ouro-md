@@ -15,21 +15,28 @@ begin() {
   osascript -e 'tell application "System Events" to set frontmost of (first process whose name is "ouro-md") to true'; sleep 0.5
 }
 snap() { screencapture -x "$P/$b-$1.png"; }
+py="$T/venv/bin/python"
+bars() { # PICTURE-LABEL : a bar at the right edge of each pane?
+  printf '      %-16s right edge: %s' "$1" "$($py .github/probe/bar.py "$P/$b-$1.png" 960 1024)"
+  [[ $mode == source ]] && printf ' | middle: %s' "$($py .github/probe/bar.py "$P/$b-$1.png" 440 600)"; echo
+}
 one() { # LABEL X PIXELS : scroll, picture while moving, at the stop, and 5 s later
   "$T/wheel" "$2" 400 "$3" 30 & w=$!; sleep 0.7; snap "$1-moving"; wait $w; sleep 0.15; snap "$1-stop"; sleep 5; snap "$1-later"
-  echo "  $b $1"; "$T/venv/bin/python" .github/probe/strip.py diff "$P/$b-$1-stop.png" "$P/$b-$1-later.png"
+  echo "  $b $1"; for k in moving stop later; do bars "$1-$k"; done
+  $py .github/probe/strip.py diff "$P/$b-$1-stop.png" "$P/$b-$1-later.png"
+  "$T/ocr" "$P/$b-$1-later.png" 512 seq
 }
 for mode in source normal; do
   b="$v-$theme-$mode"; echo "== $b"; begin
   [[ $mode == source ]] && osascript -e 'tell application "System Events" to keystroke "/" using command down'; sleep 2; snap 0-top
-  "$T/ax" page "$(pid)" | grep -oE '\b(Desktop|Tablet|Mobile/Wechat|Wechat|Zhihu)\b' | sort | uniq -c
-  "$T/ax" windows "$(pid)" | head -3
+  "$T/ax" webnames "$(pid)"; "$T/ocr" "$P/$b-0-top.png" 512 top; bars 0-top
   for s in 1 2 3; do one "$s-right" 760 -25; done
+  echo "    top of the window while scrolled"; "$T/ocr" "$P/$b-3-right-later.png" 512 top
+  "$T/ax" webnames "$(pid)" | head -1
   one 4-back 760 25
   [[ $mode == source ]] && { one 5-left 250 -25; one 6-left 250 -25; }
-  "$T/venv/bin/python" .github/probe/strip.py "$P/strip-$b.png" "$P/$b"-0-top.png "$P/$b"-1-right-{moving,stop,later}.png "$P/$b"-2-right-{moving,later}.png
-  [[ $mode == source ]] && "$T/venv/bin/python" .github/probe/strip.py "$P/strip-$b-left.png" "$P/$b"-5-left-{moving,stop,later}.png "$P/$b"-6-left-{moving,later}.png
   osascript -e 'tell application "System Events" to keystroke "1" using {command down, control down}'; sleep 1.5
   "$T/ax" clickside "$(pid)" "The harbour"; sleep 2; snap 7-heading
+  echo "    after clicking the heading in the outline"; "$T/ocr" "$P/$b-7-heading.png" 512 top
 done
 pkill -9 -x ouro-md; exit 0
