@@ -1,0 +1,51 @@
+name: Probe, see 0.9.177 working
+
+# Throwaway, for #302: types into the released app and acts in the same moment. Never merged.
+on:
+  push:
+    branches: [probe/see-0-9-177]
+
+permissions:
+  contents: read
+
+jobs:
+  see:
+    name: See the released app
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - name: Get both releases from their release pages
+        run: |
+          sw_vers
+          for v in 0.9.177 0.9.176; do
+            mkdir -p "$RUNNER_TEMP/dl/$v" "$RUNNER_TEMP/app/$v"
+            gh release download "v$v" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/dl/$v" -p '*.zip'
+            ditto -x -k "$RUNNER_TEMP/dl/$v/Ouro-MD-$v.zip" "$RUNNER_TEMP/app/$v"
+            spctl -a -vv "$RUNNER_TEMP/app/$v/Ouro MD.app" || true
+            "$RUNNER_TEMP/app/$v/Ouro MD.app/Contents/MacOS/ouro-md" --version
+          done
+          swiftc -o "$RUNNER_TEMP/ax" .github/probe/ax.swift
+          swiftc -o "$RUNNER_TEMP/moment" .github/probe/moment.swift
+      - name: Type and act at once in 0.9.177
+        timeout-minutes: 13
+        run: bash .github/probe/moments.sh 0.9.177
+      - name: Type and act at once in 0.9.176, the release before
+        if: always()
+        timeout-minutes: 13
+        run: bash .github/probe/moments.sh 0.9.176
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: pictures-0.9.177
+          path: ${{ runner.temp }}/pictures/0.9.177-*.png
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: pictures-0.9.176
+          path: ${{ runner.temp }}/pictures/0.9.176-*.png
