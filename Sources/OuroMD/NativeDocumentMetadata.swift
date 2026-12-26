@@ -30,7 +30,7 @@ final class NativeDocumentMetadata: NSDocument {
     override var isDocumentEdited: Bool { false }
     private var countedEdited = false
     override func updateChangeCount(_ change: NSDocument.ChangeType) {
-        print("PROBE   macOS change \(change.rawValue)")
+        Swift.print("PROBE   macOS change \(change.rawValue)")
         if Self.probeWay != "owned" { super.updateChangeCount(change) }
     }
     func synchronizeEdited() {
