@@ -38,7 +38,7 @@ jobs:
           defaults read -g AppleShowScrollBars || echo "scroll bars: system default"
       - name: Scroll both releases in a light and a dark theme
         run: |
-          for v in 0.9.178 0.9.177; do for t in quartz graphite; do bash .github/probe/scroll.sh $v $t; done; done
+          for v in 0.9.178 0.9.177; do for t in quartz; do bash .github/probe/scroll.sh $v $t; done; done
       - uses: actions/upload-artifact@v6
         if: always()
         with:

@@ -26,17 +26,15 @@ one() { # LABEL X PIXELS : scroll, picture while moving, at the stop, and 5 s la
   $py .github/probe/strip.py diff "$P/$b-$1-stop.png" "$P/$b-$1-later.png"
   "$T/ocr" "$P/$b-$1-later.png" 512 seq
 }
-for mode in source normal; do
-  b="$v-$theme-$mode"; echo "== $b"; begin
-  [[ $mode == source ]] && osascript -e 'tell application "System Events" to keystroke "/" using command down'; sleep 2; snap 0-top
-  "$T/ax" webnames "$(pid)"; "$T/ocr" "$P/$b-0-top.png" 512 top; bars 0-top
-  for s in 1 2 3; do one "$s-right" 760 -25; done
-  echo "    top of the window while scrolled"; "$T/ocr" "$P/$b-3-right-later.png" 512 top
-  "$T/ax" webnames "$(pid)" | head -1
-  one 4-back 760 25
-  [[ $mode == source ]] && { one 5-left 250 -25; one 6-left 250 -25; }
-  osascript -e 'tell application "System Events" to keystroke "1" using {command down, control down}'; sleep 1.5
-  "$T/ax" clickside "$(pid)" "The harbour"; sleep 2; snap 7-heading
-  echo "    after clicking the heading in the outline"; "$T/ocr" "$P/$b-7-heading.png" 512 top
-done
+mode=source; b="$v-$theme-left"; echo "== $b"; begin
+osascript -e 'tell application "System Events" to keystroke "/" using command down'; sleep 2
+see() { snap "$1"; echo "  $1"; "$T/ocr" "$P/$b-$1.png" 512 seq | head -2; }
+see a-start
+"$T/wheel" 250 400 -25 30; sleep 1; see b-wheel-over-left
+"$T/wheel" 350 600 -25 30; sleep 1; see c-wheel-over-left-lower
+"$T/wheel" 760 400 -25 30; sleep 1; see d-wheel-over-right
+"$T/ax" click 250 400; sleep 0.5; "$T/wheel" 250 400 -25 30; sleep 1; see e-click-left-then-wheel
+osascript -e 'tell application "System Events" to key code 121'; sleep 1; see f-page-down-key
+osascript -e 'tell application "System Events" to key code 125 using command down'; sleep 1; see g-command-down-key
+"$T/wheel" 250 400 25 30; sleep 1; see h-wheel-up-over-left
 pkill -9 -x ouro-md; exit 0
