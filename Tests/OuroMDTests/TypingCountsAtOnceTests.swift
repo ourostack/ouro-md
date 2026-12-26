@@ -107,6 +107,73 @@ final class TypingCountsAtOnceTests: XCTestCase {
         XCTAssertTrue(model.isDirty, "the late words are not saved")
     }
 
+    /// Pastes, and comes back in the same moment. Vditor puts pasted text in the page itself, with no input event.
+    private func paste(_ words: String) async throws {
+        _ = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        page.focus();
+        const line = page.querySelector('p').lastChild;
+        getSelection().setBaseAndExtent(line, line.length, line, line.length);
+        const data = new DataTransfer();
+        data.setData('text/plain', words);
+        line.parentElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        """, arguments: ["words": words], contentWorld: .page)
+        let page = try await text()
+        XCTAssertTrue(page.contains(words), "the paste isn't in the page: \(page)")
+    }
+
+    func testSavingStraightAfterAPasteWritesIt() async throws {
+        try await paste(" Pasted words.")
+        XCTAssertTrue(model.isDirty, "a paste is an edit at once")
+        model.save()
+        try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Pasted words."))
+        try await Task.sleep(for: .seconds(1.2))
+        XCTAssertFalse(model.isDirty, "the paste is saved, so the document isn't edited")
+    }
+
+    func testAnotherProgramsWriteKeepsAPasteJustMade() async throws {
+        try await paste(" Pasted words.")
+        try "Another program's version.\n".write(to: file, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+
+        XCTAssertEqual(model.notice, .changedOnDisk)
+        let page = try await text()
+        XCTAssertTrue(page.contains("Pasted words."), page)
+    }
+
+    func testAPasteIsAutosaved() async throws {
+        model.autoSaveEnabled = true
+        try await paste(" Pasted words.")
+        try await wait("autosave") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("Pasted words.") == true }
+        try await wait("the edit to be settled") { !self.model.isDirty }
+    }
+
+    func testLoadingAnotherVersionIsNotAnEdit() async throws {
+        try "Another program's version.\n".write(to: file, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+        for _ in 0..<100 where try await text().contains("Another program") == false {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .seconds(1.2))
+        XCTAssertFalse(model.isDirty)
+    }
+
+    func testChangingAReloadedPageBackToTheLastSaveIsAnEdit() async throws {
+        try await type(" New words.")
+        model.save()
+        try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        try await Task.sleep(for: .seconds(1.2))
+        try "The first line.\n".write(to: file, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+        for _ in 0..<100 where try await text().contains("New words") {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await type(" New words.")
+        try await Task.sleep(for: .seconds(1.2))
+        XCTAssertTrue(model.isDirty, "the file doesn't have these words now")
+    }
+
     func testAutosaveStillFollowsAPauseInTyping() async throws {
         model.autoSaveEnabled = true
         try await type(" New words.")
