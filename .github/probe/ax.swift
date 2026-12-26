@@ -32,6 +32,20 @@ if a[1] == "windows" {
   }
   exit(0)
 }
+if a[1] == "clickside" { // clicks the first text outside the page that contains NAME
+  for w in windows {
+    var at: CGPoint?
+    _ = walk(w, 0) { e, _ in
+      guard text(e).contains(where: { $0.contains(a[3]) }), ["AXStaticText", "AXButton", "AXRow", "AXCell"].contains(attr(e, "AXRole") as? String ?? ""), let pv = attr(e, "AXPosition"), let sv = attr(e, "AXSize") else { return false }
+      var p = CGPoint.zero, z = CGSize.zero
+      AXValueGetValue(pv as! AXValue, .cgPoint, &p); AXValueGetValue(sv as! AXValue, .cgSize, &z)
+      at = CGPoint(x: p.x + min(z.width / 2, 60), y: p.y + z.height / 2); return true
+    }
+    if let at { for t in [CGEventType.leftMouseDown, .leftMouseUp] { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(60000) }
+      print("    clicked \(a[3]) at \(at)"); exit(0) }
+  }
+  print("    no \(a[3]) outside the page"); exit(1)
+}
 if a[1] == "clicktext" { // clicks the page text that contains NAME, in the main window
   func find(_ e: AXUIElement, _ web: Bool, _ d: Int) -> CGPoint? {
     let r = attr(e, "AXRole") as? String ?? ""

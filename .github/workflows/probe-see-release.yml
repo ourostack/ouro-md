@@ -1,9 +1,9 @@
 name: Probe, see 0.9.178 working
 
-# Throwaway, for #302: types into the released app and acts in the same moment. Never merged.
+# Throwaway, for #304: scrolls the released app in a visible window and photographs it. Never merged.
 on:
   push:
-    branches: [probe/see-0-9-178]
+    branches: [probe/see-0-9-178-scroll]
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
   see:
     name: See the released app
     runs-on: macos-26
-    timeout-minutes: 50
+    timeout-minutes: 35
     env:
       GH_TOKEN: ${{ github.token }}
       OURO_MD_TELEMETRY_DISABLED: '1'
@@ -31,22 +31,22 @@ jobs:
             "$RUNNER_TEMP/app/$v/Ouro MD.app/Contents/MacOS/ouro-md" --version
           done
           swiftc -o "$RUNNER_TEMP/ax" .github/probe/ax.swift
-          swiftc -o "$RUNNER_TEMP/moment" .github/probe/moment.swift
-      - name: Pastes, writes near the autosave, closes and quits in 0.9.178
-        timeout-minutes: 16
-        run: bash .github/probe/moments2.sh 0.9.178
-      - name: Another program writes about 655 ms after typing, again and again
-        if: always()
-        timeout-minutes: 12
+          swiftc -o "$RUNNER_TEMP/wheel" .github/probe/wheel.swift
+          python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" -q install pillow
+          defaults read -g AppleShowScrollBars || echo "scroll bars: system default"
+      - name: Scroll both releases in a light and a dark theme
         run: |
-          ONLY=repeat bash .github/probe/moments2.sh 0.9.178
-          ONLY=repeat bash .github/probe/moments2.sh 0.9.177
-      - name: The first set of cases in 0.9.178
-        if: always()
-        timeout-minutes: 14
-        run: bash .github/probe/moments.sh 0.9.178
+          for v in 0.9.178 0.9.177; do for t in quartz graphite; do bash .github/probe/scroll.sh $v $t; done; done
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: pictures-0.9.178
-          path: ${{ runner.temp }}/pictures/0.9.178-*.png
+          name: strips
+          path: |
+            ${{ runner.temp }}/pictures/strip-*.png
+            ${{ runner.temp }}/pictures/*-0-top.png
+            ${{ runner.temp }}/pictures/*-7-heading.png
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: all-pictures
+          path: ${{ runner.temp }}/pictures/0.9*.png
