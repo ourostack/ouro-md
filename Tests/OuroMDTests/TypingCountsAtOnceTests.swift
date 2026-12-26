@@ -96,6 +96,17 @@ final class TypingCountsAtOnceTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Last."))
     }
 
+    func testTypingWhileASaveIsWritingIsStillAnEdit() async throws {
+        try await type(" New words.")
+        model.save()
+        // The page has handed over its text; this key comes before it hears that the save is done.
+        try await type(" Late words.")
+        try await wait("the save") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("New words.") == true }
+        _ = try await text()
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("Late words."))
+        XCTAssertTrue(model.isDirty, "the late words are not saved")
+    }
+
     func testAutosaveStillFollowsAPauseInTyping() async throws {
         model.autoSaveEnabled = true
         try await type(" New words.")
