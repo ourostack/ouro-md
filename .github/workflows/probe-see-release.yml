@@ -12,7 +12,7 @@ jobs:
   see:
     name: See the released app
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 32
     env:
       GH_TOKEN: ${{ github.token }}
       OURO_MD_TELEMETRY_DISABLED: '1'
@@ -33,12 +33,12 @@ jobs:
           swiftc -o "$RUNNER_TEMP/ax" .github/probe/ax.swift
           swiftc -o "$RUNNER_TEMP/moment" .github/probe/moment.swift
       - name: Type and act at once in 0.9.177
-        timeout-minutes: 13
-        run: bash .github/probe/moments.sh 0.9.177
+        timeout-minutes: 14
+        run: bash .github/probe/moments2.sh 0.9.177
       - name: Type and act at once in 0.9.176, the release before
         if: always()
-        timeout-minutes: 13
-        run: bash .github/probe/moments.sh 0.9.176
+        timeout-minutes: 14
+        run: bash .github/probe/moments2.sh 0.9.176
       - uses: actions/upload-artifact@v6
         if: always()
         with:

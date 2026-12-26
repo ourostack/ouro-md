@@ -17,7 +17,8 @@ if a[1] == "click" {
   }
   exit(0)
 }
-let app = AXUIElementCreateApplication(pid_t(a[2])!)
+guard let p = pid_t(a[2]) else { print("    the app is not running"); exit(1) }
+let app = AXUIElementCreateApplication(p)
 let windows = (attr(app, "AXWindows") as? [AXUIElement]) ?? []
 if a[1] == "windows" {
   print("    trusted \(AXIsProcessTrusted()), \(windows.count) window(s)")
@@ -30,6 +31,25 @@ if a[1] == "windows" {
     }
   }
   exit(0)
+}
+if a[1] == "clicktext" { // clicks the page text that contains NAME, in the main window
+  func find(_ e: AXUIElement, _ web: Bool, _ d: Int) -> CGPoint? {
+    let r = attr(e, "AXRole") as? String ?? ""
+    if web, r == "AXStaticText", let v = attr(e, "AXValue") as? String, v.contains(a[3]) {
+      var p = CGPoint.zero, z = CGSize.zero
+      AXValueGetValue(attr(e, "AXPosition") as! AXValue, .cgPoint, &p); AXValueGetValue(attr(e, "AXSize") as! AXValue, .cgSize, &z)
+      return CGPoint(x: p.x + z.width / 2, y: p.y + z.height / 2)
+    }
+    if d < 40 { for c in (attr(e, "AXChildren") as? [AXUIElement]) ?? [] { if let f = find(c, web || r == "AXWebArea", d + 1) { return f } } }
+    return nil
+  }
+  for w in windows where (attr(w, "AXMain") as? Bool) == true {
+    if let at = find(w, false, 0) {
+      for t in [CGEventType.leftMouseDown, .leftMouseUp] { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(60000) }
+      exit(0)
+    }
+  }
+  print("    no page text \(a[3])"); exit(1)
 }
 if a[1] == "page" {
   func all(_ e: AXUIElement, _ inWeb: Bool, _ d: Int, _ out: inout [String]) {
