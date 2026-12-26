@@ -431,7 +431,7 @@ final class AppModel: ObservableObject {
     /// Shows a question about unsaved work whose second button drops it. Autosave waits for the answer, or it would
     /// write the changes while the person is choosing not to save them.
     static func askAboutUnsavedWork(in models: [AppModel],
-                                    ask: @MainActor () -> NSApplication.ModalResponse) -> NSApplication.ModalResponse {
+                                    ask: () -> NSApplication.ModalResponse) -> NSApplication.ModalResponse {
         for model in models {
             model.isAskingAboutUnsavedWork = true
             model.autosaveItem?.cancel()
@@ -1796,7 +1796,7 @@ final class AppModel: ObservableObject {
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Don't Save")
         alert.addButton(withTitle: "Cancel")
-        switch AppModel.askAboutUnsavedWork(in: [self], ask: alert.runModal) {
+        switch AppModel.askAboutUnsavedWork(in: [self], ask: { alert.runModal() }) {
         case .alertFirstButtonReturn: performSave { ok in if ok { proceed() } }
         case .alertSecondButtonReturn: proceed()
         default: break
