@@ -123,7 +123,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
     }
 
     func testSavingStraightAfterAPasteWritesIt() async throws {
-        try await paste(" Pasted words.")
+        try await paste("Pasted words.")
         XCTAssertTrue(model.isDirty, "a paste is an edit at once")
         model.save()
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
@@ -133,7 +133,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
     }
 
     func testAnotherProgramsWriteKeepsAPasteJustMade() async throws {
-        try await paste(" Pasted words.")
+        try await paste("Pasted words.")
         try "Another program's version.\n".write(to: file, atomically: true, encoding: .utf8)
         model.reconcileExternalChangeForTesting()
 
@@ -144,7 +144,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
 
     func testAPasteIsAutosaved() async throws {
         model.autoSaveEnabled = true
-        try await paste(" Pasted words.")
+        try await paste("Pasted words.")
         try await wait("autosave") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("Pasted words.") == true }
         try await wait("the edit to be settled") { !self.model.isDirty }
     }
