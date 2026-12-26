@@ -1,0 +1,26 @@
+name: Probe title
+on:
+  push:
+    branches: [probe/title-edited]
+permissions:
+  contents: read
+concurrency:
+  group: probe-title
+  cancel-in-progress: true
+jobs:
+  title:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift build --build-tests 2>&1 | grep -E "error:|Compiling|Build" | tail -5
+      - run: |
+          mkdir -p shots
+          for w in "now" "sync title" "cleared" "count" "truth" "truth cleared" "truth count" "controller flag" "subtitle first" "subtitle after" "url again" "own subtitle"; do
+            PROBE_WAY="$w" PROBE_OUT="$PWD/shots" perl -e 'alarm 60; exec @ARGV' swift test --skip-build --filter TitleEditedProbe 2>&1 | grep -E "^PROBE|error:" | cut -c1-700 || echo "PROBE $w: nothing"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: titles, path: "shots/*.png" }

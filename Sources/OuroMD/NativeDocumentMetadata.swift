@@ -26,7 +26,8 @@ final class NativeDocumentMetadata: NSDocument {
     override func writableTypes(for saveOperation: NSDocument.SaveOperationType) -> [String] {
         Self.readableTypes
     }
-    override var isDocumentEdited: Bool { false }
+    static var probeTruth = false
+    override var isDocumentEdited: Bool { Self.probeTruth && model?.isDirty == true }
 
     override class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool { false }
     override func read(from data: Data, ofType typeName: String) throws {}
