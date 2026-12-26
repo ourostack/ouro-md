@@ -36,6 +36,17 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
         }
         let visibility = try await web.evaluateJavaScript("document.visibilityState") as? String
         XCTAssertEqual(visibility, "visible", "the page is hidden, so its pictures prove nothing")
+        var written = false
+        for _ in 0..<10 where !written {
+            await settle(0.3)
+            written = try textIsOnScreen(window)
+        }
+        if !written {
+            // GitHub's macOS 27 host draws no web content (ourostack/ouro-md#159). Anywhere else that is a fault.
+            XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.operatingSystemVersion.majorVersion, 27,
+                                        "the window's picture has no text in it")
+            throw XCTSkip("this host draws no web content, so its pictures show neither text nor a scroll bar")
+        }
 
         for target in [800, 1600] {
             _ = try await web.evaluateJavaScript("\(pane).scrollTo(0, \(target)); 1")
@@ -43,12 +54,6 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
             for _ in 0..<4 where !shown {
                 await settle(0.15)
                 shown = try barIsOnScreen(window)
-            }
-            if !shown, try !textIsOnScreen(window) {
-                // GitHub's macOS 27 host draws no web content (ourostack/ouro-md#159). Anywhere else that is a fault.
-                XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.operatingSystemVersion.majorVersion, 27,
-                                            "the window's picture has no text in it")
-                throw XCTSkip("this macOS 27 host draws no web content, so its pictures show no scroll bar or text")
             }
             XCTAssertTrue(shown, "the text is drawn, but no scroll bar while scrolling to \(target)")
             var gone = false
