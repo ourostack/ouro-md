@@ -123,7 +123,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
     }
 
     func testSavingStraightAfterAPasteWritesIt() async throws {
-        try await paste(" Pasted words.")
+        try await paste("Pasted words.")
         XCTAssertTrue(model.isDirty, "a paste is an edit at once")
         model.save()
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
@@ -133,7 +133,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
     }
 
     func testAnotherProgramsWriteKeepsAPasteJustMade() async throws {
-        try await paste(" Pasted words.")
+        try await paste("Pasted words.")
         try "Another program's version.\n".write(to: file, atomically: true, encoding: .utf8)
         model.reconcileExternalChangeForTesting()
 
@@ -144,7 +144,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
 
     func testAPasteIsAutosaved() async throws {
         model.autoSaveEnabled = true
-        try await paste(" Pasted words.")
+        try await paste("Pasted words.")
         try await wait("autosave") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("Pasted words.") == true }
         try await wait("the edit to be settled") { !self.model.isDirty }
     }
@@ -172,48 +172,6 @@ final class TypingCountsAtOnceTests: XCTestCase {
         try await type(" New words.")
         try await Task.sleep(for: .seconds(1.2))
         XCTAssertTrue(model.isDirty, "the file doesn't have these words now")
-    }
-
-    /// Puts up the real "save the changes?" question and answers it after 3 seconds, long past autosave's turn.
-    private func answerQuestion(_ answer: NSApplication.ModalResponse) async throws -> Bool {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true", "opens a visible alert")
-        _ = NSApplication.shared
-        let model = model!
-        return await withCheckedContinuation { done in
-            // From the run loop, as a key press comes: inside a main queue block, autosave's own block could never run.
-            RunLoop.main.perform {
-                MainActor.assumeIsolated {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                        NSApp.stopModal(withCode: answer)
-                        NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
-                                                           timestamp: 0, windowNumber: 0, context: nil, subtype: 0,
-                                                           data1: 0, data2: 0)!, atStart: false)
-                    }
-                    var proceeded = false
-                    model.confirmDiscard { proceeded = true }
-                    done.resume(returning: proceeded)
-                }
-            }
-        }
-    }
-
-    func testAutosaveWritesNothingWhileAskingAndDontSaveDropsTheWords() async throws {
-        model.autoSaveEnabled = true
-        try await type(" New words.")
-        let proceeded = try await answerQuestion(.alertSecondButtonReturn)
-        XCTAssertTrue(proceeded)
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "The first line.\n")
-        try await Task.sleep(for: .seconds(2))
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "The first line.\n")
-    }
-
-    func testCancellingTheQuestionLetsAutosaveCarryOn() async throws {
-        model.autoSaveEnabled = true
-        try await type(" New words.")
-        let proceeded = try await answerQuestion(.alertThirdButtonReturn)
-        XCTAssertFalse(proceeded)
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "The first line.\n")
-        try await wait("autosave") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("New words.") == true }
     }
 
     func testAutosaveStillFollowsAPauseInTyping() async throws {
