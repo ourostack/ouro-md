@@ -23,7 +23,7 @@ place — switch themes live, and read the same document four different ways.
 
 **Agents:** `"/Applications/Ouro MD.app/Contents/MacOS/ouro-md" --mcp --root <folder>` serves a folder of Markdown to an agent over MCP ([how](#siri-shortcuts-and-agents)).
 
-> **Status:** v0.9.185. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
+> **Status:** v0.9.186. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
 
 ---
 
@@ -201,7 +201,7 @@ platform glass qualification.
 
 Pull requests run only on GitHub's free standard runners (`macos-26`, `macos-26-intel`, `macos-15`). The billed
 `xcode-27` runner is for checks that truly need Xcode 27 and the macOS 27 SDK the app ships with, and runs only on
-pushes to `main` and for releases: the **Xcode 27 SDK** job in `ci.yml` and the harness and release jobs in
+pushes to `main` and for releases: the **Xcode 27 SDK** job in `ci.yml` and the harness, package and verify jobs in
 `release.yml`. They select Xcode 27.2 (`/Applications/Xcode_27.2.app`), the same SDK as local builds: the image's
 `Xcode_27.app` is 27.0, whose macOS 27.0 SDK lacks APIs Ouro HX uses from 27.1. On the 2026-10-26 image that
 path is the 27.2 release candidate (27B48); it builds only main-branch checks and releases, which are Developer ID

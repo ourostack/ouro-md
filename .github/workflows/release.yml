@@ -8,8 +8,9 @@ name: Release
 # (docs, refactors) don't trigger anything.
 #
 # Manual dry run: Actions -> Release -> "Run workflow" with dry_run=true builds
-# and packages on a real runner and uploads the artifacts to the run WITHOUT
-# publishing a release — used to verify the pipeline.
+# and packages on a real runner, uploads the artifacts to the run and checks them
+# where publishing would start, WITHOUT publishing a release — used to verify the
+# pipeline.
 
 on:
   push:
@@ -60,8 +61,10 @@ concurrency:
 
 jobs:
   # Vision text recognition fails on the Xcode 27 image, so the checks that
-  # read the shell's drawn text run the same harness binary on macos-15 before
-  # anything is packaged or published.
+  # read the shell's drawn text run the same harness binary on macos-15. The
+  # package is built meanwhile, because each Mac can take an hour to come
+  # (ourostack/.github#740). `publish` needs both, so nothing goes out before
+  # every check has passed.
   harness:
     name: Build the harness
     runs-on: xcode-27
@@ -102,8 +105,8 @@ jobs:
           "$RUNNER_TEMP/harness/ouro-md" --uisurfacetest | tee "$RUNNER_TEMP/surface.log"
           grep -q "direct shell install suppressed; review prompt available: ✓$" "$RUNNER_TEMP/surface.log"
 
-  release:
-    needs: rendered-text-audit
+  package:
+    name: Package
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -200,8 +203,8 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # The rendered-text audit job above ran these checks with working
-          # text recognition; this runner can't.
+          # The rendered-text audit job runs these checks with working text
+          # recognition, and publishing needs it; this runner can't.
           OURO_MD_RENDERED_TEXT_AUDIT_ELSEWHERE: "1"
         run: ./scripts/package-release.sh
 
@@ -209,33 +212,93 @@ jobs:
         if: steps.check.outputs.exists == 'false' || (github.event_name == 'workflow_dispatch' && inputs.dry_run)
         uses: actions/upload-artifact@v6
         with:
-          name: ouro-md-${{ steps.ver.outputs.version }}
+          name: ouro-md-release
           path: dist/Ouro-MD-${{ steps.ver.outputs.version }}.*
+          if-no-files-found: error
 
-      - name: Publish release
-        if: steps.check.outputs.exists == 'false' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
-        env:
-          GH_TOKEN: ${{ github.token }}
+  # On Linux, so a finished package waits for no other Mac. Everything it
+  # needs to know it reads here: GitHub empties a job output that contains a
+  # secret's value, and one of `package`'s secrets is "1".
+  publish:
+    name: Publish
+    needs: [rendered-text-audit, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    outputs:
+      nothing_new: ${{ steps.state.outputs.nothing_new }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      # Rerunning this job alone keeps what `package` found earlier, so look
+      # again: an old run must not publish over a newer release.
+      - name: Verify release freshness policy
+        run: ./scripts/release-policy.sh freshness --mode main
+      - name: See whether this version is out already
+        id: state
         run: |
-          gh release create "v${{ steps.ver.outputs.version }}" \
-            "dist/Ouro-MD-${{ steps.ver.outputs.version }}.zip" \
-            "dist/Ouro-MD-${{ steps.ver.outputs.version }}.dmg" \
-            "dist/Ouro-MD-${{ steps.ver.outputs.version }}.manifest.json" \
+          version="$(./scripts/verify-release-version.sh --print)"
+          state="$(./scripts/release-policy.sh release-state --version "$version" --sha "$GITHUB_SHA")"
+          echo "v$version: $state"
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          if [ "$state" = elsewhere ]; then echo "nothing_new=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/download-artifact@v8
+        if: steps.state.outputs.state == 'new' || env.DRY_RUN == 'true'
+        with:
+          name: ouro-md-release
+          path: dist
+      - name: Check the three files are the ones this commit packaged
+        if: steps.state.outputs.state == 'new' || env.DRY_RUN == 'true'
+        run: |
+          ./scripts/release-policy.sh verify-files --version "$RELEASE_VERSION" --sha "$GITHUB_SHA" \
+            --zip "dist/Ouro-MD-$RELEASE_VERSION.zip" \
+            --dmg "dist/Ouro-MD-$RELEASE_VERSION.dmg" \
+            --manifest "dist/Ouro-MD-$RELEASE_VERSION.manifest.json"
+      # Only from main, whose runs never overlap: a run on another branch could
+      # remove the draft that main is still uploading to.
+      - name: Publish release
+        if: steps.state.outputs.state == 'new' && env.DRY_RUN != 'true' && github.ref == 'refs/heads/main'
+        run: |
+          # Publishing uploads to a draft first, and one that was stopped partway leaves it behind.
+          ./scripts/release-policy.sh discard-draft --version "$RELEASE_VERSION"
+          gh release create "v$RELEASE_VERSION" \
+            "dist/Ouro-MD-$RELEASE_VERSION.zip" \
+            "dist/Ouro-MD-$RELEASE_VERSION.dmg" \
+            "dist/Ouro-MD-$RELEASE_VERSION.manifest.json" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Ouro MD ${{ steps.ver.outputs.version }}" \
+            --title "Ouro MD $RELEASE_VERSION" \
             --generate-notes
 
+  # Checks what is out: after publishing, when a push is run again for a
+  # release from the same commit, and on a manual run that isn't a dry run.
+  # Only a push whose version an earlier commit released has nothing to check.
+  verify:
+    name: Verify the published release
+    needs: [rendered-text-audit, package, publish]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !inputs.dry_run) ||
+      (github.event_name != 'workflow_dispatch' && needs.publish.outputs.nothing_new != 'yes')
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Select Xcode 27.2 (macOS 27.2 SDK)
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
       - name: Verify published release and installer
-        # Runs after a new release, and on a manual non-dry-run dispatch, which
-        # re-verifies the release that already exists for this version.
-        if: (steps.check.outputs.exists == 'false' && github.event_name != 'workflow_dispatch') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
         env:
           GH_TOKEN: ${{ github.token }}
           # The installed app runs the native scenarios; its drawn-text checks
           # ran with working text recognition in the rendered-text audit job.
           OURO_MD_RENDERED_TEXT_AUDIT_ELSEWHERE: "1"
         run: |
-          ./scripts/release-policy.sh verify-published --version "${{ steps.ver.outputs.version }}" --sha "$GITHUB_SHA"
-          OURO_MD_EXPECT_VERSION="${{ steps.ver.outputs.version }}" ./scripts/check-hosted-installer.sh
-          OURO_MD_LIVE_UPDATE_TO_VERSION="${{ steps.ver.outputs.version }}" ./scripts/check-live-update-path.sh
+          version="$(./scripts/verify-release-version.sh --print)"
+          ./scripts/release-policy.sh verify-published --version "$version" --sha "$GITHUB_SHA"
+          OURO_MD_EXPECT_VERSION="$version" ./scripts/check-hosted-installer.sh
+          OURO_MD_LIVE_UPDATE_TO_VERSION="$version" ./scripts/check-live-update-path.sh
