@@ -41,7 +41,7 @@ STUB
   exit 0
 fi
 
-# Seconds to wait before each new try. They add up to nearly four minutes; the outage in #337 lasted at least two.
+# Seconds to wait before each new try. They add up to nearly four minutes; the outage in #337 lasted nearly two.
 read -r -a pauses <<< "${OURO_FETCH_PAUSES:-15 30 60 120}"
 
 tries=1

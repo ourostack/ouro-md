@@ -29,8 +29,6 @@ jobs:
           xcodebuild -version
           swift --version
           xcrun --sdk macosx --show-sdk-version
-      - name: Fetch the Swift packages
-        run: ./scripts/fetch-packages.sh
       - name: Verify release version contract
         run: ./scripts/verify-release-version.sh
       - name: Verify release freshness policy
@@ -70,6 +68,9 @@ jobs:
       - name: Verify shared shell dependency freshness
         # A pull request brings the current shell; what the shell merged since then doesn't turn main red.
         run: ./scripts/check-shell-dependency.sh ${{ github.event_name == 'push' && '--allow-newer' || '' }}
+      # After the pin check above: resolving would add a pin that is missing.
+      - name: Fetch the Swift packages
+        run: ./scripts/fetch-packages.sh
       - name: Checkout Apple distribution kit
         uses: actions/checkout@v5
         with:
