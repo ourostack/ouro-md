@@ -1,5 +1,5 @@
 {
-  "originHash" : "9b8c96a328647aed923cd49583235bde5e4c795f590f201785dff53327d09cc6",
+  "originHash" : "b5d43d720ebfe9023603b1f9efed1e4a5a70df2d063dc93525acebb0a0419676",
   "pins" : [
     {
       "identity" : "ouro-native-apple-app-shell",
@@ -7,7 +7,7 @@
       "location" : "https://github.com/ourostack/ouro-native-apple-app-shell.git",
       "state" : {
         "branch" : "main",
-        "revision" : "0f51fe6a2d4c23bed684a9aba9fb368beeeab2d7"
+        "revision" : "c0b9c007fed44ffea904a5ef1e5ea9894ab03ad1"
       }
     },
     {
