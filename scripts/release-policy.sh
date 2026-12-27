@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Shared release policy for CI, release packaging, and local maintainer checks.
-# It answers three questions:
+# It answers four questions:
 #   freshness         Does this app/release-affecting change have a new version?
+#   needs-version     Does main hold app changes under a version that is already released?
 #   scan              Are source/artifacts free of a forbidden legacy brand token?
 #   verify-published  Does the public release/installer point at this build?
 set -euo pipefail
@@ -21,13 +22,17 @@ usage() {
   cat >&2 <<'USAGE'
 usage:
   scripts/release-policy.sh freshness [--mode auto|pr|main] [--base-ref REF] [--repo OWNER/REPO]
+  scripts/release-policy.sh needs-version [--repo OWNER/REPO]
+  scripts/release-policy.sh next-patch
   scripts/release-policy.sh release-exists --version X.Y.Z [--repo OWNER/REPO]
   scripts/release-policy.sh scan [PATH...]
   scripts/release-policy.sh selftest-pr-base
+  scripts/release-policy.sh selftest-needs-version
   scripts/release-policy.sh selftest-release-api-fallback
   scripts/release-policy.sh selftest-package-guards
   scripts/release-policy.sh selftest-harness-policy
   scripts/release-policy.sh selftest-vditor-vendor
+  scripts/release-policy.sh selftest-shell-dependency
   scripts/release-policy.sh selftest-shell-dependency-watch
   scripts/release-policy.sh selftest-live-update-runner
   scripts/release-policy.sh selftest-app-store-resubmission
@@ -685,8 +690,82 @@ freshness_mode() {
     return 0
   fi
 
+  # Not a failure: a change that merges while a release is running ends up here with nobody at fault, and
+  # .github/workflows/next-version.yml opens the pull request that gives it the next version.
+  main_needs_version=true
   printf '%s\n' "$relevant" >&2
-  fail "v$version already exists at $target_sha; app/release-affecting main changes need a new version"
+  echo "release freshness: v$version already exists at $target_sha, so these changes wait for the next version; the Next version workflow opens its pull request"
+}
+
+# Prints true when main holds app changes under a version that is already released, and false otherwise.
+needs_version_mode() {
+  main_needs_version=false
+  freshness_mode --mode main "$@" >&2
+  printf '%s\n' "$main_needs_version"
+}
+
+next_patch() {
+  local major minor patch
+  IFS=. read -r major minor patch <<< "$1"
+  printf '%s.%s.%s\n' "$major" "$minor" "$((patch + 1))"
+}
+
+# Replays #313 in a scratch copy: a release is published from one commit while an app change merges behind it.
+selftest_needs_version_mode() {
+  local tmp
+  tmp="$(mktemp -d)"
+  (
+    trap 'rm -rf "$tmp"' EXIT
+    version="$(current_version)"
+    mkdir "$tmp/bin" "$tmp/repo"
+    cp -R README.md make-app.sh scripts Sources distribution "$tmp/repo/"
+    cd "$tmp/repo"
+    git init -q
+    commit() {
+      git add -A
+      git -c user.name=selftest -c user.email=selftest@example.test -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm "$1"
+    }
+    expect() {
+      local got
+      got="$(PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh needs-version --repo ourostack/ouro-md 2>"$tmp/log")" \
+        || { cat "$tmp/log" >&2; fail "needs-version selftest: $1: the command failed"; }
+      [[ "$got" == "$2" ]] || { cat "$tmp/log" >&2; fail "needs-version selftest: $1: got '$got', want '$2'"; }
+    }
+    commit released
+    released="$(git rev-parse HEAD)"
+    cat > "$tmp/bin/gh" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "release list") cat "$tmp/releases.json" ;;
+  "release view") printf '{"tagName":"%s","targetCommitish":"%s","url":"https://example.test"}\n' "\$3" "$released" ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$tmp/bin/gh"
+
+    # The app change merges first, while the release of the commit before it is still running.
+    echo '// changed' >> Sources/OuroMD/main.swift
+    commit "an app change"
+    printf '[{"tagName":"v0.0.1","isDraft":false,"isPrerelease":false}]\n' > "$tmp/releases.json"
+    expect "while the release is running" false
+
+    # The release is published, so the app change has no version of its own.
+    printf '[{"tagName":"v%s","isDraft":false,"isPrerelease":false}]\n' "$version" > "$tmp/releases.json"
+    expect "an app change after the released commit" true
+    PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode main --repo ourostack/ouro-md >/dev/null 2>&1 \
+      || fail "needs-version selftest: main must stay green while the next version is on its way"
+
+    # The bump that Next version makes settles it.
+    ./scripts/bump-version.sh "$(./scripts/release-policy.sh next-patch)" >/dev/null
+    commit "next version"
+    expect "after the bump" false
+
+    git checkout -q "$released"
+    echo changed >> README.md
+    commit "a change to docs"
+    expect "docs only after the released commit" false
+  )
+  echo "needs-version selftest ok"
 }
 
 scan_path() {
@@ -1022,7 +1101,7 @@ if "git ls-remote" in checker:
 for needle in (
     "Shell CI/contract-only commits are intentionally ignored",
     "git clone --quiet --filter=blob:none --no-checkout --single-branch --branch main",
-    "git -C \"$tmp\" log -n 1 --format=%H HEAD -- Package.swift Sources",
+    "git -C \"$tmp\" log -n 1 --format=%H HEAD -- Package.swift Sources ':(exclude)Sources/OuroAppShellUISurfaceProbe'",
     "git -C \"$tmp\" merge-base --is-ancestor \"$package_revision\" \"$resolved_revision\"",
     "latest package-relevant",
     "has no newer package-relevant shell changes",
@@ -1094,42 +1173,31 @@ selftest_shell_dependency_watch_mode() {
 from pathlib import Path
 import re
 
-workflow = Path(".github/workflows/shell-dependency-watch.yml").read_text(encoding="utf-8")
+watch = Path(".github/workflows/shell-dependency-watch.yml").read_text(encoding="utf-8")
+version = Path(".github/workflows/next-version.yml").read_text(encoding="utf-8")
 refresh = Path("scripts/refresh-shell-dependency.sh").read_text(encoding="utf-8")
 
-workflow_needles = [
-    "workflow_dispatch:",
-    "repository_dispatch:",
-    "ouro-native-apple-app-shell-main-updated",
+for name, workflow in (("shell-dependency-watch.yml", watch), ("next-version.yml", version)):
+    for needle in (
+        "actions/create-github-app-token@v2",
+        "secrets.OURO_CURRENT_PRIVATE_KEY",
+        "token: ${{ steps.app-token.outputs.token }}",
+        "GH_TOKEN: ${{ steps.app-token.outputs.token }}",
+        "./scripts/automation-pr.sh publish",
+    ):
+        if needle not in workflow:
+            raise SystemExit(f"{name} must contain {needle!r}")
+    if re.search(r"\bgh pr\b", workflow):
+        raise SystemExit(f"{name} must reach pull requests through automation-pr.sh, which never touches a fork's")
+for needle in (
     "schedule:",
-    "contents: write",
-    "pull-requests: write",
-    "runs-on: macos-26",
-    "actions/create-github-app-token@v2",
-    "secrets.OURO_CURRENT_PRIVATE_KEY",
-    "token: ${{ steps.app-token.outputs.token }}",
-    "GH_TOKEN: ${{ steps.app-token.outputs.token }}",
     "./scripts/check-shell-dependency.sh",
     "./scripts/refresh-shell-dependency.sh",
-    "automation/ouro-md-refresh-shell-dependency",
     # bump-version.sh moves the version in the distribution manifest too; leaving it out fails the release checks.
     "git add Package.resolved README.md Sources/OuroMDCore/OuroMDRelease.swift distribution/apple-distribution.json",
-    "already has the desired tree",
-    "no open PR was found; creating one",
-    "write_manual_pr_summary",
-    "run_pr_command",
-    "GITHUB_STEP_SUMMARY",
-    "Manual PR command",
-    "gh pr create --repo",
-    'run_pr_command "updating refresh PR #${existing}" gh pr edit',
-    'run_pr_command "commenting on refresh PR #${existing}" gh pr comment',
-    'run_pr_command "creating refresh PR" gh pr create',
-]
-for needle in workflow_needles:
-    if needle not in workflow:
+):
+    if needle not in watch:
         raise SystemExit(f"shell-dependency-watch.yml must contain {needle!r}")
-if re.search(r"^\s+gh pr (create|edit|comment)\b", workflow, re.MULTILINE):
-    raise SystemExit("shell-dependency-watch.yml must route PR create/edit/comment through run_pr_command")
 
 refresh_needles = [
     "./scripts/check-shell-dependency.sh",
@@ -1148,61 +1216,100 @@ if re.search(r"re\.subn?\(\s*r?['\"]public static let releaseHighlights", refres
     raise SystemExit("refresh-shell-dependency.sh must add its highlight, not replace releaseHighlights")
 PY
 
+  # A fork's pull request from a branch of the same name must never be the one that is edited and merged.
   local tmp
   tmp="$(mktemp -d)"
   (
     trap 'rm -rf "$tmp"' EXIT
-    python3 - "$tmp/pr-fallback.sh" <<'PY'
-from pathlib import Path
-import sys
-
-workflow = Path(".github/workflows/shell-dependency-watch.yml").read_text(encoding="utf-8")
-lines = workflow.splitlines()
-start = next(index for index, line in enumerate(lines) if 'repo="${GITHUB_REPOSITORY:-ourostack/ouro-md}"' in line)
-end = next(index for index, line in enumerate(lines[start:], start) if 'existing="$(gh pr list' in line)
-prefix = "          "
-block = []
-for line in lines[start:end]:
-    if not line:
-        block.append("")
-        continue
-    if not line.startswith(prefix):
-        raise SystemExit(f"unexpected workflow indentation while extracting PR fallback: {line!r}")
-    block.append(line[len(prefix):])
-Path(sys.argv[1]).write_text("\n".join(block) + "\n", encoding="utf-8")
-PY
-    bash -n "$tmp/pr-fallback.sh"
     cat > "$tmp/gh" <<'SH'
 #!/usr/bin/env bash
-printf 'GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest): %s\n' "$*" >&2
-exit 42
+[[ "$2" == view ]] && answer="$FAKE_PR" || answer="$FAKE_PRS"
+while [[ $# -gt 0 ]]; do [[ "$1" == --jq ]] && filter="$2"; shift; done
+printf '%s' "$answer" | jq -r "$filter"
 SH
     chmod +x "$tmp/gh"
-    : > "$tmp/body.md"
-    cat > "$tmp/run-fallback.sh" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-branch="automation/ouro-md-refresh-shell-dependency"
-title="Refresh shared shell dependency"
-source "$1"
-run_pr_command "creating refresh PR" gh pr create --repo "$repo" --base main --head "$branch" --title "$title" --body-file "$2"
-echo "run_pr_command should exit 0 after writing the manual PR summary" >&2
-exit 99
-SH
-    chmod +x "$tmp/run-fallback.sh"
-    PATH="$tmp:$PATH" \
-      GITHUB_REPOSITORY="ourostack/ouro-md" \
-      GITHUB_STEP_SUMMARY="$tmp/summary.md" \
-      bash "$tmp/run-fallback.sh" "$tmp/pr-fallback.sh" "$tmp/body.md" > "$tmp/fallback.log" 2>&1
-    # The fake refusal stays in this file, so a reader of the CI log does not take it for a real one.
-    grep -Fq "createPullRequest" "$tmp/fallback.log"
-    grep -Fq "Shell dependency refresh needs a PR" "$tmp/summary.md"
-    grep -Fq "automation/ouro-md-refresh-shell-dependency" "$tmp/summary.md"
-    grep -Fq "https://github.com/ourostack/ouro-md/compare/main...automation/ouro-md-refresh-shell-dependency" "$tmp/summary.md"
-    grep -Fq 'gh pr create --repo "ourostack/ouro-md" --base main --head "automation/ouro-md-refresh-shell-dependency" --title "Refresh shared shell dependency" --fill' "$tmp/summary.md"
-    grep -Fq "createPullRequest" "$tmp/summary.md"
+    git init -q -b main --bare "$tmp/origin.git"
+    git clone -q "$tmp/origin.git" "$tmp/clone" 2>/dev/null
+    cp scripts/automation-pr.sh "$tmp/"
+    cd "$tmp/clone"
+    commit_as() { git -c user.name=t -c user.email="$1" -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q --allow-empty -m x; }
+    commit_as a@example.test && git push -q origin HEAD:main
+    commit_as "41898282+github-actions[bot]@users.noreply.github.com" && git push -q origin HEAD:x
+    fork='{"number":7,"isCrossRepository":true}'
+    ours='{"number":8,"isCrossRepository":false}'
+    got="$(PATH="$tmp:$PATH" FAKE_PRS="[$fork]" "$tmp/automation-pr.sh" find x)"
+    [[ -z "$got" ]] || fail "automation-pr selftest: took a fork's pull request #$got"
+    got="$(PATH="$tmp:$PATH" FAKE_PRS="[$fork,$ours]" "$tmp/automation-pr.sh" find x)"
+    [[ "$got" == 8 ]] || fail "automation-pr selftest: got '$got', want this repository's #8"
+    current() {
+      got="$(PATH="$tmp:$PATH" FAKE_PRS="[$ours]" FAKE_PR="{\"autoMergeRequest\":$2}" "$tmp/automation-pr.sh" current x)"
+      [[ "$got" == "$3" ]] || fail "automation-pr selftest: $1: got '$got', want $3"
+    }
+    current "on main's tip and merging itself" '{}' true
+    current "auto-merge never turned on" null false
+    commit_as someone@example.test && git push -q origin HEAD:x
+    current "a repair somebody pushed" null true
+    before="$(git ls-remote origin x)"
+    git checkout -q --detach origin/main
+    commit_as "41898282+github-actions[bot]@users.noreply.github.com"
+    PATH="$tmp:$PATH" FAKE_PRS="[$ours]" "$tmp/automation-pr.sh" publish x title /dev/null >/dev/null
+    [[ "$(git ls-remote origin x)" == "$before" ]] || fail "automation-pr selftest: overwrote somebody's repair"
   )
   echo "shell dependency watch selftest ok"
+}
+
+# Replays #310 with a scratch shell repository: what a newer shell stops, and what it doesn't.
+selftest_shell_dependency_mode() {
+  local tmp
+  tmp="$(mktemp -d)"
+  (
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir -p "$tmp/app/scripts" "$tmp/shell"
+    cp Package.swift Package.resolved "$tmp/app/"
+    cp scripts/check-shell-dependency.sh "$tmp/app/scripts/"
+    git -C "$tmp/shell" init -q -b main
+    # Commits a change to one file of the scratch shell and prints the commit.
+    shell_commit() {
+      mkdir -p "$tmp/shell/$(dirname "$1")"
+      echo "$2" >> "$tmp/shell/$1"
+      git -C "$tmp/shell" add -A
+      git -C "$tmp/shell" -c user.name=selftest -c user.email=selftest@example.test -c commit.gpgsign=false \
+        -c core.hooksPath=/dev/null commit -qm "$2"
+      git -C "$tmp/shell" rev-parse HEAD
+    }
+    pin() {
+      python3 -c '
+import json, sys
+path, revision = sys.argv[1:]
+data = json.load(open(path, encoding="utf-8"))
+for pin in data["pins"]:
+    if pin["identity"] == "ouro-native-apple-app-shell":
+        pin["state"]["revision"] = revision
+json.dump(data, open(path, "w", encoding="utf-8"))
+' "$tmp/app/Package.resolved" "$1"
+    }
+    # expect WHAT pass|fail WORDS [flag]: the real shell's address reads the scratch one.
+    expect() {
+      local got=pass
+      GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$tmp/shell.insteadOf" \
+        GIT_CONFIG_VALUE_0="https://github.com/ourostack/ouro-native-apple-app-shell.git" \
+        "$tmp/app/scripts/check-shell-dependency.sh" ${4:+"$4"} > "$tmp/log" 2>&1 || got=fail
+      if [[ "$got" != "$2" ]] || ! grep -Fq "$3" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        fail "shell dependency selftest: $1: got $got, want $2 saying '$3'"
+      fi
+    }
+    pin "$(shell_commit Sources/OuroAppShellCore/Core.swift one)"
+    expect "a current pin" pass "fresh"
+    shell_commit Sources/OuroAppShellUISurfaceProbe/main.swift two >/dev/null
+    expect "a newer test probe, which no app ships" pass "no newer package-relevant"
+    shell_commit Sources/OuroAppShellCore/Core.swift three >/dev/null
+    expect "a newer shell, on a pull request" fail "is stale in Package.resolved"
+    expect "a newer shell, on main or in a release" pass "is behind" --allow-newer
+    pin 0123456789012345678901234567890123456789
+    expect "a pin that isn't on the shell's main" fail "isn't a commit of" --allow-newer
+  )
+  echo "shell dependency selftest ok"
 }
 
 selftest_live_update_runner_mode() {
@@ -1558,13 +1665,17 @@ shift
 
 case "$cmd" in
   freshness) freshness_mode "$@" ;;
+  needs-version) needs_version_mode "$@" ;;
+  next-patch) next_patch "$(current_version)" ;;
   release-exists) release_exists_mode "$@" ;;
   scan) scan_mode "$@" ;;
   selftest-pr-base) selftest_pr_base_mode "$@" ;;
+  selftest-needs-version) selftest_needs_version_mode "$@" ;;
   selftest-release-api-fallback) selftest_release_api_fallback_mode "$@" ;;
   selftest-package-guards) selftest_package_guards_mode "$@" ;;
   selftest-harness-policy) selftest_harness_policy_mode "$@" ;;
   selftest-vditor-vendor) selftest_vditor_vendor_mode "$@" ;;
+  selftest-shell-dependency) selftest_shell_dependency_mode "$@" ;;
   selftest-shell-dependency-watch) selftest_shell_dependency_watch_mode "$@" ;;
   selftest-live-update-runner) selftest_live_update_runner_mode "$@" ;;
   selftest-app-store-resubmission) selftest_app_store_resubmission_mode "$@" ;;

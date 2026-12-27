@@ -23,7 +23,7 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-./scripts/check-shell-dependency.sh
+./scripts/check-shell-dependency.sh --allow-newer
 
 EXPECTED_VERSION="$(./scripts/verify-release-version.sh --print)"
 

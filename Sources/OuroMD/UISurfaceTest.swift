@@ -58,7 +58,8 @@ final class UISurfaceTester {
 
         let updateCoordinator = OuroMDUpdateCoordinator()
         let availableUpdateCoordinator = makeAvailableUpdateCoordinator()
-        let installingCoordinator = makeInstallingUpdateCoordinator()
+        let (installingStateRead, installingStateWasRead) = AsyncStream<Void>.makeStream()
+        let installingCoordinator = makeInstallingUpdateCoordinator(downloadFailsAfter: installingStateRead)
         let prefsSize = fittingSize(
             PreferencesView(model: searchModel, updateCoordinator: updateCoordinator, telemetry: OuroMDTelemetry.shared),
             constrainedTo: NSSize(width: 560, height: 430)
@@ -102,7 +103,10 @@ final class UISurfaceTester {
         let availableTask = Task {
             await availableUpdateCoordinator.checkForReleaseUpdate()
         }
-        waitUntil(timeout: 3) { availableUpdateCoordinator.releaseSnapshot != nil }
+        guard waitUntil(timeout: 25, { availableUpdateCoordinator.releaseSnapshot != nil }) else {
+            print("available update: ✗ the pretend update check didn't answer within 25 s")
+            exit(1)
+        }
         let availableUpdateSize = fittingSize(
             OuroMDReleaseControls(updateCoordinator: availableUpdateCoordinator, showTitle: true)
                 .frame(width: 560, alignment: .leading),
@@ -118,13 +122,21 @@ final class UISurfaceTester {
             await installingCoordinator.checkForReleaseUpdate()
             await installingCoordinator.installReleaseUpdate(destinationBundle: URL(fileURLWithPath: "/tmp/Ouro MD.app"))
         }
-        waitUntil(timeout: 3) { installingCoordinator.installStatus?.contains("Downloading") == true }
+        // The pretend download runs until its state has been read below, so a slow Mac can't miss it.
+        guard waitUntil(timeout: 25, { installingCoordinator.installStatus?.contains("Downloading") == true }) else {
+            print("installing update review state: ✗ the pretend update didn't start downloading within 25 s; state \(installingCoordinator.appShellUpdateState.kind.rawValue)")
+            exit(1)
+        }
         let installingSize = fittingSize(
             UpdateProgressView(updateCoordinator: installingCoordinator),
             constrainedTo: NSSize(width: 420, height: 160)
         )
         let installingShellState = installingCoordinator.appShellUpdateState
-        waitUntil(timeout: 3) { installingCoordinator.installError != nil }
+        installingStateWasRead.finish()
+        guard waitUntil(timeout: 25, { installingCoordinator.installError != nil }) else {
+            print("update progress: ✗ the pretend download didn't fail within 25 s")
+            exit(1)
+        }
         let failedSize = fittingSize(
             UpdateProgressView(updateCoordinator: installingCoordinator),
             constrainedTo: NSSize(width: 420, height: 180)
@@ -462,7 +474,7 @@ final class UISurfaceTester {
         )
     }
 
-    private func makeInstallingUpdateCoordinator() -> OuroMDUpdateCoordinator {
+    private func makeInstallingUpdateCoordinator(downloadFailsAfter stateRead: AsyncStream<Void>) -> OuroMDUpdateCoordinator {
         let defaults = ScratchUserDefaults(label: "ouro-ui-surface").defaults
         return OuroMDUpdateCoordinator(
             defaults: defaults,
@@ -471,7 +483,7 @@ final class UISurfaceTester {
             },
             stageUpdate: { _, progress in
                 await progress("Downloading Ouro-MD-0.10.0.zip...")
-                try await Task.sleep(nanoseconds: 300_000_000)
+                for await _ in stateRead {}
                 throw OuroMDUpdateInstaller.InstallError.download("offline")
             },
             terminate: {},
@@ -524,11 +536,13 @@ final class UISurfaceTester {
         )
     }
 
-    private func waitUntil(timeout: TimeInterval, condition: () -> Bool) {
+    @discardableResult
+    private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
         }
+        return condition()
     }
 }
 
