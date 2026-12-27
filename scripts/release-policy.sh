@@ -661,8 +661,10 @@ freshness_mode() {
       echo "release freshness: $version matches latest release $latest_tag, allowed by App Store resubmission evidence $app_store_resubmission_evidence"
       return 0
     fi
-    printf '%s\n' "$relevant" >&2
-    fail "app/release-affecting changes require a version greater than latest published release $latest_tag"
+    # Not a failure either: another change can release under this number while a pull request waits for its checks
+    # (#344). Once this merges, .github/workflows/next-version.yml gives it the next version, as it does on main.
+    echo "release freshness: $latest_tag is already out, so once this merges the Next version workflow gives it the next version"
+    return 0
   fi
 
   local release_list current_json
@@ -758,6 +760,15 @@ SH
     expect "an app change after the released commit" true
     PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode main --repo ourostack/ouro-md >/dev/null 2>&1 \
       || fail "needs-version selftest: main must stay green while the next version is on its way"
+
+    # A pull request whose number was released while it waited passes too (#344). One that goes back a version doesn't.
+    pr_check() { PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode pr --base-ref "$released" --repo ourostack/ouro-md >"$tmp/log" 2>&1; }
+    pr_check || { cat "$tmp/log" >&2; fail "needs-version selftest: a pull request under the released version must pass"; }
+    grep -q 'Next version workflow gives it' "$tmp/log" \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: the pull request check must say who raises the version"; }
+    printf '[{"tagName":"v999.0.0","isDraft":false,"isPrerelease":false}]\n' > "$tmp/releases.json"
+    if pr_check; then fail "needs-version selftest: a pull request older than the release must fail"; fi
+    printf '[{"tagName":"v%s","isDraft":false,"isPrerelease":false}]\n' "$version" > "$tmp/releases.json"
 
     # The bump that Next version makes settles it.
     ./scripts/bump-version.sh "$(./scripts/release-policy.sh next-patch)" >/dev/null
