@@ -74,6 +74,7 @@ final class NativeHeaderRenderingTests: XCTestCase {
         var sampledHeaders: [[Double]] = []
         for (theme, mode) in [("quartz", "ir"), ("graphite", "ir"), ("quartz", "sv"), ("graphite", "sv")] {
             let selector = mode == "ir" ? ".vditor-ir .vditor-reset" : ".vditor-sv"
+            let scroller = Self.scroller(selector)
             let prefix = "\(theme)-\(mode)"
             controller.model.setMode(mode)
             try await Task.sleep(for: .seconds(1))
@@ -149,13 +150,13 @@ final class NativeHeaderRenderingTests: XCTestCase {
                 _ = try await evaluate("""
                 (() => {
                   const node = window.__ouroHeaderFixtureNodes[\(index)];
-                  window.scrollTo(0, scrollY + node.getBoundingClientRect().top + 80);
+                  \(scroller).scrollTop += node.getBoundingClientRect().top + 80;
                 })()
                 """, in: web, phase: "\(prefix) \(name) scroll")
                 try await Task.sleep(for: .seconds(1))
                 pumpNativeApplicationEvents()
                 let geometry = try await evaluate("""
-                ({scroll:scrollY, viewport:innerHeight,
+                ({scroll:\(scroller).scrollTop, viewport:innerHeight,
                   sampleTop:window.__ouroHeaderFixtureNodes[\(index)].getBoundingClientRect().top,
                   sampleBottom:window.__ouroHeaderFixtureNodes[\(index)].getBoundingClientRect().bottom,
                   sampleColor:getComputedStyle(window.__ouroHeaderFixtureNodes[\(index)]).backgroundColor})
@@ -203,6 +204,7 @@ final class NativeHeaderRenderingTests: XCTestCase {
                 controller.model.setMode(mode)
                 try await Task.sleep(for: .seconds(1))
                 let selector = mode == "ir" ? ".vditor-ir .vditor-reset" : ".vditor-sv"
+                let scroller = Self.scroller(selector)
                 for zoom in [0.75, 1.0, 2.0] {
                     controller.model.setTextScale(zoom)
                     controller.model.bridge?.setMarkdown(fixture)
@@ -213,7 +215,7 @@ final class NativeHeaderRenderingTests: XCTestCase {
                         let initial = try await evaluate("""
                         (() => {
                           const root = document.querySelector("\(selector)");
-                          const scrollers = [document.documentElement, document.body, ...document.querySelectorAll("#editor .vditor-reset,.vditor-preview")];
+                          const scrollers = [document.documentElement, document.body, ...document.querySelectorAll("#editor .vditor-reset,.vditor-sv,.vditor-preview")];
                           scrollers.forEach(node => {
                             \(avoidsHeader ? "node.style.removeProperty('scroll-padding-top');" : "node.style.setProperty('scroll-padding-top','0px','important');")
                           });
@@ -253,12 +255,12 @@ final class NativeHeaderRenderingTests: XCTestCase {
                             if (rect.height <= 0) { throw new Error("native caret line has no rendered geometry"); }
                             const before = document.createRange();
                             before.selectNodeContents(root); before.setEnd(range.startContainer, range.startOffset);
-                            return {top:rect.top,bottom:rect.bottom,height:rect.height,scroll:scrollY,
+                            return {top:rect.top,bottom:rect.bottom,height:rect.height,scroll:\(scroller).scrollTop,
                               rawTop:raw.top,rawHeight:raw.height,geometrySource:source,
                               moved:window.__ouroNativeCaretOffset - before.toString().length};
                           };
-                          window.scrollTo(0, scrollY + range.getBoundingClientRect().top - \(inset + 5));
-                          return {top:range.getBoundingClientRect().top,scroll:scrollY};
+                          \(scroller).scrollTop += range.getBoundingClientRect().top - \(inset + 5);
+                          return {top:range.getBoundingClientRect().top,scroll:\(scroller).scrollTop};
                         })()
                         """, in: web, phase: "\(mode) zoom \(zoom) caret fixture protected=\(avoidsHeader)")
                         let initialValues = try XCTUnwrap(initial as? [String: Any])
@@ -410,6 +412,14 @@ final class NativeHeaderRenderingTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// What scrolls the text: the typing side itself in Source mode, the page elsewhere and in older releases.
+    private static func scroller(_ selector: String) -> String {
+        """
+        ((root) => root.matches(".vditor-sv") && getComputedStyle(root).overflowY === "auto"
+          ? root : document.scrollingElement)(document.querySelector("\(selector)"))
+        """
     }
 
     private func sendKey(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], to window: NSWindow) throws {

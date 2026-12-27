@@ -1,0 +1,152 @@
+import AppKit
+import SwiftUI
+import WebKit
+import XCTest
+@testable import OuroMD
+
+/// Themes let the editor grow with its text, so in Source mode the side you type in had nothing to scroll
+/// (ourostack/ouro-md#306).
+@MainActor
+final class SourceModeTypingSideScrollsTests: XCTestCase {
+    private var model: AppModel!
+    private var window: NSWindow!
+    private var web: WKWebView!
+    private let text = (1...70).map { "Paragraph \($0)." }.joined(separator: "\n\n") + "\n"
+
+    override func setUp() async throws {
+        model = AppModel()
+        model.setMode("sv")
+        let host = NSHostingView(rootView: EditorWebView(model: model, headerInset: 52))
+        window = NonActivatingHeadlessHostWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+                                                 styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderFront(nil)
+        func editor(in view: NSView) -> WKWebView? {
+            (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
+        web = try XCTUnwrap(editor(in: host))
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
+        model.bridge?.setMarkdown(text)
+        try await wait("the text") { $0.length > 3 * $0.height && $0.preview.length > 3 * $0.height }
+    }
+
+    override func tearDown() async throws {
+        model.teardown()
+        window.close()
+    }
+
+    private struct Place {
+        var top = 0.0, length = 0.0, height = 0.0, page = 0.0
+        var preview = (top: 0.0, length: 0.0)
+    }
+
+    private func place() async throws -> Place {
+        let all = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), preview = document.querySelector('.vditor-preview');
+          return [side.scrollTop, side.scrollHeight, side.clientHeight, document.scrollingElement.scrollTop,
+                  preview.scrollTop, preview.scrollHeight];
+        })()
+        """) as? [Double] ?? []
+        guard all.count == 6 else { return Place() }
+        return Place(top: all[0], length: all[1], height: all[2], page: all[3], preview: (all[4], all[5]))
+    }
+
+    @discardableResult
+    private func wait(_ what: String, until done: (Place) -> Bool) async throws -> Place {
+        var now = Place()
+        for _ in 0..<100 {
+            now = try await place()
+            if done(now) { return now }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("timed out waiting for \(what): \(now)")
+        return now
+    }
+
+    /// Turns the wheel over the middle of the typing side.
+    private func turnWheel(_ lines: Int32) throws {
+        let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0))
+        let point = window.convertPoint(toScreen: NSPoint(x: 250, y: 300))
+        let screen = try XCTUnwrap(NSScreen.screens.first).frame.height
+        cg.location = CGPoint(x: point.x, y: screen - point.y)
+        web.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: cg)))
+    }
+
+    func testTheWheelMovesTheTypingSideAndThePreviewFollows() async throws {
+        for _ in 0..<5 { try turnWheel(-10) }
+        let down = try await wait("the wheel to move the text") { $0.top > 100 && $0.preview.top > 0 }
+        XCTAssertEqual(down.page, 0, "the page itself stays put")
+        for _ in 0..<10 { try turnWheel(10) }
+        try await wait("the wheel to bring the text back") { $0.top == 0 }
+    }
+
+    func testTheEndCanBeReachedAndTheHeaderClearsTheFirstLine() async throws {
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 1e6); 1")
+        let end = try await wait("the end") { $0.top > 0 && $0.preview.top > 0 }
+        XCTAssertEqual(end.top + end.height, end.length, accuracy: 2)
+        XCTAssertEqual(end.page, 0)
+        let last = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), range = document.createRange();
+          const walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT); let last, first;
+          while (walk.nextNode()) if (/Paragraph/.test(walk.currentNode.data)) { first = first || walk.currentNode; last = walk.currentNode; }
+          range.selectNodeContents(last); const bottom = range.getBoundingClientRect().bottom;
+          side.scrollTo(0, 0); range.selectNodeContents(first);
+          return [last.data, bottom <= innerHeight, range.getBoundingClientRect().top >= 52];
+        })()
+        """) as? [Any]
+        XCTAssertEqual(last?[0] as? String, "Paragraph 70.")
+        XCTAssertEqual(last?[1] as? Bool, true, "the last paragraph is on screen at the end")
+        XCTAssertEqual(last?[2] as? Bool, true, "the first line starts below the header")
+    }
+
+    func testMovingUpKeepsTheCaretBelowTheHeader() async throws {
+        let caret = "(() => { const r = getSelection().getRangeAt(0).getBoundingClientRect(); return [r.top, r.height]; })()"
+        XCTAssertTrue(window.makeFirstResponder(web))
+        _ = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode() && !walk.currentNode.data.includes('Paragraph 40.')) {}
+          side.focus({ preventScroll: true });
+          getSelection().collapse(walk.currentNode, 3);
+          return 1;
+        })()
+        """)
+        // Placing the caret brings it into view a moment later. Only then put its line just below the header.
+        try await Task.sleep(for: .milliseconds(500))
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTop += \(caret)[0] - 57; 1")
+        try await Task.sleep(for: .milliseconds(200))
+        let first = try await web.evaluateJavaScript(caret) as? [Double] ?? []
+        XCTAssertEqual(first.first ?? 0, 57, accuracy: 2, "the caret starts just below the header")
+        let start = try await place().top
+        XCTAssertGreaterThan(start, 700)
+        XCTAssertTrue(window.makeFirstResponder(web))
+        for _ in 0..<8 {
+            NSApp.sendAction(#selector(NSResponder.moveUp(_:)), to: web, from: nil)
+            try await Task.sleep(for: .milliseconds(100))
+            let line = try await web.evaluateJavaScript(caret) as? [Double] ?? []
+            // An empty line has no box to measure.
+            if line.count == 2, line[1] > 0 { XCTAssertGreaterThanOrEqual(line[0], 51, "the caret is behind the header") }
+        }
+        let end = try await place().top
+        XCTAssertLessThan(end, start - 40, "the text follows the caret up")
+    }
+
+    func testAnotherProgramsWriteKeepsYourPlace() async throws {
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 700); 1")
+        try await wait("the scroll") { $0.top == 700 }
+        model.bridge?.reloadMarkdown(text + "\nAnother program's paragraph.\n")
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript("document.querySelector('.vditor-sv').textContent.includes('Another program')") as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        let now = try await wait("your place") { abs($0.top - 700) < 2 }
+        XCTAssertEqual(now.page, 0)
+    }
+}

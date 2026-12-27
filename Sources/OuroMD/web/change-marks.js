@@ -234,9 +234,9 @@
       update(false);
       var next = offscreen.find(function (item) { return item.rect.top >= window.innerHeight - 32; }) || offscreen[0];
       if (!next) { return; }
-      var scroller = document.scrollingElement || document.documentElement;
+      var scroller = options.scroller ? options.scroller() : document.scrollingElement || document.documentElement;
       var top = options.viewportTop ? options.viewportTop() : 0;
-      window.scrollBy({ top: next.rect.top - top - 80, behavior: "auto" });
+      scroller.scrollBy({ top: next.rect.top - top - 80, behavior: "auto" });
       // Source/preview panes can have their own scroll container.
       if (scroller.scrollTop === 0 && next.rect.top > window.innerHeight) {
         next.node.scrollIntoView({ block: "center", behavior: "auto" });
