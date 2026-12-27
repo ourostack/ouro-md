@@ -71,6 +71,11 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
       return { text: range.toString(), top: r.top, bottom: r.bottom, left: r.left, right: r.right, viewport: window.innerHeight };
     };
     const scroller = document.scrollingElement || document.documentElement;
+    // Cues redraw through a timer, which a busy Mac can hold past any fixed wait (#229, #243). Waits until
+    // the page is as expected, or a deadline, and then the check reads what is there.
+    const until = async (ready) => {
+      for (let i = 0; i < 100 && !ready(); i++) { await sleep(50); }
+    };
     // Waits until the glow has begun, which is after any reveal scroll has
     // come to rest.
     const glowBegun = async () => {
@@ -337,7 +342,7 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         const next = original.replace("Paragraph 5 says", "Paragraph 5 AGENT says")
           .replace("Paragraph 55 says", "Paragraph 55 AGENT says");
         window.ouro.reloadValue(next);
-        await sleep(600);
+        await until(() => marks() === 2 && !button().hidden);
         const two = marks();
         const unchangedScroll = scroller.scrollTop === 0;
         const navigation = button() && !button().hidden && button().textContent === "Next change" && button().tabIndex === 0;
@@ -345,7 +350,7 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         await sleep(1700);
         const persistent = marks();
         scroller.scrollTop = paragraph(30).getBoundingClientRect().top + scroller.scrollTop - 100;
-        await sleep(150);
+        await until(() => marks() === 1);
         const unseenSurvives = marks();
         button().click();
         await sleep(150);
@@ -353,18 +358,19 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
           && paragraph(55).getBoundingClientRect().bottom < window.innerHeight;
         const reachedStays = marks();
         scroller.scrollTop = 0;
-        await sleep(150);
+        await until(() => marks() === 0 && button().hidden);
         const cleared = marks();
         const controlCleared = button().hidden;
         window.ouro.reloadValue(next.replace("Paragraph 20 says something worth reading.\n\n", ""));
-        await sleep(500);
-        const deleted = document.querySelectorAll(".ouro-change-deletion").length;
+        const deletions = () => document.querySelectorAll(".ouro-change-deletion").length;
+        await until(() => deletions() === 1);
+        const deleted = deletions();
         window.ouro.setMode("sv");
-        await sleep(600);
+        await until(() => marks() === 0 && button().hidden);
         const sourceHidden = marks() === 0 && button().hidden;
         window.ouro.setMode("ir");
-        await sleep(600);
-        const modeRestored = document.querySelectorAll(".ouro-change-deletion").length;
+        await until(() => deletions() === 1);
+        const modeRestored = deletions();
         window.ouro.reloadValue(next.replace("Paragraph 40 says", "Paragraph 40 LATE says"));
         window.ouro.setValue("Another document.\n");
         await sleep(600);
@@ -392,6 +398,7 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
 
     private func sourceAndReflowCases() {
         let script = Self.probe + #"""
+        const marks = () => document.querySelectorAll(".ouro-change-mark").length;
         window.ouro.setValue("Alpha.\n\nBeta.\n\nGamma.\n");
         await sleep(400);
         window.ouro.setMode("sv");
@@ -401,15 +408,15 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         window.ouro.applyEdit("Alpha local.\n\nBeta agent.\n\nGamma.\n");
         await sleep(400);
         window.ouro.setMode("ir");
-        await sleep(500);
-        const sourceMarks = document.querySelectorAll(".ouro-change-mark").length;
+        await until(() => marks() === 1);
+        const sourceMarks = marks();
         window.ouro.setValue("Alpha.\n\nBeta.\n\nGamma.\n");
         await sleep(300);
         window.ouro.reloadValue("Alpha.\n\nBeta agent.\n\nGamma.\n");
         window.ouro.applyEdit("Alpha local.\n\nBeta agent.\n\nGamma.\n");
         window.ouro.reloadValue("Alpha local.\n\nBeta agent.\n\nGamma agent.\n");
-        await sleep(400);
-        const consecutiveMarks = document.querySelectorAll(".ouro-change-mark").length;
+        await until(() => marks() === 2);
+        const consecutiveMarks = marks();
         window.ouro.setValue("Alpha.\n\nBeta.\n\nGamma.\n");
         await sleep(300);
         window.ouro.reloadValue("Alpha.\n\nBeta agent.\n\nGamma.\n");
@@ -422,25 +429,28 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         const inserted = document.execCommand("insertText", false, " local");
         const typed = window.ouro.getValue();
         window.ouro.reloadValue(typed.replace("Gamma.", "Gamma agent."));
-        await sleep(400);
+        await until(() => marks() === 2);
         const typingWorked = inserted && typed.includes("Alpha local.");
-        const typingMarks = document.querySelectorAll(".ouro-change-mark").length;
+        const typingMarks = marks();
         const svg = btoa('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="blue"/></svg>');
         const imageDoc = "![pixel](data:image/svg+xml;base64," + svg + ")\n\nCue old.\n";
+        const root = () => document.querySelector("#editor .vditor-ir .vditor-reset");
+        const passage = (text) => [...root().querySelectorAll("p")].find((p) => p.textContent.indexOf(text) === 0);
+        const picture = () => root().querySelector("img");
         window.ouro.setValue(imageDoc);
-        await sleep(400);
+        await until(() => passage("Cue old.") && picture() && picture().complete && marks() === 0);
         window.ouro.reloadValue(imageDoc.replace("Cue old.", "Cue agent."));
-        await sleep(400);
-        const root = document.querySelector("#editor .vditor-ir .vditor-reset");
-        const target = [...root.querySelectorAll("p")].find((p) => p.textContent.indexOf("Cue agent.") === 0);
-        const image = root.querySelector("img");
-        const mark = document.querySelector(".ouro-change-mark");
-        if (!target || !image || !mark) { return { sourceMarks, consecutiveMarks, typingMarks, typingWorked, missingImage: true }; }
+        await until(() => passage("Cue agent.") && picture() && picture().complete && marks() === 1);
+        const target = passage("Cue agent."), image = picture(), mark = document.querySelector(".ouro-change-mark");
+        if (!target || !image || !mark) {
+          return { sourceMarks, consecutiveMarks, typingMarks, typingWorked, missingTarget: !target, missingImage: !image, missingMark: !mark };
+        }
         const oldTop = target.getBoundingClientRect().top;
         image.style.height = "240px";
-        await sleep(200);
-        const targetTop = target.getBoundingClientRect().top;
-        const markerTop = document.querySelector(".ouro-change-mark").getBoundingClientRect().top;
+        const top = (node) => node ? node.getBoundingClientRect().top : NaN;
+        const markTop = () => top(document.querySelector(".ouro-change-mark"));
+        await until(() => top(target) > oldTop + 100 && Math.abs(top(target) - markTop()) < 2);
+        const targetTop = top(target), markerTop = markTop();
         return { sourceMarks, consecutiveMarks, typingMarks, typingWorked, reflowMoved: targetTop > oldTop + 100, reflowAligned: Math.abs(targetTop - markerTop) < 2 };
         """#
         webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { [weak self] result in
@@ -461,16 +471,14 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         await sleep(400);
         scroller.scrollTop = 0;
         window.ouro.reloadValue(fixture.replace("First paragraph.", "First AGENT paragraph."));
-        await sleep(400);
+        await until(() => document.querySelector(".ouro-change-mark"));
         const overlay = document.getElementById("ouro-change-marks").getBoundingClientRect();
         const mark = document.querySelector(".ouro-change-mark");
         const rect = mark && mark.getBoundingClientRect();
         const unclipped = !!rect && rect.top >= overlay.top && rect.bottom <= overlay.bottom;
         const first = document.querySelector("#editor .vditor-ir .vditor-reset > p");
         scroller.scrollTop += first.getBoundingClientRect().bottom - (overlay.top - 12);
-        // Cues redraw from the scroll listener through a timer, which a slow runner can hold past
-        // a fixed wait (#243): wait for the redraw, up to a deadline.
-        for (let i = 0; i < 60 && document.querySelectorAll(".ouro-change-mark").length > 0; i++) { await sleep(50); }
+        await until(() => document.querySelectorAll(".ouro-change-mark").length === 0);
         return { overlayTop: overlay.top, markTop: rect && rect.top, unclipped,
           clearedBehindHeader: document.querySelectorAll(".ouro-change-mark").length === 0 };
         """#

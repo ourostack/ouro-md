@@ -116,6 +116,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         // file has been removed/moved out from under us (the buffer is kept).
         window.subtitle = model.deletedOnDisk ? "deleted" : ""
         window.representedURL = model.currentURL
+        nativeDocument?.synchronizeEdited()
         window.isDocumentEdited = model.isDirty
         window.appearance = NSAppearance(named: model.theme.uiMode == "dark" ? .darkAqua : .aqua)
         if let background = NSColor(hex: model.theme.backgroundHex) { window.backgroundColor = background }
@@ -280,7 +281,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Don't Save")
         alert.addButton(withTitle: "Cancel")
-        switch alert.runModal() {
+        switch AppModel.askAboutUnsavedWork(in: [model], ask: { alert.runModal() }) {
         case .alertFirstButtonReturn:
             model.performSave { ok in if ok { sender.close() } }
             return false

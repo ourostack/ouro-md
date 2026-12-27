@@ -389,7 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         alert.addButton(withTitle: "Save All")
         alert.addButton(withTitle: "Discard")
         alert.addButton(withTitle: "Cancel")
-        switch alert.runModal() {
+        switch AppModel.askAboutUnsavedWork(in: dirty.map(\.model), ask: { alert.runModal() }) {
         case .alertFirstButtonReturn:
             let saves = dirty.map { controller in
                 { (completion: @escaping (Bool) -> Void) in

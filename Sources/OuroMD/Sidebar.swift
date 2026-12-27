@@ -17,24 +17,56 @@ struct OutlineItem: Identifiable {
 
 /// Headings nested into a tree by level, for a collapsible outline.
 struct OutlineNode: Identifiable {
-    let id = UUID()
+    /// The headings above this one and its own, by text, with a count for a repeated name. The outline is rebuilt
+    /// as somebody types, so what they opened or closed has to be found again by name.
+    let id: [String]
     let item: OutlineItem
     var children: [OutlineNode]?
 
+    /// The top two levels start open, so a title over its sections shows them and what is under each.
+    var startsOpen: Bool { id.count <= 2 }
+
     static func build(from items: [OutlineItem]) -> [OutlineNode] {
         var index = 0
-        func parse(minLevel: Int) -> [OutlineNode] {
+        func parse(minLevel: Int, under parent: [String]) -> [OutlineNode] {
             var nodes: [OutlineNode] = []
+            var seen: [String: Int] = [:]
             while index < items.count {
                 let item = items[index]
                 if item.level < minLevel { break }
                 index += 1
-                let children = parse(minLevel: item.level + 1)
-                nodes.append(OutlineNode(item: item, children: children.isEmpty ? nil : children))
+                let repeats = seen[item.text, default: 0]
+                seen[item.text] = repeats + 1
+                let id = parent + ["\(repeats) \(item.text)"]
+                let children = parse(minLevel: item.level + 1, under: id)
+                nodes.append(OutlineNode(id: id, item: item, children: children.isEmpty ? nil : children))
             }
             return nodes
         }
-        return parse(minLevel: 1)
+        return parse(minLevel: 1, under: [])
+    }
+}
+
+/// One heading in the outline and, while it is open, the headings under it.
+private struct OutlineBranch<Row: View>: View {
+    let node: OutlineNode
+    /// Only what the reader changed by hand, by node id.
+    @Binding var changed: [[String]: Bool]
+    let row: (OutlineItem) -> Row
+
+    var body: some View {
+        if let children = node.children {
+            DisclosureGroup(isExpanded: Binding(
+                get: { changed[node.id] ?? node.startsOpen },
+                set: { changed[node.id] = $0 }
+            )) {
+                ForEach(children) { OutlineBranch(node: $0, changed: $changed, row: row) }
+            } label: {
+                row(node.item)
+            }
+        } else {
+            row(node.item)
+        }
     }
 }
 
@@ -48,6 +80,7 @@ struct FolderItem: Identifiable {
 /// Left sidebar: document outline (from rendered headings) or the mounted folder.
 struct SidebarView: View {
     @ObservedObject var model: AppModel
+    @State private var outlineChanged: [[String]: Bool] = [:]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -94,10 +127,13 @@ struct SidebarView: View {
                     .listStyle(.sidebar)
                 }
             } else {
-                List(model.outlineTree, children: \.children) { node in
-                    outlineRow(node.item, indent: false)
+                List {
+                    ForEach(model.outlineTree) { node in
+                        OutlineBranch(node: node, changed: $outlineChanged) { outlineRow($0, indent: false) }
+                    }
                 }
                 .listStyle(.sidebar)
+                .onChange(of: model.currentURL) { outlineChanged = [:] }
             }
         }
     }
@@ -435,18 +471,25 @@ struct EditorPane: View {
     /// Only the document backdrop extends under native chrome. Floating editor
     /// controls stay in the safe area; flow and scroll padding keep editing clear.
     @ViewBuilder private func editor(topInset: CGFloat) -> some View {
+        // Under a notice the page starts below the bar, so it has no title to keep clear of.
+        let inset = model.notice == nil ? topInset : 0
         VStack(spacing: 0) {
+            if let notice = model.notice {
+                DocumentNoticeBar(model: model, notice: notice)
+            }
             ZStack {
                 if SystemDesign.usesGlass {
-                    EditorWebView(model: model, headerInset: topInset)
+                    EditorWebView(model: model, headerInset: inset)
                         .ignoresSafeArea(.container, edges: .top)
-                    VStack(spacing: 0) {
-                        DocumentHeaderBackdrop().frame(height: topInset)
-                        Spacer(minLength: 0)
+                    if inset > 0 {
+                        VStack(spacing: 0) {
+                            DocumentHeaderBackdrop().frame(height: inset)
+                            Spacer(minLength: 0)
+                        }
+                        .ignoresSafeArea(.container, edges: .top)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
-                    .ignoresSafeArea(.container, edges: .top)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 } else {
                     EditorWebView(model: model)
                 }
@@ -489,6 +532,46 @@ struct EditorPane: View {
                 .overlay(Divider(), alignment: .top)
             }
         }
+    }
+}
+
+/// Says what happened to the file, above the page, with the ways to put it right.
+struct DocumentNoticeBar: View {
+    @ObservedObject var model: AppModel
+    let notice: DocumentNotice
+
+    var body: some View {
+        Group {
+            switch notice {
+            case .changedOnDisk:
+                OuroBanner("\(model.windowTitle) changed on disk",
+                           description: "Another program changed this file while you had unsaved edits. Nothing is saved until you choose.",
+                           tone: .warning) {
+                    HStack(spacing: 8) {
+                        OuroButton("Keep My Edits", variant: .soft, size: .sm) { model.keepEdits() }
+                        OuroButton("Reload from Disk", variant: .soft, size: .sm) { model.reloadFromDisk() }
+                            .disabled(model.writingToolsActive)
+                    }
+                }
+            case let .couldNotSave(reason):
+                OuroBanner("Could not save \(model.windowTitle)",
+                           description: "\(reason) Your edits are only in this window until a save works.",
+                           tone: .destructive) {
+                    HStack(spacing: 8) {
+                        OuroButton("Try Again", variant: .soft, size: .sm) { model.save() }
+                        OuroButton("Save As…", variant: .soft, size: .sm) { model.saveAs() }
+                    }
+                }
+            case let .couldNotOpen(name):
+                OuroBanner("Could not open \(name)",
+                           description: "It was moved or deleted, or it isn’t a text file Ouro MD can read.",
+                           tone: .warning, onDismiss: { model.dismissCouldNotOpen() }) {
+                    OuroButton("Open…", variant: .soft, size: .sm) { model.openPanel() }
+                }
+            }
+        }
+        .padding(8)
+        .background(Color(nsColor: NSColor(hex: model.theme.backgroundHex) ?? .windowBackgroundColor), ignoresSafeAreaEdges: .top)
     }
 }
 

@@ -64,12 +64,7 @@ final class NativeStoreScenesTests: XCTestCase {
             controller.window.contentView?.displayIfNeeded()
             CATransaction.flush()
             let url = scenes.appendingPathComponent("\(scene).png")
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            process.arguments = ["-x", "-o", "-l", "\(controller.window.windowNumber)", url.path]
-            try process.run()
-            process.waitUntilExit()
-            XCTAssertEqual(process.terminationStatus, 0, scene)
+            try await photograph(controller.window, to: url, scene: scene)
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: url)), scene)
             XCTAssertEqual(Double(bitmap.pixelsWide) / Double(bitmap.pixelsHigh), points.width / points.height,
                            accuracy: 0.02, "\(scene) is the whole window, not a clipped part of it")
@@ -144,6 +139,33 @@ final class NativeStoreScenesTests: XCTestCase {
             try await capture("theme-\(id)")
         }
         XCTAssertEqual(records.count, 7)
+    }
+
+    /// The window server can answer "could not create image from window" for a moment after a window opens, most
+    /// often for the first scene (#247). Ask again until it gives the picture, and say what it knew if it never does.
+    private func photograph(_ window: NSWindow, to url: URL, scene: String) async throws {
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        var attempts = 0
+        while true {
+            attempts += 1
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", url.path]
+            try process.run()
+            process.waitUntilExit()
+            if process.terminationStatus == 0, FileManager.default.fileExists(atPath: url.path) {
+                if attempts > 1 { print("\(scene): the window server gave the picture on attempt \(attempts)") }
+                return
+            }
+            let known = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(window.windowNumber))
+            print("\(scene): no picture on attempt \(attempts), status \(process.terminationStatus), window \(String(describing: known))")
+            guard ProcessInfo.processInfo.systemUptime < deadline else {
+                XCTFail("\(scene): the window server gave no picture of the window in \(attempts) attempts")
+                throw NSError(domain: "StoreScenes", code: 3)
+            }
+            window.orderFrontRegardless()
+            await settle(0.5)
+        }
     }
 
     private func windowSize(_ text: String) throws -> NSSize {

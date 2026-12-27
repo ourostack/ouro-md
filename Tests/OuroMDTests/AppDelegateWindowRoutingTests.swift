@@ -204,8 +204,8 @@ final class AppDelegateWindowRoutingTests: XCTestCase {
 
         let firstBridge = RecordingEditorBridge(markdown: "")
         let secondBridge = RecordingEditorBridge(markdown: "")
-        first.model.setAutoSave(false)
-        second.model.setAutoSave(false)
+        first.model.autoSaveEnabled = false
+        second.model.autoSaveEnabled = false
         first.model.bridge = firstBridge
         second.model.bridge = secondBridge
         first.model.editorDidBecomeReady()

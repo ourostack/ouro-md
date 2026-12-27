@@ -1,0 +1,121 @@
+import AppKit
+import SwiftUI
+import WebKit
+import XCTest
+@testable import OuroMD
+
+/// WebKit can keep an old scroll bar on screen after its style has changed (ourostack/ouro-md#169), and `cacheDisplay`
+/// draws it afresh, so this photographs a real window. It runs only on GitHub's Macs, where nobody is using the screen.
+@MainActor
+final class SourceModeScrollBarOnScreenTests: XCTestCase {
+    func testTheScrollBarShowsOnEveryScrollAndFades() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true", "opens a visible window")
+        let policy = NSApplication.shared.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        defer { NSApp.setActivationPolicy(policy) }
+        let model = AppModel()
+        model.setMode("sv")
+        let host = NSHostingView(rootView: EditorWebView(model: model, headerInset: 52))
+        let window = NSWindow(contentRect: NSRect(x: 10, y: 80, width: 1000, height: 640),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close(); model.teardown() }
+        func editor(in view: NSView) -> WKWebView? {
+            (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        for _ in 0..<100 where !model.isReady { await settle(0.1) }
+        let web = try XCTUnwrap(editor(in: host))
+        model.bridge?.setMarkdown((1...120).map { "Paragraph \($0)." }.joined(separator: "\n\n"))
+        let pane = "document.querySelector('.vditor-preview')"
+        for _ in 0..<50 {
+            if (try await web.evaluateJavaScript("\(pane)?.scrollHeight ?? 0") as? Double ?? 0) > 3000 { break }
+            await settle(0.1)
+        }
+        let visibility = try await web.evaluateJavaScript("document.visibilityState") as? String
+        XCTAssertEqual(visibility, "visible", "the page is hidden, so its pictures prove nothing")
+        var written = false
+        for _ in 0..<10 where !written {
+            await settle(0.3)
+            written = try textIsOnScreen(window)
+        }
+        if !written {
+            // GitHub's macOS 27 host draws no web content (ourostack/ouro-md#159). Anywhere else that is a fault.
+            XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.operatingSystemVersion.majorVersion, 27,
+                                        "the window's picture has no text in it")
+            throw XCTSkip("this host draws no web content, so its pictures show neither text nor a scroll bar")
+        }
+
+        for target in [800, 1600] {
+            _ = try await web.evaluateJavaScript("\(pane).scrollTo(0, \(target)); 1")
+            var shown = false
+            for _ in 0..<4 where !shown {
+                await settle(0.15)
+                shown = try barIsOnScreen(window)
+            }
+            XCTAssertTrue(shown, "the text is drawn, but no scroll bar while scrolling to \(target)")
+            var gone = false
+            for _ in 0..<8 where !gone {
+                await settle(0.5)
+                gone = try !barIsOnScreen(window)
+            }
+            XCTAssertTrue(gone, "the scroll bar is still there 4 seconds after scrolling to \(target)")
+        }
+    }
+
+    /// A page counts as visible, and is drawn, only while the app handles its events.
+    private func settle(_ seconds: Double) async {
+        let end = ProcessInfo.processInfo.systemUptime + seconds
+        while ProcessInfo.processInfo.systemUptime < end {
+            if let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.005), inMode: .default, dequeue: true) {
+                NSApp.sendEvent(event)
+            }
+            NSApp.updateWindows()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Whether the bar's column differs from the page just left of it, clear of the title bar and the window's corners.
+    private func barIsOnScreen(_ window: NSWindow) throws -> Bool {
+        let (picture, scale) = try photograph(window)
+        let right = Double(picture.pixelsWide) / scale
+        return stride(from: 100, to: Double(picture.pixelsHigh) / scale - 20, by: 1 / scale).contains { y in
+            differ(color(picture, scale, right - 6, y), color(picture, scale, right - 16, y), by: 0.1)
+        }
+    }
+
+    /// Whether anything is written on the page. Each column is compared with its own top, so the line between the two
+    /// panes, which is the same all the way down, doesn't count.
+    private func textIsOnScreen(_ window: NSWindow) throws -> Bool {
+        let (picture, scale) = try photograph(window)
+        let columns = Array(stride(from: 40, to: Double(picture.pixelsWide) / scale - 40, by: 5))
+        let top = columns.map { color(picture, scale, $0, 100) }
+        let written = stride(from: 102, to: Double(picture.pixelsHigh) / scale - 20, by: 2).filter { y in
+            zip(columns, top).contains { x, first in differ(color(picture, scale, x, y), first, by: 0.3) }
+        }
+        return written.count >= 10
+    }
+
+    private func photograph(_ window: NSWindow) throws -> (NSBitmapImageRep, Double) {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("scroll-bar-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let capture = Process()
+        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capture.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", file.path]
+        try capture.run()
+        capture.waitUntilExit()
+        let picture = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: file)))
+        return (picture, Double(picture.pixelsWide) / Double(window.frame.width))
+    }
+
+    private func color(_ picture: NSBitmapImageRep, _ scale: Double, _ x: Double, _ y: Double) -> [Double] {
+        let c = picture.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB)
+        return c.map { [$0.redComponent, $0.greenComponent, $0.blueComponent] } ?? []
+    }
+
+    private func differ(_ a: [Double], _ b: [Double], by least: Double) -> Bool {
+        zip(a, b).contains { abs($0 - $1) > least }
+    }
+}

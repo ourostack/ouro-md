@@ -82,10 +82,55 @@
     });
   }
 
+  // Typing has marked the document edited, and Vditor hasn't reported the edit yet.
+  var typing = false;
+  var lastRead = null;
+  var savedAhead = null;
+  var typedSinceRead = false;
   function setDirty(d) {
-    if (d === dirty) { return; }
+    if (d === dirty && !typing) { return; }
+    typing = false;
     dirty = d;
     post("dirty", { dirty: d });
+  }
+
+  // Vditor reports an edit only once the person has paused for 0.8 seconds. Say so at the first keystroke, or a save, a
+  // close or another program's write in between would take the document for unchanged and lose the words.
+  function noteTyping(e) {
+    if (e.target.isContentEditable) { countEdit(); }
+  }
+
+  function countEdit() {
+    typedSinceRead = true;
+    if (!dirty) { postTyping(); }
+  }
+
+  // A paste, and anything else Vditor puts in the page itself, sends no input event. In the normal view Vditor sets a
+  // timer to report every edit, so count the edit when the timer is set. Its setValue sets the timer too, and reports
+  // nothing. (Source mode reports at once.)
+  function countEditsVditorMakes() {
+    var ir = vditor.vditor.ir, timer = ir.processTimeoutId, loading = false;
+    var setValue = vditor.setValue;
+    vditor.setValue = function () {
+      loading = true;
+      savedAhead = null;
+      try { return setValue.apply(vditor, arguments); } finally { loading = false; }
+    };
+    Object.defineProperty(ir, "processTimeoutId", {
+      configurable: true,
+      enumerable: true,
+      get: function () { return timer; },
+      set: function (id) {
+        timer = id;
+        if (id && !loading) { countEdit(); }
+      }
+    });
+  }
+
+  function postTyping() {
+    dirty = true;
+    typing = true;
+    post("dirty", { dirty: true, typing: true });
   }
 
   var countTimer = null;
@@ -1150,11 +1195,7 @@
       var scrollable = (style.overflowY === "auto" || style.overflowY === "scroll") &&
         container.scrollHeight > container.clientHeight + 1;
       if (scrollable) {
-        var toolbar = container.matches(".vditor-preview")
-          ? container.querySelector(".vditor-preview__action")
-          : null;
-        var offset = toolbar ? toolbar.getBoundingClientRect().height : 0;
-        offset += Math.max(0, editorViewportTop() - container.getBoundingClientRect().top);
+        var offset = Math.max(0, editorViewportTop() - container.getBoundingClientRect().top);
         container.scrollTop += target.getBoundingClientRect().top -
           container.getBoundingClientRect().top - offset;
         return;
@@ -1162,14 +1203,7 @@
       container = container.parentElement;
     }
 
-    var page = document.scrollingElement || document.documentElement;
-    var before = page.scrollTop;
     target.scrollIntoView({ behavior: "auto", block: "start", inline: "nearest" });
-    if (state.mode === "sv" && page.scrollTop !== before) {
-      var preview = target.closest(".vditor-preview");
-      var action = preview && preview.querySelector(".vditor-preview__action");
-      if (action) { page.scrollTop = Math.max(0, page.scrollTop - action.getBoundingClientRect().height); }
-    }
   }
 
   function scrollToAnchorTarget(fragment, root) {
@@ -1261,6 +1295,8 @@
       typewriterMode: state.typewriter,
       preview: {
         delay: 80,
+        // Vditor's own buttons (phone widths, copy for WeChat) would stay over the text as it scrolls.
+        actions: [],
         hljs: { enable: true, lineNumber: false, style: state.codeTheme },
         math: { engine: "KaTeX", inlineDigit: true },
         markdown: {
@@ -1277,7 +1313,9 @@
         state.value = value;
         invalidateReferenceLinkCache();
         cancelAnchorRequests();
-        setDirty(true);
+        // The same words as the last save's are no edit, though Vditor set its timer again after that save.
+        if (value !== savedAhead || (dirty && !typing)) { setDirty(true); } else { setDirty(false); }
+        savedAhead = null;
         postCount(value);
         schedulePostRender();
       },
@@ -1289,6 +1327,7 @@
         attachImageHandlers();
         installEditorQOL();
         installWritingToolsGuard();
+        countEditsVditorMakes();
         installPasteHighlight();
         changeMarks.update();
         postCount(state.value);
@@ -1770,6 +1809,8 @@
     var guard = function (e) { if (writingToolsActive) { e.stopImmediatePropagation(); } };
     el.addEventListener("beforeinput", guard, true);
     el.addEventListener("input", guard, true);
+    // After the guard, which stops the events it holds back from reaching this.
+    el.addEventListener("input", noteTyping, true);
   }
 
   // --- Change highlight -------------------------------------------------
@@ -2501,7 +2542,9 @@
       // Repair lute's dropped table-cell boundary spaces before serializing, so
       // a save never writes `word**bold**` for the author's `word **bold**`.
       try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
-      try { return vditor ? vditor.getValue() : state.value; } catch (e) { return state.value; }
+      try { lastRead = vditor ? vditor.getValue() : state.value; } catch (e) { lastRead = state.value; }
+      typedSinceRead = false;
+      return lastRead;
     },
     getHTML: function (profilePreparation) {
       try {
@@ -2619,7 +2662,13 @@
         if (state.editable) { vditor.enable(); } else { vditor.disabled(); }
       }
     },
-    markSaved: function () { dirty = false; },
+    markSaved: function () {
+      // Vditor's report of the last words typed may be still to come, and this save already holds them.
+      savedAhead = lastRead;
+      dirty = typing = false;
+      // A key pressed while the file was being written isn't in it.
+      if (typedSinceRead) { postTyping(); }
+    },
     undo: function () {
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }

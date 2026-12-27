@@ -163,7 +163,7 @@ struct EditorWebView: NSViewRepresentable {
                 applyHeaderInset()
                 model.editorDidBecomeReady()
             case "dirty":
-                if let dirty = body["dirty"] as? Bool { model.setDirty(dirty) }
+                if let dirty = body["dirty"] as? Bool { model.setDirty(dirty, typing: body["typing"] as? Bool ?? false) }
             case "count":
                 if let words = body["words"] as? Int {
                     model.setCounts(words: words, chars: body["chars"] as? Int ?? 0)
