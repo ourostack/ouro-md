@@ -204,28 +204,34 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         """) as? [Double] ?? []
     }
 
-    /// Headings take one line where you type and far more in the preview, so all the text shows on one side only.
-    func testAPreviewTallerThanItsTextStaysAtTheTopUntilYouTypeAtTheEnd() async throws {
-        func headings(_ count: Int) -> String { (1...count).map { "# Heading \($0)" }.joined(separator: "\n") + "\n" }
+    /// Line breaks take little room where you type and a line each in the preview, so all the text shows on one side only.
+    func testATallPreviewOfAShortTextStaysAtTheTop() async throws {
+        func lines(_ count: Int) -> String { (1...count).map { "\($0)<br>" }.joined() + "end\n" }
         func settled(_ what: String, _ count: Int) async throws -> Place {
-            for _ in 0..<100 {
-                if try await web.evaluateJavaScript("document.querySelectorAll('.vditor-preview h1').length") as? Int == count { break }
+            var now: [Int] = []
+            for _ in 0..<100 where now.first != count {
                 try await Task.sleep(for: .milliseconds(50))
+                now = try await web.evaluateJavaScript("""
+                (() => {
+                  const side = document.querySelector('.vditor-sv'), last = side.lastElementChild;
+                  const fits = last && last.getBoundingClientRect().bottom < side.getBoundingClientRect().bottom;
+                  return [document.querySelectorAll('.vditor-preview br').length, fits ? 1 : 0];
+                })()
+                """) as? [Int] ?? []
             }
+            XCTAssertEqual(now, [count, 1], "\(what): the preview is drawn and the text fits")
             try await Task.sleep(for: .milliseconds(300))
-            let now = try await place()
-            XCTAssertLessThanOrEqual(now.length, now.height + 1, "\(what): the text fits")
-            return now
+            return try await place()
         }
-        model.bridge?.setMarkdown(headings(4))
+        model.bridge?.setMarkdown(lines(4))
         let short = try await settled("a short document", 4)
         XCTAssertLessThanOrEqual(short.preview.length, short.height + 1, "its preview fits too")
-        model.bridge?.reloadMarkdown(headings(14))
-        let rewritten = try await settled("another program's rewrite", 14)
+        model.bridge?.reloadMarkdown(lines(60))
+        let rewritten = try await settled("another program's rewrite", 60)
         XCTAssertGreaterThan(rewritten.preview.length, rewritten.height + 100)
         XCTAssertEqual(rewritten.preview.top, 0, "another program's rewrite")
         model.bridge?.setTypewriter(true)
-        let opened = try await settled("opening it again", 14)
+        let opened = try await settled("opening it again", 60)
         XCTAssertEqual(opened.preview.top, 0, "opening it again")
     }
 
