@@ -149,4 +149,31 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         let now = try await wait("your place") { abs($0.top - 700) < 2 }
         XCTAssertEqual(now.page, 0)
     }
+
+    /// ourostack/ouro-md#331
+    func testTheOutlineMovesBothSides() async throws {
+        let filler = (1...30).map { "Paragraph \($0)." }.joined(separator: "\n\n")
+        model.bridge?.setMarkdown("# Boats\n\n\(filler)\n\n```\n# not a heading\n```\n\nHarbour\n---\n\n\(filler)\n\n## Tide\n\n\(filler)\n")
+        let tops = """
+        (() => {
+          const top = (root, word) => {
+            const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), range = document.createRange();
+            while (walk.nextNode()) if (walk.currentNode.data.trim() === word) {
+              range.selectNodeContents(walk.currentNode); return range.getBoundingClientRect().top;
+            }
+            return -1e6;
+          };
+          return ['Harbour', 'Tide'].flatMap(w => [top(document.querySelector('.vditor-sv'), w), top(document.querySelector('.vditor-preview'), w)]);
+        })()
+        """
+        func read() async throws -> [Double] { try await web.evaluateJavaScript(tops) as? [Double] ?? [] }
+        for _ in 0..<100 where try await read().contains(-1e6) { try await Task.sleep(for: .milliseconds(50)) }
+        for (index, at) in [(2, 2), (1, 0)] {
+            model.selectHeading(index: index)
+            try await Task.sleep(for: .seconds(1))
+            let now = try await read()
+            XCTAssertTrue((48...130).contains(now[at]), "the typing side shows the heading below the header: \(now)")
+            XCTAssertTrue((48...130).contains(now[at + 1]), "so does the preview: \(now)")
+        }
+    }
 }
