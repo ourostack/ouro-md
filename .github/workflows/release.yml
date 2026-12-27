@@ -8,8 +8,9 @@ name: Release
 # (docs, refactors) don't trigger anything.
 #
 # Manual dry run: Actions -> Release -> "Run workflow" with dry_run=true builds
-# and packages on a real runner and uploads the artifacts to the run WITHOUT
-# publishing a release — used to verify the pipeline.
+# and packages on a real runner, uploads the artifacts to the run and checks them
+# where publishing would start, WITHOUT publishing a release — used to verify the
+# pipeline.
 
 on:
   push:
@@ -108,9 +109,6 @@ jobs:
     name: Package
     runs-on: xcode-27
     timeout-minutes: 30
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
-      exists: ${{ steps.check.outputs.exists }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -214,43 +212,57 @@ jobs:
         if: steps.check.outputs.exists == 'false' || (github.event_name == 'workflow_dispatch' && inputs.dry_run)
         uses: actions/upload-artifact@v6
         with:
-          name: ouro-md-${{ steps.ver.outputs.version }}
+          name: ouro-md-release
           path: dist/Ouro-MD-${{ steps.ver.outputs.version }}.*
           if-no-files-found: error
 
-  # On Linux, so a finished package waits for no other Mac.
+  # On Linux, so a finished package waits for no other Mac. Everything it
+  # needs to know it reads here: GitHub empties a job output that contains a
+  # secret's value, and one of `package`'s secrets is "1".
   publish:
     name: Publish
     needs: [rendered-text-audit, package]
-    if: needs.package.outputs.exists == 'false' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    outputs:
+      nothing_new: ${{ steps.state.outputs.nothing_new }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v8
-        with:
-          name: ouro-md-${{ needs.package.outputs.version }}
-          path: dist
       # Rerunning this job alone keeps what `package` found earlier, so look
       # again: an old run must not publish over a newer release.
-      - name: Verify release freshness policy again
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify release freshness policy
         run: ./scripts/release-policy.sh freshness --mode main
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ needs.package.outputs.version }}
+      - name: See whether this version is out already
+        id: state
         run: |
-          # A rerun after the release went out has only `verify` left to do.
-          published="$(gh release view "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish \
-            --jq 'select(.isDraft | not) | .targetCommitish' || true)"
-          if [ "$published" = "$GITHUB_SHA" ]; then
-            echo "v$RELEASE_VERSION is already published from this commit."
-            exit 0
-          fi
+          version="$(./scripts/verify-release-version.sh --print)"
+          state="$(./scripts/release-policy.sh release-state --version "$version" --sha "$GITHUB_SHA")"
+          echo "v$version: $state"
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          if [ "$state" = elsewhere ]; then echo "nothing_new=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/download-artifact@v8
+        if: steps.state.outputs.state == 'new' || env.DRY_RUN == 'true'
+        with:
+          name: ouro-md-release
+          path: dist
+      - name: Check the three files are the ones this commit packaged
+        if: steps.state.outputs.state == 'new' || env.DRY_RUN == 'true'
+        run: |
+          ./scripts/release-policy.sh verify-files --version "$RELEASE_VERSION" --sha "$GITHUB_SHA" \
+            --zip "dist/Ouro-MD-$RELEASE_VERSION.zip" \
+            --dmg "dist/Ouro-MD-$RELEASE_VERSION.dmg" \
+            --manifest "dist/Ouro-MD-$RELEASE_VERSION.manifest.json"
+      - name: Publish release
+        if: steps.state.outputs.state == 'new' && env.DRY_RUN != 'true'
+        run: |
+          # Publishing uploads to a draft first, and one that was stopped partway leaves it behind.
+          ./scripts/release-policy.sh discard-draft --version "$RELEASE_VERSION"
           gh release create "v$RELEASE_VERSION" \
             "dist/Ouro-MD-$RELEASE_VERSION.zip" \
             "dist/Ouro-MD-$RELEASE_VERSION.dmg" \
@@ -260,15 +272,15 @@ jobs:
             --title "Ouro MD $RELEASE_VERSION" \
             --generate-notes
 
-  # Runs after a new release, and on a manual non-dry-run dispatch, which
-  # re-verifies the release that already exists for this version.
+  # Checks what is out: after publishing, when a push is run again for a
+  # release from the same commit, and on a manual run that isn't a dry run.
+  # Only a push whose version an earlier commit released has nothing to check.
   verify:
     name: Verify the published release
     needs: [rendered-text-audit, package, publish]
     if: >-
-      !cancelled() && needs.rendered-text-audit.result == 'success' && needs.package.result == 'success' &&
-      (needs.publish.result == 'success' ||
-      (needs.publish.result == 'skipped' && github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+      (github.event_name == 'workflow_dispatch' && !inputs.dry_run) ||
+      (github.event_name != 'workflow_dispatch' && needs.publish.outputs.nothing_new != 'yes')
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -280,11 +292,11 @@ jobs:
       - name: Verify published release and installer
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ needs.package.outputs.version }}
           # The installed app runs the native scenarios; its drawn-text checks
           # ran with working text recognition in the rendered-text audit job.
           OURO_MD_RENDERED_TEXT_AUDIT_ELSEWHERE: "1"
         run: |
-          ./scripts/release-policy.sh verify-published --version "$RELEASE_VERSION" --sha "$GITHUB_SHA"
-          OURO_MD_EXPECT_VERSION="$RELEASE_VERSION" ./scripts/check-hosted-installer.sh
-          OURO_MD_LIVE_UPDATE_TO_VERSION="$RELEASE_VERSION" ./scripts/check-live-update-path.sh
+          version="$(./scripts/verify-release-version.sh --print)"
+          ./scripts/release-policy.sh verify-published --version "$version" --sha "$GITHUB_SHA"
+          OURO_MD_EXPECT_VERSION="$version" ./scripts/check-hosted-installer.sh
+          OURO_MD_LIVE_UPDATE_TO_VERSION="$version" ./scripts/check-live-update-path.sh

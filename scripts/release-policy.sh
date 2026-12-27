@@ -22,6 +22,9 @@ usage() {
 usage:
   scripts/release-policy.sh freshness [--mode auto|pr|main] [--base-ref REF] [--repo OWNER/REPO]
   scripts/release-policy.sh release-exists --version X.Y.Z [--repo OWNER/REPO]
+  scripts/release-policy.sh release-state --version X.Y.Z --sha SHA [--repo OWNER/REPO]
+  scripts/release-policy.sh discard-draft --version X.Y.Z [--repo OWNER/REPO]
+  scripts/release-policy.sh verify-files --version X.Y.Z --sha SHA --zip ZIP --dmg DMG --manifest MANIFEST
   scripts/release-policy.sh scan [PATH...]
   scripts/release-policy.sh selftest-pr-base
   scripts/release-policy.sh selftest-release-api-fallback
@@ -448,7 +451,8 @@ import sys
 
 tag = sys.argv[1]
 for release in json.load(sys.stdin):
-    if release.get("tagName") == tag:
+    # A draft is what a publish that was stopped partway leaves behind, not a release.
+    if release.get("tagName") == tag and not release.get("isDraft"):
         sys.exit(0)
 sys.exit(1)
 ' "$tag"
@@ -1073,6 +1077,8 @@ for surface, text, selftest_line, scan_line, release_api_line, app_store_resubmi
     if app_store_resubmission_line not in lines:
         raise SystemExit(f"{surface} must run {app_store_resubmission_line}")
 PY
+  selftest_release_layout
+  selftest_release_state
   echo "release package guard selftest ok"
 }
 
@@ -1480,6 +1486,156 @@ verify_local_mode() {
   echo "local release artifact verified: $zip ($sha)"
 }
 
+# Prints new when no release has this version, here when one points at this commit, and elsewhere otherwise.
+release_state_mode() {
+  local repo="${GITHUB_REPOSITORY:-$repo_default}" version="" sha="" release_list release_json target
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo) repo="${2:-}"; shift 2 ;;
+      --version) version="${2:-}"; shift 2 ;;
+      --sha) sha="${2:-}"; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [[ -n "$version" && -n "$sha" ]] || fail "--version and --sha are required"
+
+  release_list="$(release_list_json "$repo")" || fail "could not list releases for $repo"
+  if ! printf '%s' "$release_list" | release_list_has_tag "v${version}"; then
+    echo new
+    return 0
+  fi
+  release_json="$(release_json_for_version "$repo" "$version")" || fail "could not read release v$version for $repo"
+  target="$(printf '%s' "$release_json" | json_get targetCommitish)"
+  [[ -n "$target" ]] || fail "release v$version names no commit"
+  if [[ "$(resolve_commit "$target")" == "$sha" ]]; then echo here; else echo elsewhere; fi
+}
+
+# Removes the draft that a stopped publish of this version left. Only a draft, only this tag, and only one the
+# workflow made: a person's draft stays.
+discard_draft_mode() {
+  local repo="${GITHUB_REPOSITORY:-$repo_default}" version="" releases ids id
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo) repo="${2:-}"; shift 2 ;;
+      --version) version="${2:-}"; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [[ -n "$version" ]] || fail "--version is required"
+
+  releases="$(gh api "repos/$repo/releases?per_page=100")" || fail "could not list releases for $repo"
+  ids="$(printf '%s' "$releases" | python3 -c '
+import json
+import sys
+
+for release in json.load(sys.stdin):
+    if (release.get("draft") is True and release.get("tag_name") == sys.argv[1]
+            and (release.get("author") or {}).get("login") == "github-actions[bot]"):
+        print(release["id"])
+' "v$version")" || fail "could not read the releases of $repo"
+  for id in $ids; do
+    echo "Removing draft $id of v$version, which a stopped publish left."
+    gh api --method DELETE "repos/$repo/releases/$id" || fail "could not remove draft $id"
+  done
+}
+
+# The part of verify-local that needs no Mac: the three files are there, and the manifest describes them.
+verify_files_mode() {
+  local version="" sha="" zip="" dmg="" manifest="" file
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --version) version="${2:-}"; shift 2 ;;
+      --sha) sha="${2:-}"; shift 2 ;;
+      --zip) zip="${2:-}"; shift 2 ;;
+      --dmg) dmg="${2:-}"; shift 2 ;;
+      --manifest) manifest="${2:-}"; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [[ -n "$version" && -n "$sha" ]] || fail "--version and --sha are required"
+  for file in "$zip" "$dmg" "$manifest"; do
+    [[ -s "$file" ]] || fail "missing or empty: ${file:-a file that was not named}"
+  done
+  verify_manifest "$manifest" "$version" "$sha" "$zip" "$dmg" || fail "the files don't match their manifest"
+  echo "release files verified: v$version ($sha)"
+}
+
+# Release's jobs run side by side, so nothing but these rules keeps an unchecked build from going out.
+selftest_release_layout() {
+  python3 <<'PY'
+from pathlib import Path
+import re
+
+text = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
+blocks = re.split(r"^  ([A-Za-z0-9_-]+):\n", text[text.index("\njobs:\n") + 7:], flags=re.MULTILINE)
+jobs = dict(zip(blocks[1::2], blocks[2::2]))
+
+def needs(job):
+    match = re.search(r"^    needs: *(.+)$", jobs.get(job, ""), re.MULTILINE)
+    return set(re.findall(r"[\w-]+", match[1])) if match else set()
+
+def check(ok, message):
+    if not ok:
+        raise SystemExit(f"release.yml: {message}")
+
+check(re.search(r"^name: Release$", text, re.MULTILINE), "it must be named Release, which the App Store upload waits for")
+publishers = [name for name, body in jobs.items() if "gh release create" in body]
+check(publishers == ["publish"], f"only publish may run gh release create, not {publishers}")
+publish, verify = jobs["publish"], jobs.get("verify", "")
+check(needs("publish") >= {"rendered-text-audit", "package"}, "publish must need rendered-text-audit and package")
+check("harness" in needs("rendered-text-audit"), "rendered-text-audit must need harness")
+check(needs("verify") >= {"rendered-text-audit", "package", "publish"}, "verify must need every job before it")
+for name in ("rendered-text-audit", "package", "publish", "verify"):
+    setup = jobs[name].split("\n    steps:", 1)[0]
+    check(not re.search(r"\b(always|cancelled|failure)\(\)|continue-on-error", setup), f"{name} must not run after a failure")
+order = [publish.find(step) for step in ("release-policy.sh freshness --mode main", "release-policy.sh verify-files",
+                                         "release-policy.sh discard-draft", "gh release create")]
+check(-1 not in order and order == sorted(order), "publish must check freshness, then the files, then clear a leftover draft, then publish")
+step = publish[publish.index("      - name: Publish release\n"):]
+check("if: steps.state.outputs.state == 'new' && env.DRY_RUN != 'true'\n" in step, "a dry run must not publish")
+check("discard-draft" not in publish[:publish.index(step)], "a dry run must not remove a draft")
+# GitHub empties a job output that contains a secret's value. One of package's secrets is "1", so 0.9.186 never arrived.
+crossing = re.findall(r"needs\.([\w-]+)\.outputs\.(\w+)", text)
+check(set(crossing) <= {("publish", "nothing_new")}, f"a job must read what it needs itself, not from {crossing}")
+check("\n    outputs:" not in jobs["package"], "package holds the signing secrets, so it must have no outputs")
+names = [set(re.findall(r"^          name: (\S+)$", jobs[job], re.MULTILINE)) for job in ("package", "publish")]
+check(names[0] == names[1] == {"ouro-md-release"}, f"package and publish must name the same artifact: {names}")
+PY
+}
+
+# A stopped publish leaves a draft. It must not count as the release, and only the workflow's own is removed.
+selftest_release_state() {
+  local tmp
+  tmp="$(mktemp -d)"
+  (
+    trap 'rm -rf "$tmp"' EXIT
+    cat > "$tmp/gh" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  "release list"*) printf '[{"tagName":"v9.9.9","isDraft":true},{"tagName":"v9.9.8","isDraft":false}]' ;;
+  "release view v9.9.8"*) printf '{"tagName":"v9.9.8","targetCommitish":"stable-sha"}' ;;
+  "api repos/o/r/releases?per_page=100") cat <<'JSON' ;;
+[{"id":1,"draft":true,"tag_name":"v9.9.9","author":{"login":"github-actions[bot]"}},
+ {"id":2,"draft":true,"tag_name":"v9.9.9","author":{"login":"a-person"}},
+ {"id":3,"draft":true,"tag_name":"v9.9.7","author":{"login":"github-actions[bot]"}},
+ {"id":4,"draft":false,"tag_name":"v9.9.9","author":{"login":"github-actions[bot]"}}]
+JSON
+  "api --method DELETE "*) echo "\$4" >> "$tmp/deleted" ;;
+  *) echo "unexpected: gh \$*" >&2; exit 1 ;;
+esac
+SH
+    chmod +x "$tmp/gh"
+    PATH="$tmp:$PATH"
+    expect() { [[ "$2" == "$3" ]] || fail "release state selftest: $1: got '$2', want '$3'"; }
+    expect "a draft doesn't exist yet" "$(release_exists_mode --repo o/r --version 9.9.9)" false
+    expect "a draft is new" "$(release_state_mode --repo o/r --version 9.9.9 --sha stable-sha)" new
+    expect "this commit's release" "$(release_state_mode --repo o/r --version 9.9.8 --sha stable-sha)" here
+    expect "another commit's release" "$(release_state_mode --repo o/r --version 9.9.8 --sha other-sha)" elsewhere
+    discard_draft_mode --repo o/r --version 9.9.9 >/dev/null
+    expect "what discard-draft removed" "$(cat "$tmp/deleted")" repos/o/r/releases/1
+  )
+}
+
 verify_published_mode() {
   local repo="${GITHUB_REPOSITORY:-$repo_default}"
   local version=""
@@ -1559,6 +1715,9 @@ shift
 case "$cmd" in
   freshness) freshness_mode "$@" ;;
   release-exists) release_exists_mode "$@" ;;
+  release-state) release_state_mode "$@" ;;
+  discard-draft) discard_draft_mode "$@" ;;
+  verify-files) verify_files_mode "$@" ;;
   scan) scan_mode "$@" ;;
   selftest-pr-base) selftest_pr_base_mode "$@" ;;
   selftest-release-api-fallback) selftest_release_api_fallback_mode "$@" ;;
