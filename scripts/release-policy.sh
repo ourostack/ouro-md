@@ -1223,16 +1223,37 @@ PY
     trap 'rm -rf "$tmp"' EXIT
     cat > "$tmp/gh" <<'SH'
 #!/usr/bin/env bash
+[[ "$2" == view ]] && answer="$FAKE_PR" || answer="$FAKE_PRS"
 while [[ $# -gt 0 ]]; do [[ "$1" == --jq ]] && filter="$2"; shift; done
-printf '%s' "$FAKE_PRS" | jq -r "$filter"
+printf '%s' "$answer" | jq -r "$filter"
 SH
     chmod +x "$tmp/gh"
+    git init -q -b main --bare "$tmp/origin.git"
+    git clone -q "$tmp/origin.git" "$tmp/clone" 2>/dev/null
+    cp scripts/automation-pr.sh "$tmp/"
+    cd "$tmp/clone"
+    commit_as() { git -c user.name=t -c user.email="$1" -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q --allow-empty -m x; }
+    commit_as a@example.test && git push -q origin HEAD:main
+    commit_as "41898282+github-actions[bot]@users.noreply.github.com" && git push -q origin HEAD:x
     fork='{"number":7,"isCrossRepository":true}'
     ours='{"number":8,"isCrossRepository":false}'
-    got="$(PATH="$tmp:$PATH" FAKE_PRS="[$fork]" ./scripts/automation-pr.sh find x)"
+    got="$(PATH="$tmp:$PATH" FAKE_PRS="[$fork]" "$tmp/automation-pr.sh" find x)"
     [[ -z "$got" ]] || fail "automation-pr selftest: took a fork's pull request #$got"
-    got="$(PATH="$tmp:$PATH" FAKE_PRS="[$fork,$ours]" ./scripts/automation-pr.sh find x)"
+    got="$(PATH="$tmp:$PATH" FAKE_PRS="[$fork,$ours]" "$tmp/automation-pr.sh" find x)"
     [[ "$got" == 8 ]] || fail "automation-pr selftest: got '$got', want this repository's #8"
+    current() {
+      got="$(PATH="$tmp:$PATH" FAKE_PRS="[$ours]" FAKE_PR="{\"autoMergeRequest\":$2}" "$tmp/automation-pr.sh" current x)"
+      [[ "$got" == "$3" ]] || fail "automation-pr selftest: $1: got '$got', want $3"
+    }
+    current "on main's tip and merging itself" '{}' true
+    current "auto-merge never turned on" null false
+    commit_as someone@example.test && git push -q origin HEAD:x
+    current "a repair somebody pushed" null true
+    before="$(git ls-remote origin x)"
+    git checkout -q --detach origin/main
+    commit_as "41898282+github-actions[bot]@users.noreply.github.com"
+    PATH="$tmp:$PATH" FAKE_PRS="[$ours]" "$tmp/automation-pr.sh" publish x title /dev/null >/dev/null
+    [[ "$(git ls-remote origin x)" == "$before" ]] || fail "automation-pr selftest: overwrote somebody's repair"
   )
   echo "shell dependency watch selftest ok"
 }
