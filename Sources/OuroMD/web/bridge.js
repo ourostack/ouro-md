@@ -104,12 +104,22 @@
     });
   }
 
+  function cursorIsAtTheEnd(side) {
+    var selection = window.getSelection();
+    if (!selection.rangeCount || !side.contains(selection.focusNode)) { return false; }
+    var rest = document.createRange();
+    rest.selectNodeContents(side);
+    rest.setStart(selection.focusNode, selection.focusOffset);
+    return !/[^\s\u200b]/.test(rest.toString());
+  }
+
   // Vditor calls this just before it redraws the preview, which can put a new line below what the preview shows.
-  // A preview scrolled away from the end stays where it is.
+  // Follows only typing at the end: opening a document, or a preview scrolled away from its end, stays where it is.
   function followPreviewEnd(html) {
     var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
-    if (state.mode === "sv" && side && preview && typingSideShowsEnd(side) &&
-        endBelow(preview, preview.querySelector(".vditor-reset")) < 2) {
+    var drawn = preview && preview.querySelector(".vditor-reset");
+    if (state.mode === "sv" && side && drawn && drawn.lastElementChild && endBelow(preview, drawn) < 2 &&
+        typingSideShowsEnd(side) && cursorIsAtTheEnd(side)) {
       // postRender changes the height of what was drawn; the timer runs after it.
       setTimeout(showPreviewEnd, 0);
     }

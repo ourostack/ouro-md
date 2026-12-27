@@ -204,6 +204,31 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         """) as? [Double] ?? []
     }
 
+    /// Headings take one line where you type and far more in the preview, so all the text shows on one side only.
+    func testAPreviewTallerThanItsTextStaysAtTheTopUntilYouTypeAtTheEnd() async throws {
+        func headings(_ count: Int) -> String { (1...count).map { "# Heading \($0)" }.joined(separator: "\n") + "\n" }
+        func settled(_ what: String, _ count: Int) async throws -> Place {
+            for _ in 0..<100 {
+                if try await web.evaluateJavaScript("document.querySelectorAll('.vditor-preview h1').length") as? Int == count { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            let now = try await place()
+            XCTAssertLessThanOrEqual(now.length, now.height + 1, "\(what): the text fits")
+            return now
+        }
+        model.bridge?.setMarkdown(headings(4))
+        let short = try await settled("a short document", 4)
+        XCTAssertLessThanOrEqual(short.preview.length, short.height + 1, "its preview fits too")
+        model.bridge?.reloadMarkdown(headings(14))
+        let rewritten = try await settled("another program's rewrite", 14)
+        XCTAssertGreaterThan(rewritten.preview.length, rewritten.height + 100)
+        XCTAssertEqual(rewritten.preview.top, 0, "another program's rewrite")
+        model.bridge?.setTypewriter(true)
+        let opened = try await settled("opening it again", 14)
+        XCTAssertEqual(opened.preview.top, 0, "opening it again")
+    }
+
     func testARedrawLeavesAPreviewYouScrolledUpWhereItIs() async throws {
         _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 1e6); 1")
         try await wait("the end") { $0.top > 700 && $0.preview.top > 700 }
