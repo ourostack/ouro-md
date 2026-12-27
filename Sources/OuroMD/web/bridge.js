@@ -79,16 +79,36 @@
       document.scrollingElement || document.documentElement;
   }
 
-  // Vditor moves the preview as the typing side scrolls, before it draws the line just typed there.
-  // Called just before each redraw: if both sides were at their end, the preview goes to its new end.
-  function keepPreviewAtTheEnd(html) {
+  // How far the last line of one of Source mode's sides is below what that side shows.
+  // Its scroll height can't say: themes and typewriter mode leave blank space under the text.
+  function endBelow(side, text) {
+    var last = text && text.lastElementChild;
+    return last ? last.getBoundingClientRect().bottom - side.getBoundingClientRect().bottom : 0;
+  }
+
+  function showPreviewEnd() {
     var preview = document.querySelector("#editor .vditor-preview");
-    if (state.mode !== "sv" || !preview) { return html; }
-    var side = pageScroller(), blank = parseFloat(side.style.paddingBottom || "0");
-    var left = function (el) { return el.scrollHeight - el.clientHeight - el.scrollTop; };
-    if (side.scrollTop > 0 && left(side) - blank < 40 && left(preview) < 40) {
+    var below = preview ? endBelow(preview, preview.querySelector(".vditor-reset")) : 0;
+    if (below > 0) { preview.scrollTop += below + 24; }
+  }
+
+  // Vditor places the preview in proportion as the typing side scrolls, which can leave out the end.
+  function keepPreviewEndInView() {
+    var side = document.querySelector("#editor .vditor-sv");
+    if (!side) { return; }
+    side.addEventListener("scroll", function () {
+      if (state.mode === "sv" && endBelow(side, side) < 2) { showPreviewEnd(); }
+    });
+  }
+
+  // Vditor calls this just before it redraws the preview, which can put a new line below what the preview shows.
+  // A preview scrolled away from the end stays where it is.
+  function followPreviewEnd(html) {
+    var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
+    if (state.mode === "sv" && side && preview && endBelow(side, side) < 2 &&
+        endBelow(preview, preview.querySelector(".vditor-reset")) < 2) {
       // postRender changes the height of what was drawn; the timer runs after it.
-      setTimeout(function () { preview.scrollTop = preview.scrollHeight; }, 0);
+      setTimeout(showPreviewEnd, 0);
     }
     return html;
   }
@@ -1327,7 +1347,7 @@
         delay: 80,
         // Vditor's own buttons (phone widths, copy for WeChat) would stay over the text as it scrolls.
         actions: [],
-        transform: keepPreviewAtTheEnd,
+        transform: followPreviewEnd,
         hljs: { enable: true, lineNumber: false, style: state.codeTheme },
         math: { engine: "KaTeX", inlineDigit: true },
         markdown: {
@@ -1355,6 +1375,7 @@
         keepPicturesOutOf(window.Lute);
         keepPicturesOutOf(vditor.vditor.lute);
         applyHeaderFlowPadding();
+        keepPreviewEndInView();
         attachImageHandlers();
         installEditorQOL();
         installWritingToolsGuard();

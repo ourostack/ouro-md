@@ -150,13 +150,22 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         XCTAssertEqual(now.page, 0)
     }
 
-    /// ourostack/ouro-md#350: the preview moved before the new line was drawn in it, so it stopped a line short.
+    /// ourostack/ouro-md#350: the preview moved before the new line was drawn in it, so it fell further behind with each line.
     func testThePreviewShowsWhatYouTypeAtTheEnd() async throws {
+        try await typeAtTheEnd()
+    }
+
+    func testThePreviewShowsWhatYouTypeAtTheEndInTypewriterMode() async throws {
+        model.bridge?.setTypewriter(true)
+        try await wait("the text again") { $0.length > 3 * $0.height && $0.preview.length > 3 * $0.height }
+        try await typeAtTheEnd()
+    }
+
+    private func typeAtTheEnd() async throws {
         XCTAssertTrue(window.makeFirstResponder(web))
         _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 1e6); 1")
         try await wait("the end") { $0.top > 700 && $0.preview.top > 700 }
-        var start = try await place().top
-        for word in ["Lantern", "Harbour", "Zebra"] {
+        for word in ["Lantern", "Harbour", "Zebra", "Anchor", "Compass", "Rudder"] {
             _ = try await web.evaluateJavaScript("""
             (() => {
               const side = document.querySelector('.vditor-sv');
@@ -169,29 +178,30 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             })()
             """)
             // Only typing that comes through the app brings the caret into view, as a person's does.
-            NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "\(word) at the end.")
-            for _ in 0..<100 {
-                if try await web.evaluateJavaScript("document.querySelector('.vditor-preview').textContent.includes('\(word) at the end.')") as? Bool == true { break }
+            NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "## \(word)")
+            var shown: [Double] = []
+            for _ in 0..<100 where shown.first ?? 0 == 0 {
                 try await Task.sleep(for: .milliseconds(50))
+                shown = try await lineInPreview(word)
             }
             try await Task.sleep(for: .milliseconds(300))
-            let shown = try await web.evaluateJavaScript("""
-            (() => {
-              const side = document.querySelector('.vditor-sv'), preview = document.querySelector('.vditor-preview');
-              const walk = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT), range = document.createRange();
-              while (walk.nextNode()) if (walk.currentNode.data.includes('\(word) at the end.')) range.selectNodeContents(walk.currentNode);
-              const line = range.getBoundingClientRect(), box = preview.getBoundingClientRect();
-              return [side.scrollTop, line.height, box.bottom - line.bottom, preview.scrollHeight - preview.clientHeight - preview.scrollTop];
-            })()
-            """) as? [Double] ?? []
-            XCTAssertEqual(shown.count, 4)
-            guard shown.count == 4 else { return }
-            XCTAssertGreaterThan(shown[0], start + 10, "the typing side follows the caret: \(shown)")
-            start = shown[0]
-            XCTAssertGreaterThan(shown[1], 0, "the preview has the new line: \(shown)")
-            XCTAssertGreaterThanOrEqual(shown[2], 0, "the new line is on screen in the preview: \(shown)")
-            XCTAssertEqual(shown[3], 0, accuracy: 2, "the preview is at its end: \(shown)")
+            shown = try await lineInPreview(word)
+            XCTAssertGreaterThan(shown.first ?? 0, 0, "the preview has \(word): \(shown)")
+            XCTAssertGreaterThanOrEqual(shown.last ?? -1, 0, "\(word) is on screen in the preview: \(shown)")
         }
+    }
+
+    /// The height of a line in the preview, and how far its bottom is above the preview's.
+    private func lineInPreview(_ word: String) async throws -> [Double] {
+        try await web.evaluateJavaScript("""
+        (() => {
+          const preview = document.querySelector('.vditor-preview'), range = document.createRange();
+          const walk = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) if (walk.currentNode.data.includes('\(word)')) range.selectNodeContents(walk.currentNode);
+          const line = range.getBoundingClientRect();
+          return [line.height, preview.getBoundingClientRect().bottom - line.bottom];
+        })()
+        """) as? [Double] ?? []
     }
 
     func testARedrawLeavesAPreviewYouScrolledUpWhereItIs() async throws {
