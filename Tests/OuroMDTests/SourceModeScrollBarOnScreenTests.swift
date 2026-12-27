@@ -5,7 +5,8 @@ import XCTest
 @testable import OuroMD
 
 /// WebKit can keep an old scroll bar on screen after its style has changed (ourostack/ouro-md#169), and `cacheDisplay`
-/// draws it afresh, so this photographs a real window. It runs only on GitHub's Macs, where nobody is using the screen.
+/// draws it afresh, so this photographs a real window. It runs only on GitHub's Macs, where nobody is using the screen;
+/// to run it on another Mac, set GITHUB_ACTIONS=true.
 @MainActor
 final class SourceModeScrollBarOnScreenTests: XCTestCase {
     func testTheScrollBarShowsOnEveryScrollAndFades() async throws {
@@ -99,14 +100,14 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
     }
 
     private func photograph(_ window: NSWindow) throws -> (NSBitmapImageRep, Double) {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("scroll-bar-\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: file) }
-        let capture = Process()
-        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        capture.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", file.path]
-        try capture.run()
-        capture.waitUntilExit()
-        let picture = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: file)))
+        // The window server's own picture of this app's window. An app needs no permission to see its own windows, and
+        // `screencapture` needs the screen recording one. Apple's replacement needs it too, so this is looked up by name.
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        let symbol = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"))
+        let capture = unsafeBitCast(symbol, to: Capture.self)
+        // This window only (8), without its shadow (1).
+        let image = try XCTUnwrap(capture(.null, 8, UInt32(window.windowNumber), 1)?.takeRetainedValue())
+        let picture = NSBitmapImageRep(cgImage: image)
         return (picture, Double(picture.pixelsWide) / Double(window.frame.width))
     }
 
