@@ -79,6 +79,9 @@ jobs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
 
+      - name: Fetch the Swift packages
+        run: ./scripts/fetch-packages.sh
+
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
