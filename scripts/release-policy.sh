@@ -1587,12 +1587,22 @@ check("harness" in needs("rendered-text-audit"), "rendered-text-audit must need 
 check(needs("verify") >= {"rendered-text-audit", "package", "publish"}, "verify must need every job before it")
 for name in ("rendered-text-audit", "package", "publish", "verify"):
     setup = jobs[name].split("\n    steps:", 1)[0]
-    check(not re.search(r"\b(always|cancelled|failure)\(\)|continue-on-error", setup), f"{name} must not run after a failure")
+    check(not re.search(r"\b(always|cancelled|failure)\(\)", setup), f"{name} must not run after a failure")
 order = [publish.find(step) for step in ("release-policy.sh freshness --mode main", "release-policy.sh verify-files",
                                          "release-policy.sh discard-draft", "gh release create")]
 check(-1 not in order and order == sorted(order), "publish must check freshness, then the files, then clear a leftover draft, then publish")
 step = publish[publish.index("      - name: Publish release\n"):]
-check("if: steps.state.outputs.state == 'new' && env.DRY_RUN != 'true'\n" in step, "a dry run must not publish")
+check("if: steps.state.outputs.state == 'new' && env.DRY_RUN != 'true' && github.ref == 'refs/heads/main'\n" in step
+      and "\n      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}\n" in publish,
+      "a dry run, or a run on another branch, must not publish")
+check('if [ "$state" = elsewhere ]; then echo "nothing_new=yes"' in publish and publish.count("nothing_new=") == 1,
+      "only a version that another commit released leaves nothing to verify")
+condition = re.search(r"^    if: >-\n((?:      .+\n)+)", verify, re.MULTILINE)
+check(condition and " ".join(condition[1].split()) ==
+      "(github.event_name == 'workflow_dispatch' && !inputs.dry_run) || "
+      "(github.event_name != 'workflow_dispatch' && needs.publish.outputs.nothing_new != 'yes')",
+      "verify must run on every push that didn't find its version released from another commit")
+check("continue-on-error" not in text, "a check that fails must stop the release")
 check("discard-draft" not in publish[:publish.index(step)], "a dry run must not remove a draft")
 # GitHub empties a job output that contains a secret's value. One of package's secrets is "1", so 0.9.186 never arrived.
 crossing = re.findall(r"needs\.([\w-]+)\.outputs\.(\w+)", text)

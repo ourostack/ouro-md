@@ -258,8 +258,10 @@ jobs:
             --zip "dist/Ouro-MD-$RELEASE_VERSION.zip" \
             --dmg "dist/Ouro-MD-$RELEASE_VERSION.dmg" \
             --manifest "dist/Ouro-MD-$RELEASE_VERSION.manifest.json"
+      # Only from main, whose runs never overlap: a run on another branch could
+      # remove the draft that main is still uploading to.
       - name: Publish release
-        if: steps.state.outputs.state == 'new' && env.DRY_RUN != 'true'
+        if: steps.state.outputs.state == 'new' && env.DRY_RUN != 'true' && github.ref == 'refs/heads/main'
         run: |
           # Publishing uploads to a draft first, and one that was stopped partway leaves it behind.
           ./scripts/release-policy.sh discard-draft --version "$RELEASE_VERSION"
