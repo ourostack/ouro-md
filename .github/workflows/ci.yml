@@ -59,6 +59,8 @@ jobs:
           python3 -I scripts/check-ci-runners.py
       - name: Verify version bump guard
         run: ./scripts/bump-version.sh --selftest
+      - name: Verify that a failed package fetch is tried again
+        run: ./scripts/fetch-packages.sh --selftest
       - name: Verify the per-test time budget and its stall retry
         run: ./scripts/swift-test-budget.sh --selftest
       - name: Scan source policy
@@ -66,6 +68,9 @@ jobs:
       - name: Verify shared shell dependency freshness
         # A pull request brings the current shell; what the shell merged since then doesn't turn main red.
         run: ./scripts/check-shell-dependency.sh ${{ github.event_name == 'push' && '--allow-newer' || '' }}
+      # After the pin check above: resolving would add a pin that is missing.
+      - name: Fetch the Swift packages
+        run: ./scripts/fetch-packages.sh
       - name: Checkout Apple distribution kit
         uses: actions/checkout@v5
         with:
@@ -167,6 +172,8 @@ jobs:
           xcodebuild -version
           swift --version
           xcrun --sdk macosx --show-sdk-version
+      - name: Fetch the Swift packages
+        run: ./scripts/fetch-packages.sh
       - name: Build the app bundle
         id: build
         run: ./make-app.sh
@@ -213,6 +220,8 @@ jobs:
           xcodebuild -version
           swift --version
           xcrun --sdk macosx --show-sdk-version
+      - name: Fetch the Swift packages
+        run: ./scripts/fetch-packages.sh
       - name: Build
         run: swift build
       - name: Run headless editor harnesses
@@ -273,6 +282,8 @@ jobs:
           xcodebuild -version
           swift --version
           xcrun --sdk macosx --show-sdk-version
+      - name: Fetch the Swift packages
+        run: ./scripts/fetch-packages.sh
       - name: Enforce 100% line+region coverage on pure support targets
         run: ./scripts/check-coverage.sh
       - name: Upload coverage test timings
@@ -304,6 +315,8 @@ jobs:
           xcodebuild -version
           swift --version
           xcrun --sdk macosx --show-sdk-version
+      - name: Fetch the Swift packages
+        run: ./scripts/fetch-packages.sh
       - name: Build the app bundle against the macOS 27 SDK
         run: OURO_MD_TELEMETRY_DISABLED=1 ./make-app.sh
       - name: Verify the bundle carries the macOS 27 SDK and its App Intents metadata

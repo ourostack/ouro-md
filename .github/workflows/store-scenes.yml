@@ -53,6 +53,8 @@ jobs:
       # extra 100 points leave room for the menu bar and Dock: on a 1600x900 screen AppKit shortens the window to 792.
       - name: Pick the sharpest display mode that fits a 1440x900 window
         run: swift scripts/lib/display-mode.swift --best 1440 1000
+      - name: Fetch the Swift packages
+        run: ./scripts/fetch-packages.sh
       - name: Photograph the real app window
         env:
           OURO_NATIVE_PREFERENCE_PROOF: '1'

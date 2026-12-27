@@ -70,6 +70,8 @@ jobs:
         run: |
           xcodebuild -version
           sw_vers
+      - name: Fetch the Swift packages
+        run: ./scripts/fetch-packages.sh
       - name: Verify real translucency without reflected document edges
         env:
           OURO_HEADER_RENDERING: '1'
