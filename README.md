@@ -120,7 +120,8 @@ runs packaged-app probes, uploads the zip/DMG/manifest, and publishes
 `dry_run=true` to build/probe on a GitHub macOS runner without publishing.
 
 An app change that merges while a release is running has the version that's going out, so that release doesn't
-carry it. The **Next version** workflow then opens a pull request that raises the version and merges itself.
+carry it. The **Next version** workflow then opens a pull request that raises the version and merges itself. The
+same goes for a pull request whose version was released while it waited, so its checks still pass.
 
 For a local package smoke:
 

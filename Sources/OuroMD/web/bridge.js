@@ -112,6 +112,15 @@
     if (!dirty) { postTyping(); }
   }
 
+  // At the first key after a document opens, Vditor notes the caret's place for undo by putting a marker in the text.
+  // That splits the text and WebKit drops a selection in it, so Command-C copied nothing. Skip it for a selection.
+  function keepSelectionAtFirstKey() {
+    var undo = vditor.vditor.undo, record = undo.recordFirstPosition;
+    undo.recordFirstPosition = function () {
+      if (window.getSelection().isCollapsed) { record.apply(undo, arguments); }
+    };
+  }
+
   // A paste, and anything else Vditor puts in the page itself, sends no input event. In the normal view Vditor sets a
   // timer to report every edit, so count the edit when the timer is set. Its setValue sets the timer too, and reports
   // nothing. (Source mode reports at once.)
@@ -1335,6 +1344,7 @@
         installEditorQOL();
         installWritingToolsGuard();
         countEditsVditorMakes();
+        keepSelectionAtFirstKey();
         installPasteHighlight();
         changeMarks.update();
         postCount(state.value);
@@ -1418,7 +1428,7 @@
   function attachCopyEnrichment() {
     if (document.__ouroCopy) { return; }
     document.__ouroCopy = true;
-    document.addEventListener("copy", function (e) {
+    var copy = function (e) {
       var mode = pendingCopyMode;
       pendingCopyMode = null;
       try {
@@ -1429,12 +1439,15 @@
         var editorEl = document.getElementById("editor");
         var hasSelection = sel && sel.rangeCount > 0 && !sel.isCollapsed &&
           sel.toString() !== "" && editorEl && editorEl.contains(sel.anchorNode);
-        var md, plain;
+        var md, plain, edges = ["", ""];
         if (hasSelection) {
           var temp = document.createElement("div");
           temp.appendChild(sel.getRangeAt(0).cloneContents());
           md = lute.VditorIRDOM2Md(temp.innerHTML).trim();
           plain = sel.toString();
+          // The trim takes the spaces at the ends of the selection too, and they keep two words apart.
+          edges = [/^[ \u00a0]*/.exec(plain)[0].length, plain.trim() ? /[ \u00a0]*$/.exec(plain)[0].length : 0]
+            .map(function (length) { return " ".repeat(length); });
         } else if (mode) {
           // Explicit Copy-as with no selection: operate on the whole document.
           md = (typeof vditor.getValue === "function" ? vditor.getValue() : "").trim();
@@ -1447,6 +1460,12 @@
         if (!md && !plain) { return; }
         var html = "";
         try { html = lute.Md2HTML(md); } catch (err) { html = ""; }
+        if (edges[0] || edges[1]) {
+          md = edges[0] + md + edges[1];
+          html = html.replace(/^\s*<p>((?:(?!<\/p>)[\s\S])*)<\/p>\s*$/, function (all, words) {
+            return "<span style=\"white-space: pre-wrap\">" + edges[0] + words + edges[1] + "</span>";
+          });
+        }
 
         if (mode === "markdown") {
           e.clipboardData.setData("text/plain", md);
@@ -1464,6 +1483,11 @@
       } catch (err) {
         // Any failure: fall through to the editor's default copy behavior.
       }
+    };
+    document.addEventListener("copy", copy, true);
+    document.addEventListener("cut", function (e) {
+      copy(e);
+      if (e.defaultPrevented) { document.execCommand("delete"); }
     }, true);
   }
 
@@ -2191,28 +2215,48 @@
     e.target.dispatchEvent(paste);
   }
 
-  // Vditor reads pasted text as a paragraph of its own, and Markdown drops the spaces at a paragraph's ends. In the
-  // middle of a line they keep two words apart, so type them, and leave the caret between them for the paste.
-  // Four spaces at the start mean a code block.
-  function typeEdgeSpaces(text) {
+  // Vditor reads pasted text as a paragraph of its own, and Markdown drops the spaces at a paragraph's ends. Inside a
+  // line they keep two words apart, so type them: the ones in front now, the ones behind once the paste is in, which
+  // also leaves the caret after them. Four spaces at the start mean a code block, and text of several blocks goes on
+  // lines of its own. Vditor can't save a paste into inline code, and ignores one of only spaces, so type those whole.
+  function pasteTyped(e, dt) {
+    var text = dt.getData("text/plain"), html = dt.getData("text/html"), source = state.mode === "sv";
     var sel = window.getSelection();
-    var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
-    if (!edges || state.mode === "sv" || !state.editable || !sel.rangeCount) { return; }
+    if (!text || !state.editable || !sel.rangeCount) { return; }
     var range = sel.getRangeAt(0);
     var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-    var line = node && node.closest("p,h1,h2,h3,h4,h5,h6,li,td,th");
-    // The editor itself is a <pre>, so only code inside the line counts.
-    if (!line || line.contains(node.closest("code,pre")) || !line.contains(range.endContainer)) { return; }
+    var line = node && node.closest(source ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");
+    // The editor itself is a <pre>, so only a code block inside the line counts, such as one in a list.
+    if (!line || !line.contains(range.endContainer) || (!source && line.contains(node.closest("pre")))) { return; }
+    var inCode = !source && line.contains(node.closest("code"));
+    if (inCode || /^ +$/.test(text)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      insertAtCursor(inCode ? text.replace(/\s*\n\s*/g, " ") : text);
+      return;
+    }
+    var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
+    // Source mode keeps plain text as it is.
+    if (!edges || !(edges[1] || edges[2]) || (source ? !html : !isOneParagraph(text, html))) { return; }
     var side = document.createRange();
     side.selectNodeContents(line);
     side.setEnd(range.startContainer, range.startOffset);
-    var before = side.toString().trim() ? edges[1] : "";
-    side.selectNodeContents(line);
-    side.setStart(range.endContainer, range.endOffset);
-    var after = side.toString().trim() ? edges[2] : "";
-    if (!before && !after) { return; }
-    document.execCommand("insertText", false, before + after);
-    for (var i = 0; i < after.length; i++) { sel.modify("move", "backward", "character"); }
+    if (edges[1] && (source || side.toString().trim())) {
+      insertAtCursor(edges[1]);
+      // At the end of a table cell WebKit types a non-breaking space, and the paste would leave it in the file.
+      var at = sel.anchorNode, end = sel.anchorOffset;
+      if (at && at.nodeType === 3 && /\u00a0+$/.test(at.data.slice(0, end))) {
+        at.data = at.data.slice(0, end).replace(/\u00a0+$/, function (s) { return " ".repeat(s.length); }) + at.data.slice(end);
+        sel.collapse(at, end);
+      }
+    }
+    if (edges[2]) { setTimeout(function () { insertAtCursor(edges[2]); }, 0); }
+  }
+
+  function isOneParagraph(text, html) {
+    var lute = vditor.vditor.lute;
+    var page = new DOMParser().parseFromString(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text), "text/html").body;
+    return page.children.length === 1 && page.firstElementChild.tagName === "P";
   }
 
   function onTransfer(e) {
@@ -2231,8 +2275,8 @@
     }
     if (!dt.files || dt.files.length === 0) {
       if (e.type === "paste") {
-        if (!e.ouroCleaned) { typeEdgeSpaces(dt.getData("text/plain")); }
-        pasteCleaned(e, dt);
+        if (!e.ouroCleaned) { pasteTyped(e, dt); }
+        if (!e.defaultPrevented) { pasteCleaned(e, dt); }
       }
       return;
     }
@@ -2741,7 +2785,18 @@
     setDocBase: function (dir) { docBase = dir || ""; rewriteRelativeImages(); },
     scrollToHeading: function (index) {
       var hs = document.querySelectorAll(".vditor-reset h1, .vditor-reset h2, .vditor-reset h3, .vditor-reset h4, .vditor-reset h5, .vditor-reset h6");
-      if (hs[index]) { hs[index].scrollIntoView({ behavior: "smooth", block: "start" }); }
+      if (!hs[index]) { return; }
+      var source = state.mode === "sv" && document.querySelectorAll("#editor .vditor-sv [data-type='heading-marker']")[index];
+      if (!source) { hs[index].scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+      // An underlined heading's marker is the line under its words.
+      if (!/#/.test(source.textContent)) {
+        do { source = source.previousElementSibling || source.parentElement; } while (source.dataset.type === "newline");
+      }
+      var side = pageScroller(), from = side.scrollTop;
+      var showPreview = function () { hs[index].scrollIntoView({ block: "start" }); };
+      source.scrollIntoView({ block: "start" });
+      // Vditor answers that scroll by moving the preview to about the same place, so put it on the heading after that.
+      if (side.scrollTop === from) { showPreview(); } else { side.addEventListener("scroll", showPreview, { once: true }); }
     },
     scrollToAnchor: function (fragment) {
       return scrollToAnchorTarget(fragment, renderedAnchorRoot());

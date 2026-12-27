@@ -149,4 +149,52 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         let now = try await wait("your place") { abs($0.top - 700) < 2 }
         XCTAssertEqual(now.page, 0)
     }
+
+    /// ourostack/ouro-md#331
+    func testTheOutlineMovesBothSides() async throws {
+        let filler = (1...30).map { "Paragraph \($0)." }.joined(separator: "\n\n")
+        model.bridge?.setMarkdown("# Boats\n\n\(filler)\n\n```\n# not a heading\n```\n\nHarbour\n---\n\n\(filler)\n\n## Tide\n\n\(filler)\n")
+        let tops = """
+        (() => {
+          const top = (root, word) => {
+            const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), range = document.createRange();
+            while (walk.nextNode()) if (walk.currentNode.data.trim() === word) {
+              range.selectNodeContents(walk.currentNode); return range.getBoundingClientRect().top;
+            }
+            return -1e6;
+          };
+          return ['Harbour', 'Tide'].flatMap(w => [top(document.querySelector('.vditor-sv'), w), top(document.querySelector('.vditor-preview'), w)]);
+        })()
+        """
+        func read() async throws -> [Double] { try await web.evaluateJavaScript(tops) as? [Double] ?? [] }
+        for _ in 0..<100 where try await read().contains(-1e6) { try await Task.sleep(for: .milliseconds(50)) }
+        for (index, at) in [(2, 2), (1, 0)] {
+            model.selectHeading(index: index)
+            try await Task.sleep(for: .seconds(1))
+            let now = try await read()
+            XCTAssertTrue((48...130).contains(now[at]), "the typing side shows the heading below the header: \(now)")
+            XCTAssertTrue((48...130).contains(now[at + 1]), "so does the preview: \(now)")
+        }
+    }
+
+    /// ourostack/ouro-md#335: the first key pressed after opening a document dropped the selection, so Command-C copied nothing.
+    func testAKeyKeepsTheSelection() async throws {
+        let kept = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode() && !walk.currentNode.data.includes('Paragraph 2.')) {}
+          const text = walk.currentNode, at = text.data.indexOf('Paragraph 2.');
+          side.focus({ preventScroll: true });
+          getSelection().setBaseAndExtent(text, at, text, at + 9);
+          const key = init => text.parentElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+          key({ key: 'c', code: 'KeyC', metaKey: true });
+          const after = getSelection().toString();
+          key({ key: 'X', code: 'KeyX' });
+          document.execCommand('insertText', false, 'X');
+          return [after, window.__ouroEditor.getValue().includes('\\n\\nX 2.\\n\\n')];
+        })()
+        """) as? [Any]
+        XCTAssertEqual(kept?.first as? String, "Paragraph")
+        XCTAssertEqual(kept?.last as? Bool, true, "typing replaces the selected word")
+    }
 }

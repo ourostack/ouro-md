@@ -5,7 +5,8 @@ import XCTest
 @testable import OuroMD
 
 /// Vditor reads pasted text as a paragraph of its own, and Markdown drops the spaces at a paragraph's ends, so two words
-/// ran together (ourostack/ouro-md#314).
+/// ran together (ourostack/ouro-md#314). It also threw while pasting into inline code, so the words never reached the
+/// file (ourostack/ouro-md#330).
 @MainActor
 final class PasteKeepsSpacesTests: XCTestCase {
     private var file: URL!
@@ -56,19 +57,19 @@ final class PasteKeepsSpacesTests: XCTestCase {
 
     /// Pastes with the caret after `after` (and everything up to `through` selected), then reads the saved text.
     private func paste(_ plain: String, html: String? = nil, after: String, through: String = "",
-                       in markdown: String = "The first line.") async throws -> String {
+                       in markdown: String = "The first line.", at word: String? = nil, typing: String = "|") async throws -> String {
         model.bridge?.setMarkdown(markdown + "\n")
         let result = try await web.callAsyncJavaScript("""
-        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const page = document.querySelector(window.__ouroEditor.vditor.currentMode === 'sv' ? '.vditor-sv' : '.vditor-ir .vditor-reset');
         const pause = ms => new Promise(done => setTimeout(done, ms));
         let node = null;
         for (let i = 0; i < 100 && !node; i++) {
           const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
-          while (walk.nextNode()) if (walk.currentNode.data.includes(after + through)) { node = walk.currentNode; break; }
+          while (walk.nextNode()) if (walk.currentNode.data.includes(word ?? (after + through))) { node = walk.currentNode; break; }
           if (!node) await pause(20);
         }
         page.focus();
-        const at = node.data.indexOf(after + through) + after.length;
+        const at = node.data.indexOf(word ?? (after + through)) + after.length;
         getSelection().setBaseAndExtent(node, at, node, at + through.length);
         const data = new DataTransfer();
         data.setData('text/plain', plain);
@@ -76,10 +77,10 @@ final class PasteKeepsSpacesTests: XCTestCase {
         node.parentElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
         await pause(300);
         // What is typed next lands after the paste.
-        document.execCommand('insertText', false, '|');
+        if (typing) document.execCommand('insertText', false, typing);
         await pause(50);
         return window.__ouroEditor.getValue();
-        """, arguments: ["plain": plain, "html": html ?? NSNull(), "after": after, "through": through], contentWorld: .page)
+        """, arguments: ["plain": plain, "html": html ?? NSNull(), "after": after, "through": through, "word": word ?? NSNull(), "typing": typing], contentWorld: .page)
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
     }
 
@@ -94,21 +95,21 @@ final class PasteKeepsSpacesTests: XCTestCase {
 
     func testASpaceBehindKeepsTheWordsApart() async throws {
         let middle = try await paste("pasted ", after: "The ")
-        XCTAssertEqual(middle, "The pasted| first line.")
+        XCTAssertEqual(middle, "The pasted |first line.")
         let both = try await paste("  pasted  ", after: "The")
-        XCTAssertEqual(both, "The  pasted|   first line.")
+        XCTAssertEqual(both, "The  pasted  | first line.")
     }
 
     func testFormattedTextKeepsItsSpacesOnce() async throws {
         let front = try await paste(" pasted", html: "<span> <b>pasted</b></span>", after: "The first")
         XCTAssertEqual(front, "The first **pasted**| line.")
         let behind = try await paste("pasted ", html: "<b>pasted</b><span> </span>", after: "The ")
-        XCTAssertEqual(behind, "The **pasted**| first line.")
+        XCTAssertEqual(behind, "The **pasted** |first line.")
     }
 
     func testPastingOverWordsReplacesThem() async throws {
         let replaced = try await paste(" second ", after: "The", through: " first ")
-        XCTAssertEqual(replaced, "The second| line.")
+        XCTAssertEqual(replaced, "The second |line.")
     }
 
     func testOneUndoTakesTheWholePasteBack() async throws {
@@ -129,8 +130,81 @@ final class PasteKeepsSpacesTests: XCTestCase {
 
     func testPlacesWhereTheSpacesMeanNothingAreLeftAlone() async throws {
         let start = try await paste(" pasted ", after: "")
-        XCTAssertEqual(start, "pasted| The first line.")
+        XCTAssertEqual(start, "pasted |The first line.")
         let item = try await paste(" pasted", after: "One", in: "- One\n- Two")
         XCTAssertEqual(item.replacingOccurrences(of: "* ", with: "- "), "- One pasted|\n- Two")
+    }
+
+    private let table = "| Boat | Colour |\n| --- | --- |\n| Swift | Green |"
+
+    private func cells(_ markdown: String) -> [String] {
+        XCTAssertFalse(markdown.contains("\u{a0}"), "a non-breaking space in the file")
+        return markdown.split(whereSeparator: { "|\n".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("-") }
+    }
+
+    func testATableKeepsThePasteInItsOwnCell() async throws {
+        // `|` divides cells, so type a letter after the paste.
+        let start = try await paste("mine ", after: "", in: table, at: "Green", typing: "x")
+        XCTAssertEqual(cells(start), ["Boat", "Colour", "Swift", "mine xGreen"])
+        let end = try await paste(" mine", after: "Swift", in: table, typing: "x")
+        XCTAssertEqual(cells(end), ["Boat", "Colour", "Swift minex", "Green"])
+        let behind = try await paste("mine ", after: "Swift", in: table, typing: "x")
+        XCTAssertEqual(cells(behind), ["Boat", "Colour", "Swiftmine x", "Green"])
+    }
+
+    func testWhatYouTypeNextKeepsItsDistance() async throws {
+        let end = try await paste(" pasted ", after: "first line.")
+        XCTAssertEqual(end, "The first line. pasted |")
+        let only = try await paste(" ", after: "The", in: "Thefirst line.")
+        XCTAssertEqual(only, "The |first line.")
+    }
+
+    func testParagraphsOfTheirOwnLeaveYourWordAlone() async throws {
+        let two = try await paste(" one\n\ntwo ", after: "The fi")
+        XCTAssertTrue(two.hasPrefix("The first line."), two)
+    }
+
+    func testAPasteIntoInlineCodeIsAnEditAndIsSaved() async throws {
+        let before = "Say `one two`."
+        let code = try await paste("mine", after: "one", in: before, typing: "")
+        XCTAssertEqual(code.replacingOccurrences(of: "\u{200b}", with: ""), "Say `onemine two`.")
+        try await wait("the edit") { self.model.isDirty }
+        let lines = try await paste("a\nb", after: "one", in: before, typing: "")
+        XCTAssertEqual(lines.replacingOccurrences(of: "\u{200b}", with: ""), "Say `onea b two`.")
+    }
+
+    func testACodeBlockInAListKeepsItsLines() async throws {
+        let code = try await paste("a\nb", after: "one", in: "- Item\n\n  ```\n  one two\n  ```", typing: "")
+        let lines = code.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        XCTAssertTrue(lines.contains("onea") && lines.contains("b two"), code)
+    }
+
+    func testFormattedTextKeepsItsSpacesInSourceMode() async throws {
+        model.setMode("sv")
+        try await Task.sleep(for: .seconds(1))
+        let both = try await paste(" pasted ", html: "<span> pasted </span>", after: "The", in: "Thefirst line.")
+        XCTAssertEqual(both, "The pasted |first line.")
+        let plain = try await paste(" pasted ", after: "The", in: "Thefirst line.")
+        XCTAssertEqual(plain, "The pasted |first line.")
+    }
+
+    /// Copying lost the same spaces, so moving words about inside Ouro MD ran them together too.
+    func testCopyAndCutKeepTheSpacesAtTheEnds() async throws {
+        let copied = try await web.callAsyncJavaScript("""
+        const text = document.createTreeWalker(document.querySelector('.vditor-ir .vditor-reset p'), NodeFilter.SHOW_TEXT).nextNode();
+        text.parentElement.closest('.vditor-reset').focus();
+        const send = (type, from, to) => {
+          getSelection().setBaseAndExtent(text, from, text, to);
+          const data = new DataTransfer();
+          text.parentElement.dispatchEvent(new ClipboardEvent(type, { clipboardData: data, bubbles: true, cancelable: true }));
+          return [data.getData('text/plain'), data.getData('text/html')];
+        };
+        const out = [...send('copy', 9, 14), ...send('copy', 3, 10), send('copy', 3, 4)[0], send('copy', 4, 9)[0], send('cut', 3, 9)[0]];
+        return [...out, window.__ouroEditor.getValue().trim()];
+        """, arguments: [:], contentWorld: .page) as? [String]
+        XCTAssertEqual(copied, [" line", "<span style=\"white-space: pre-wrap\"> line</span>",
+                                " first ", "<span style=\"white-space: pre-wrap\"> first </span>",
+                                " ", "first", " first", "The line."])
     }
 }
