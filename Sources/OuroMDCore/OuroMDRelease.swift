@@ -4,11 +4,13 @@ public enum OuroMDRelease {
     public static let appName = "Ouro MD"
     public static let bundleIdentifier = "bot.ouro.md"
     public static let repository = "ourostack/ouro-md"
-    public static let version = "0.9.183"
+    public static let version = "0.9.184"
     public static let userAgent = "OuroMD/\(version)"
-    public static let releaseDate = "2026-12-25"
+    public static let releaseDate = "2026-12-26"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "In Source mode, the side you type in scrolls with the wheel, the trackpad and Page Down.",
+        "Pasting keeps the space at either end of the text, so two words no longer run together.",
         "What you have just pasted is saved, and kept, at once, as typed words are.",
         "Don't Save leaves the file as it was. Autosave could write your changes while the question was still up.",
         "The title no longer keeps saying Edited after your words are saved.",

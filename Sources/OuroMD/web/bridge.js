@@ -25,6 +25,7 @@
   var changeMarks = window.OuroChangeMarks.create({
     root: function () { return ready ? changeRoot() : null; },
     viewportTop: editorViewportTop,
+    scroller: pageScroller,
     text: changeText,
     mode: function () { return state.mode; },
     markdown: function () { return ready && vditor ? vditor.getValue() : state.value; },
@@ -70,6 +71,12 @@
 
   function editorViewportTop() {
     return parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ouro-header-inset")) || 0;
+  }
+
+  // Source mode's typing side scrolls by itself; everywhere else the page does.
+  function pageScroller() {
+    return (state.mode === "sv" && document.querySelector("#editor .vditor-sv")) ||
+      document.scrollingElement || document.documentElement;
   }
 
   // Preserve each theme's own spacing while letting real content scroll behind native glass.
@@ -1947,13 +1954,13 @@
     if (bottom - top > viewport - topMargin - bottomMargin) { delta = bottom - (viewport - bottomMargin); }
     else if (top < topMargin) { delta = top - topMargin; }
     else { delta = bottom - (viewport - bottomMargin); }
-    if (delta) { window.scrollBy({ top: delta, behavior: instant || prefersReducedMotion() ? "auto" : "smooth" }); }
+    if (delta) { pageScroller().scrollBy({ top: delta, behavior: instant || prefersReducedMotion() ? "auto" : "smooth" }); }
     return delta !== 0;
   }
 
   // Calls back once a scroll has come to rest (or after a short cap).
   function afterScrollSettles(callback) {
-    var scroller = document.scrollingElement || document.documentElement;
+    var scroller = pageScroller();
     var last = scroller.scrollTop, still = 0, waited = 0;
     var tick = function () {
       waited += 40;
@@ -2184,6 +2191,30 @@
     e.target.dispatchEvent(paste);
   }
 
+  // Vditor reads pasted text as a paragraph of its own, and Markdown drops the spaces at a paragraph's ends. In the
+  // middle of a line they keep two words apart, so type them, and leave the caret between them for the paste.
+  // Four spaces at the start mean a code block.
+  function typeEdgeSpaces(text) {
+    var sel = window.getSelection();
+    var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
+    if (!edges || state.mode === "sv" || !state.editable || !sel.rangeCount) { return; }
+    var range = sel.getRangeAt(0);
+    var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    var line = node && node.closest("p,h1,h2,h3,h4,h5,h6,li,td,th");
+    // The editor itself is a <pre>, so only code inside the line counts.
+    if (!line || line.contains(node.closest("code,pre")) || !line.contains(range.endContainer)) { return; }
+    var side = document.createRange();
+    side.selectNodeContents(line);
+    side.setEnd(range.startContainer, range.startOffset);
+    var before = side.toString().trim() ? edges[1] : "";
+    side.selectNodeContents(line);
+    side.setStart(range.endContainer, range.endOffset);
+    var after = side.toString().trim() ? edges[2] : "";
+    if (!before && !after) { return; }
+    document.execCommand("insertText", false, before + after);
+    for (var i = 0; i < after.length; i++) { sel.modify("move", "backward", "character"); }
+  }
+
   function onTransfer(e) {
     var dt = e.clipboardData || e.dataTransfer;
     if (!dt) { return; }
@@ -2199,7 +2230,10 @@
       }
     }
     if (!dt.files || dt.files.length === 0) {
-      if (e.type === "paste") { pasteCleaned(e, dt); }
+      if (e.type === "paste") {
+        if (!e.ouroCleaned) { typeEdgeSpaces(dt.getData("text/plain")); }
+        pasteCleaned(e, dt);
+      }
       return;
     }
     var imgs = [];
@@ -2474,7 +2508,7 @@
     reloadValue: function (md) {
       // Like setValue, but preserves the reader's scroll position — used when
       // the open file is rewritten externally (agent edit) and we live-reload.
-      var scroller = document.scrollingElement || document.documentElement;
+      var scroller = pageScroller();
       var prevY = scroller ? scroller.scrollTop : window.scrollY;
       var cueTicket = changeMarks.begin((md == null) ? "" : md);
       state.value = (md == null) ? "" : md;
@@ -2503,7 +2537,7 @@
       if (!vditor || !ready) { state.value = next; setDirty(true); postCount(next); return; }
       var beforeText = "";
       try { beforeText = changeText(changeRoot()); } catch (e) { beforeText = ""; }
-      var scroller = document.scrollingElement || document.documentElement;
+      var scroller = pageScroller();
       var prevY = scroller ? scroller.scrollTop : window.scrollY;
       // Vditor records undo steps after its input delay. Record any typing
       // still waiting as its own step, replace the text, then record the
@@ -2582,7 +2616,7 @@
       // scroll) so the diagrams pick up the new Mermaid theme.
       var modeFlipped = (prevMode === "dark") !== (state.uiTheme === "dark");
       if (vditor && ready && modeFlipped && document.querySelector(".language-mermaid")) {
-        var scroller = document.scrollingElement || document.documentElement;
+        var scroller = pageScroller();
         var prevY = scroller ? scroller.scrollTop : window.scrollY;
         vditor.setValue(state.value, true);
         queueTableScrollReset();
@@ -2767,7 +2801,7 @@
     var count = 0;
     var out = md.replace(re, function () { count++; return replacement; });
     if (count > 0 && out !== md) {
-      var scroller = document.scrollingElement || document.documentElement;
+      var scroller = pageScroller();
       var y = scroller ? scroller.scrollTop : 0;
       state.value = out;
       if (ready) { vditor.setValue(out, true); }
