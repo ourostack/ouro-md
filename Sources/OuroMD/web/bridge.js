@@ -80,14 +80,17 @@
   }
 
   // Vditor moves the preview as the typing side scrolls, before it draws the line just typed there.
-  // Called once that line is in; the timer lets postRender change its height first.
-  function keepPreviewAtTheEnd(preview) {
-    setTimeout(function () {
-      if (state.mode !== "sv") { return; }
-      var side = pageScroller(), blank = parseFloat(side.style.paddingBottom || "0");
-      var left = side.scrollHeight - blank - side.clientHeight - side.scrollTop;
-      if (side.scrollTop > 0 && left < 40) { preview.scrollTop = preview.scrollHeight; }
-    }, 0);
+  // Called just before each redraw: if both sides were at their end, the preview goes to its new end.
+  function keepPreviewAtTheEnd(html) {
+    var preview = document.querySelector("#editor .vditor-preview");
+    if (state.mode !== "sv" || !preview) { return html; }
+    var side = pageScroller(), blank = parseFloat(side.style.paddingBottom || "0");
+    var left = function (el) { return el.scrollHeight - el.clientHeight - el.scrollTop; };
+    if (side.scrollTop > 0 && left(side) - blank < 40 && left(preview) < 40) {
+      // postRender changes the height of what was drawn; the timer runs after it.
+      setTimeout(function () { preview.scrollTop = preview.scrollHeight; }, 0);
+    }
+    return html;
   }
 
   // Preserve each theme's own spacing while letting real content scroll behind native glass.
@@ -1324,7 +1327,7 @@
         delay: 80,
         // Vditor's own buttons (phone widths, copy for WeChat) would stay over the text as it scrolls.
         actions: [],
-        parse: keepPreviewAtTheEnd,
+        transform: keepPreviewAtTheEnd,
         hljs: { enable: true, lineNumber: false, style: state.codeTheme },
         math: { engine: "KaTeX", inlineDigit: true },
         markdown: {

@@ -185,9 +185,11 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         }
     }
 
-    func testTypingHigherUpLeavesThePreviewWhereItWas() async throws {
-        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 700); 1")
-        let before = try await wait("the scroll") { $0.top == 700 && $0.preview.top > 0 }
+    func testARedrawLeavesAPreviewYouScrolledUpWhereItIs() async throws {
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 1e6); 1")
+        try await wait("the end") { $0.top > 700 && $0.preview.top > 700 }
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-preview').scrollTop -= 300; 1")
+        let before = try await place()
         _ = try await web.evaluateJavaScript("window.__ouroEditor.vditor.preview.render(window.__ouroEditor.vditor); 1")
         try await Task.sleep(for: .milliseconds(400))
         let after = try await place()
