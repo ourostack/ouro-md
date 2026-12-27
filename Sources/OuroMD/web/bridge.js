@@ -86,6 +86,9 @@
     return last ? last.getBoundingClientRect().bottom - side.getBoundingClientRect().bottom : 0;
   }
 
+  // Typing scrolls only far enough to show the cursor, so its own line can end a little lower.
+  function typingSideShowsEnd(side) { return endBelow(side, side) < 40; }
+
   function showPreviewEnd() {
     var preview = document.querySelector("#editor .vditor-preview");
     var below = preview ? endBelow(preview, preview.querySelector(".vditor-reset")) : 0;
@@ -97,7 +100,7 @@
     var side = document.querySelector("#editor .vditor-sv");
     if (!side) { return; }
     side.addEventListener("scroll", function () {
-      if (state.mode === "sv" && endBelow(side, side) < 2) { showPreviewEnd(); }
+      if (state.mode === "sv" && typingSideShowsEnd(side)) { showPreviewEnd(); }
     });
   }
 
@@ -105,7 +108,7 @@
   // A preview scrolled away from the end stays where it is.
   function followPreviewEnd(html) {
     var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
-    if (state.mode === "sv" && side && preview && endBelow(side, side) < 2 &&
+    if (state.mode === "sv" && side && preview && typingSideShowsEnd(side) &&
         endBelow(preview, preview.querySelector(".vditor-reset")) < 2) {
       // postRender changes the height of what was drawn; the timer runs after it.
       setTimeout(showPreviewEnd, 0);
