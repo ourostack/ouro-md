@@ -23,7 +23,7 @@ place — switch themes live, and read the same document four different ways.
 
 **Agents:** `"/Applications/Ouro MD.app/Contents/MacOS/ouro-md" --mcp --root <folder>` serves a folder of Markdown to an agent over MCP ([how](#siri-shortcuts-and-agents)).
 
-> **Status:** v0.9.184. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
+> **Status:** v0.9.185. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
 
 ---
 
@@ -105,12 +105,10 @@ For a map of current source-of-truth docs versus historical task artifacts, see
 ./scripts/pr-preflight.sh                   # local mirror of PR freshness, policy, tests, coverage, and native scenarios
 ```
 
-Shell dependency drift is watched by **Shell Dependency Watch**. The workflow runs
-daily, on demand, and from `repository_dispatch`; when the shared native app shell
-pin is stale, it refreshes `Package.resolved`, bumps the patch version, and opens
-or updates a single refresh PR when repository permissions allow it. If GitHub
-blocks PR creation, the workflow still pushes the stable automation branch and
-writes the compare link plus manual `gh pr create` command to the run summary.
+**Shell Dependency Watch** keeps the pin of the shared native app shell current. It looks every 15 minutes and after
+every push to `main`. When the shell's `main` has newer code that Ouro MD builds with, it refreshes `Package.resolved`,
+raises the patch version and opens a pull request that merges itself. Pull requests must carry the current shell;
+`main` and a running release don't stop when the shell moves on, because the next version brings it.
 
 To ship: run `./scripts/bump-version.sh <x.y.z>` — it rewrites `OuroMDRelease.version`,
 the release date, and this README status line in one shot (`make-app.sh` derives its

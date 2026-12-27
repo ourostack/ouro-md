@@ -103,7 +103,10 @@ final class UISurfaceTester {
         let availableTask = Task {
             await availableUpdateCoordinator.checkForReleaseUpdate()
         }
-        waitUntil(timeout: 3) { availableUpdateCoordinator.releaseSnapshot != nil }
+        guard waitUntil(timeout: 25, { availableUpdateCoordinator.releaseSnapshot != nil }) else {
+            print("available update: ✗ the pretend update check didn't answer within 25 s")
+            exit(1)
+        }
         let availableUpdateSize = fittingSize(
             OuroMDReleaseControls(updateCoordinator: availableUpdateCoordinator, showTitle: true)
                 .frame(width: 560, alignment: .leading),
@@ -120,8 +123,8 @@ final class UISurfaceTester {
             await installingCoordinator.installReleaseUpdate(destinationBundle: URL(fileURLWithPath: "/tmp/Ouro MD.app"))
         }
         // The pretend download runs until its state has been read below, so a slow Mac can't miss it.
-        guard waitUntil(timeout: 60, { installingCoordinator.installStatus?.contains("Downloading") == true }) else {
-            print("installing update review state: ✗ the pretend update didn't start downloading within 60 s; state \(installingCoordinator.appShellUpdateState.kind.rawValue)")
+        guard waitUntil(timeout: 25, { installingCoordinator.installStatus?.contains("Downloading") == true }) else {
+            print("installing update review state: ✗ the pretend update didn't start downloading within 25 s; state \(installingCoordinator.appShellUpdateState.kind.rawValue)")
             exit(1)
         }
         let installingSize = fittingSize(
@@ -130,8 +133,8 @@ final class UISurfaceTester {
         )
         let installingShellState = installingCoordinator.appShellUpdateState
         installingStateWasRead.finish()
-        guard waitUntil(timeout: 60, { installingCoordinator.installError != nil }) else {
-            print("update progress: ✗ the pretend download didn't fail within 60 s")
+        guard waitUntil(timeout: 25, { installingCoordinator.installError != nil }) else {
+            print("update progress: ✗ the pretend download didn't fail within 25 s")
             exit(1)
         }
         let failedSize = fittingSize(

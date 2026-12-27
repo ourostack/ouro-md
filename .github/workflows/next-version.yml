@@ -42,37 +42,25 @@ jobs:
         run: |
           set -euo pipefail
           branch=automation/next-version
-          open="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // ""')"
-
-          if [[ "$(./scripts/release-policy.sh needs-version)" != true ]]; then
+          # Read into a variable first: a check that couldn't reach GitHub has to stop here, not pass for "no".
+          needed="$(./scripts/release-policy.sh needs-version)"
+          if [[ "$needed" == false ]]; then
             echo "Every app change on main has a version of its own."
-            if [[ -n "$open" ]]; then
-              gh pr close "$open" --comment "Another change raised the version first, so this isn't needed."
-            fi
+            ./scripts/automation-pr.sh close "$branch" "Another change raised the version first, so this isn't needed."
             exit 0
           fi
+          [[ "$needed" == true ]] || { echo "error: needs-version printed '$needed'" >&2; exit 1; }
 
           released="$(./scripts/verify-release-version.sh --print)"
           version="$(./scripts/release-policy.sh next-patch)"
+          title="Release what merged after $released as $version"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$branch"
           ./scripts/bump-version.sh "$version"
-          git commit -am "Release what merged after $released as $version"
+          git commit -am "$title"
+          cat > "$RUNNER_TEMP/body.md" <<EOF
+          App changes merged while $released was being released, so they carry its version and nothing would ship them. This raises the version to $version, and its release carries them.
 
-          # Made again from main's tip each time, because main asks a pull request to be up to date before it merges.
-          if [[ -n "$open" ]] && git fetch -q origin "$branch" \
-            && git merge-base --is-ancestor origin/main FETCH_HEAD && git diff --quiet FETCH_HEAD HEAD; then
-            echo "#$open already raises the version to $version."
-          else
-            git push --force-with-lease origin "$branch"
-          fi
-
-          title="Release what merged after $released as $version"
-          body="App changes merged while $released was being released, so they carry its version and nothing would ship them. This raises the version to $version, and its release carries them. It changes nothing else, and merges itself when its checks pass."
-          if [[ -n "$open" ]]; then
-            gh pr edit "$open" --title "$title" --body "$body"
-          else
-            open="$(gh pr create --base main --head "$branch" --title "$title" --body "$body")"
-          fi
-          gh pr merge "$open" --auto --squash --subject "$title" --body "$body"
+          It changes nothing else, and merges itself when its checks pass.
+          EOF
+          ./scripts/automation-pr.sh publish "$branch" "$title" "$RUNNER_TEMP/body.md"

@@ -32,6 +32,7 @@ usage:
   scripts/release-policy.sh selftest-package-guards
   scripts/release-policy.sh selftest-harness-policy
   scripts/release-policy.sh selftest-vditor-vendor
+  scripts/release-policy.sh selftest-shell-dependency
   scripts/release-policy.sh selftest-shell-dependency-watch
   scripts/release-policy.sh selftest-live-update-runner
   scripts/release-policy.sh selftest-app-store-resubmission
@@ -1100,7 +1101,7 @@ if "git ls-remote" in checker:
 for needle in (
     "Shell CI/contract-only commits are intentionally ignored",
     "git clone --quiet --filter=blob:none --no-checkout --single-branch --branch main",
-    "git -C \"$tmp\" log -n 1 --format=%H HEAD -- Package.swift Sources",
+    "git -C \"$tmp\" log -n 1 --format=%H HEAD -- Package.swift Sources ':(exclude)Sources/OuroAppShellUISurfaceProbe'",
     "git -C \"$tmp\" merge-base --is-ancestor \"$package_revision\" \"$resolved_revision\"",
     "latest package-relevant",
     "has no newer package-relevant shell changes",
@@ -1172,42 +1173,31 @@ selftest_shell_dependency_watch_mode() {
 from pathlib import Path
 import re
 
-workflow = Path(".github/workflows/shell-dependency-watch.yml").read_text(encoding="utf-8")
+watch = Path(".github/workflows/shell-dependency-watch.yml").read_text(encoding="utf-8")
+version = Path(".github/workflows/next-version.yml").read_text(encoding="utf-8")
 refresh = Path("scripts/refresh-shell-dependency.sh").read_text(encoding="utf-8")
 
-workflow_needles = [
-    "workflow_dispatch:",
-    "repository_dispatch:",
-    "ouro-native-apple-app-shell-main-updated",
+for name, workflow in (("shell-dependency-watch.yml", watch), ("next-version.yml", version)):
+    for needle in (
+        "actions/create-github-app-token@v2",
+        "secrets.OURO_CURRENT_PRIVATE_KEY",
+        "token: ${{ steps.app-token.outputs.token }}",
+        "GH_TOKEN: ${{ steps.app-token.outputs.token }}",
+        "./scripts/automation-pr.sh publish",
+    ):
+        if needle not in workflow:
+            raise SystemExit(f"{name} must contain {needle!r}")
+    if re.search(r"\bgh pr\b", workflow):
+        raise SystemExit(f"{name} must reach pull requests through automation-pr.sh, which never touches a fork's")
+for needle in (
     "schedule:",
-    "contents: write",
-    "pull-requests: write",
-    "runs-on: macos-26",
-    "actions/create-github-app-token@v2",
-    "secrets.OURO_CURRENT_PRIVATE_KEY",
-    "token: ${{ steps.app-token.outputs.token }}",
-    "GH_TOKEN: ${{ steps.app-token.outputs.token }}",
     "./scripts/check-shell-dependency.sh",
     "./scripts/refresh-shell-dependency.sh",
-    "automation/ouro-md-refresh-shell-dependency",
     # bump-version.sh moves the version in the distribution manifest too; leaving it out fails the release checks.
     "git add Package.resolved README.md Sources/OuroMDCore/OuroMDRelease.swift distribution/apple-distribution.json",
-    "already has the desired tree",
-    "no open PR was found; creating one",
-    "write_manual_pr_summary",
-    "run_pr_command",
-    "GITHUB_STEP_SUMMARY",
-    "Manual PR command",
-    "gh pr create --repo",
-    'run_pr_command "updating refresh PR #${existing}" gh pr edit',
-    'run_pr_command "commenting on refresh PR #${existing}" gh pr comment',
-    'run_pr_command "creating refresh PR" gh pr create',
-]
-for needle in workflow_needles:
-    if needle not in workflow:
+):
+    if needle not in watch:
         raise SystemExit(f"shell-dependency-watch.yml must contain {needle!r}")
-if re.search(r"^\s+gh pr (create|edit|comment)\b", workflow, re.MULTILINE):
-    raise SystemExit("shell-dependency-watch.yml must route PR create/edit/comment through run_pr_command")
 
 refresh_needles = [
     "./scripts/check-shell-dependency.sh",
@@ -1226,61 +1216,79 @@ if re.search(r"re\.subn?\(\s*r?['\"]public static let releaseHighlights", refres
     raise SystemExit("refresh-shell-dependency.sh must add its highlight, not replace releaseHighlights")
 PY
 
+  # A fork's pull request from a branch of the same name must never be the one that is edited and merged.
   local tmp
   tmp="$(mktemp -d)"
   (
     trap 'rm -rf "$tmp"' EXIT
-    python3 - "$tmp/pr-fallback.sh" <<'PY'
-from pathlib import Path
-import sys
-
-workflow = Path(".github/workflows/shell-dependency-watch.yml").read_text(encoding="utf-8")
-lines = workflow.splitlines()
-start = next(index for index, line in enumerate(lines) if 'repo="${GITHUB_REPOSITORY:-ourostack/ouro-md}"' in line)
-end = next(index for index, line in enumerate(lines[start:], start) if 'existing="$(gh pr list' in line)
-prefix = "          "
-block = []
-for line in lines[start:end]:
-    if not line:
-        block.append("")
-        continue
-    if not line.startswith(prefix):
-        raise SystemExit(f"unexpected workflow indentation while extracting PR fallback: {line!r}")
-    block.append(line[len(prefix):])
-Path(sys.argv[1]).write_text("\n".join(block) + "\n", encoding="utf-8")
-PY
-    bash -n "$tmp/pr-fallback.sh"
     cat > "$tmp/gh" <<'SH'
 #!/usr/bin/env bash
-printf 'GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest): %s\n' "$*" >&2
-exit 42
+while [[ $# -gt 0 ]]; do [[ "$1" == --jq ]] && filter="$2"; shift; done
+printf '%s' "$FAKE_PRS" | jq -r "$filter"
 SH
     chmod +x "$tmp/gh"
-    : > "$tmp/body.md"
-    cat > "$tmp/run-fallback.sh" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-branch="automation/ouro-md-refresh-shell-dependency"
-title="Refresh shared shell dependency"
-source "$1"
-run_pr_command "creating refresh PR" gh pr create --repo "$repo" --base main --head "$branch" --title "$title" --body-file "$2"
-echo "run_pr_command should exit 0 after writing the manual PR summary" >&2
-exit 99
-SH
-    chmod +x "$tmp/run-fallback.sh"
-    PATH="$tmp:$PATH" \
-      GITHUB_REPOSITORY="ourostack/ouro-md" \
-      GITHUB_STEP_SUMMARY="$tmp/summary.md" \
-      bash "$tmp/run-fallback.sh" "$tmp/pr-fallback.sh" "$tmp/body.md" > "$tmp/fallback.log" 2>&1
-    # The fake refusal stays in this file, so a reader of the CI log does not take it for a real one.
-    grep -Fq "createPullRequest" "$tmp/fallback.log"
-    grep -Fq "Shell dependency refresh needs a PR" "$tmp/summary.md"
-    grep -Fq "automation/ouro-md-refresh-shell-dependency" "$tmp/summary.md"
-    grep -Fq "https://github.com/ourostack/ouro-md/compare/main...automation/ouro-md-refresh-shell-dependency" "$tmp/summary.md"
-    grep -Fq 'gh pr create --repo "ourostack/ouro-md" --base main --head "automation/ouro-md-refresh-shell-dependency" --title "Refresh shared shell dependency" --fill' "$tmp/summary.md"
-    grep -Fq "createPullRequest" "$tmp/summary.md"
+    fork='{"number":7,"isCrossRepository":true}'
+    ours='{"number":8,"isCrossRepository":false}'
+    got="$(PATH="$tmp:$PATH" FAKE_PRS="[$fork]" ./scripts/automation-pr.sh find x)"
+    [[ -z "$got" ]] || fail "automation-pr selftest: took a fork's pull request #$got"
+    got="$(PATH="$tmp:$PATH" FAKE_PRS="[$fork,$ours]" ./scripts/automation-pr.sh find x)"
+    [[ "$got" == 8 ]] || fail "automation-pr selftest: got '$got', want this repository's #8"
   )
   echo "shell dependency watch selftest ok"
+}
+
+# Replays #310 with a scratch shell repository: what a newer shell stops, and what it doesn't.
+selftest_shell_dependency_mode() {
+  local tmp
+  tmp="$(mktemp -d)"
+  (
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir -p "$tmp/app/scripts" "$tmp/shell"
+    cp Package.swift Package.resolved "$tmp/app/"
+    cp scripts/check-shell-dependency.sh "$tmp/app/scripts/"
+    git -C "$tmp/shell" init -q -b main
+    # Commits a change to one file of the scratch shell and prints the commit.
+    shell_commit() {
+      mkdir -p "$tmp/shell/$(dirname "$1")"
+      echo "$2" >> "$tmp/shell/$1"
+      git -C "$tmp/shell" add -A
+      git -C "$tmp/shell" -c user.name=selftest -c user.email=selftest@example.test -c commit.gpgsign=false \
+        -c core.hooksPath=/dev/null commit -qm "$2"
+      git -C "$tmp/shell" rev-parse HEAD
+    }
+    pin() {
+      python3 -c '
+import json, sys
+path, revision = sys.argv[1:]
+data = json.load(open(path, encoding="utf-8"))
+for pin in data["pins"]:
+    if pin["identity"] == "ouro-native-apple-app-shell":
+        pin["state"]["revision"] = revision
+json.dump(data, open(path, "w", encoding="utf-8"))
+' "$tmp/app/Package.resolved" "$1"
+    }
+    # expect WHAT pass|fail WORDS [flag]: the real shell's address reads the scratch one.
+    expect() {
+      local got=pass
+      GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$tmp/shell.insteadOf" \
+        GIT_CONFIG_VALUE_0="https://github.com/ourostack/ouro-native-apple-app-shell.git" \
+        "$tmp/app/scripts/check-shell-dependency.sh" ${4:+"$4"} > "$tmp/log" 2>&1 || got=fail
+      if [[ "$got" != "$2" ]] || ! grep -Fq "$3" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        fail "shell dependency selftest: $1: got $got, want $2 saying '$3'"
+      fi
+    }
+    pin "$(shell_commit Sources/OuroAppShellCore/Core.swift one)"
+    expect "a current pin" pass "fresh"
+    shell_commit Sources/OuroAppShellUISurfaceProbe/main.swift two >/dev/null
+    expect "a newer test probe, which no app ships" pass "no newer package-relevant"
+    shell_commit Sources/OuroAppShellCore/Core.swift three >/dev/null
+    expect "a newer shell, on a pull request" fail "is stale in Package.resolved"
+    expect "a newer shell, on main or in a release" pass "is behind" --allow-newer
+    pin 0123456789012345678901234567890123456789
+    expect "a pin that isn't on the shell's main" fail "isn't a commit of" --allow-newer
+  )
+  echo "shell dependency selftest ok"
 }
 
 selftest_live_update_runner_mode() {
@@ -1646,6 +1654,7 @@ case "$cmd" in
   selftest-package-guards) selftest_package_guards_mode "$@" ;;
   selftest-harness-policy) selftest_harness_policy_mode "$@" ;;
   selftest-vditor-vendor) selftest_vditor_vendor_mode "$@" ;;
+  selftest-shell-dependency) selftest_shell_dependency_mode "$@" ;;
   selftest-shell-dependency-watch) selftest_shell_dependency_watch_mode "$@" ;;
   selftest-live-update-runner) selftest_live_update_runner_mode "$@" ;;
   selftest-app-store-resubmission) selftest_app_store_resubmission_mode "$@" ;;

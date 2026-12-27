@@ -3,11 +3,25 @@
 # Keep Ouro MD dogfooding the current shared native app shell code. SwiftPM
 # branch dependencies still pin a concrete revision in Package.resolved, so a
 # plain checkout can silently keep using older shell package code unless we
-# guard it. Shell CI/contract-only commits are intentionally ignored here.
+# guard it. Shell CI/contract-only commits are intentionally ignored here, and
+# so is the shell's own test probe, which no app ships.
+#
+#   --allow-newer   For main and releases: say that the shell has moved on, and pass.
+#                   The pin was current when its change was approved, and Shell
+#                   Dependency Watch moves it; a release must not stop halfway
+#                   because the shell merged something meanwhile (#310). The pin
+#                   still has to be a commit of the shell's main.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+
+allow_newer=false
+case "${1:-}" in
+  "") ;;
+  --allow-newer) allow_newer=true ;;
+  *) echo "usage: $0 [--allow-newer]" >&2; exit 2 ;;
+esac
 
 identity="ouro-native-apple-app-shell"
 shell_url="https://github.com/ourostack/ouro-native-apple-app-shell.git"
@@ -72,11 +86,12 @@ shell_snapshot="$(
   trap 'rm -rf "$tmp"' EXIT
   git clone --quiet --filter=blob:none --no-checkout --single-branch --branch main "$shell_url" "$tmp"
   remote_revision="$(git -C "$tmp" rev-parse HEAD)"
-  package_revision="$(git -C "$tmp" log -n 1 --format=%H HEAD -- Package.swift Sources)"
+  package_revision="$(git -C "$tmp" log -n 1 --format=%H HEAD -- Package.swift Sources ':(exclude)Sources/OuroAppShellUISurfaceProbe')"
   [[ -n "$package_revision" ]] || exit 3
   pin_contains_package_revision=false
-  if git -C "$tmp" cat-file -e "$resolved_revision^{commit}" 2>/dev/null \
-    && git -C "$tmp" merge-base --is-ancestor "$package_revision" "$resolved_revision"; then
+  if ! git -C "$tmp" merge-base --is-ancestor "$resolved_revision" HEAD 2>/dev/null; then
+    pin_contains_package_revision=not-on-main
+  elif git -C "$tmp" merge-base --is-ancestor "$package_revision" "$resolved_revision"; then
     pin_contains_package_revision=true
   fi
   printf '%s\t%s\t%s\n' "$remote_revision" "$package_revision" "$pin_contains_package_revision"
@@ -86,6 +101,15 @@ remote_revision="${shell_snapshot%%$'\t'*}"
 remainder="${shell_snapshot#*$'\t'}"
 package_revision="${remainder%%$'\t'*}"
 pin_contains_package_revision="${remainder#*$'\t'}"
+
+if [[ "$pin_contains_package_revision" == "not-on-main" ]]; then
+  fail "$identity is pinned to $resolved_revision, which isn't a commit of $shell_url main"
+fi
+
+if [[ "$pin_contains_package_revision" != "true" && "$allow_newer" == true ]]; then
+  echo "shell dependency: $identity@$resolved_revision is behind $package_revision; Shell Dependency Watch opens the pull request that moves it"
+  exit 0
+fi
 
 if [[ "$pin_contains_package_revision" != "true" ]]; then
   cat >&2 <<EOF
