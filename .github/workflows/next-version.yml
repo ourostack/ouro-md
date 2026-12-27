@@ -1,0 +1,66 @@
+name: Next version
+
+# Gives an app change its own version when it merged while a release was running (#313). Such a change passes its checks
+# with the version being released, and once that release is out nothing would ship it. This looks at main after every push
+# and every finished release, and opens a pull request that only raises the version and merges itself. No merge waits.
+on:
+  push:
+    branches: [main]
+  workflow_run: { workflows: [Release], types: [completed], branches: [main] }
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: next-version
+  cancel-in-progress: false
+
+jobs:
+  next-version:
+    if: github.repository == 'ourostack/ouro-md' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The Ouro Current app writes the pull request: one that GitHub Actions opens starts no checks.
+      - name: Sign in as the Ouro Current app
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.OURO_CURRENT_APP_ID }}
+          private-key: ${{ secrets.OURO_CURRENT_PRIVATE_KEY }}
+
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Raise the version if main has app changes under a released one
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          branch=automation/next-version
+          # Read into a variable first: a check that couldn't reach GitHub has to stop here, not pass for "no".
+          needed="$(./scripts/release-policy.sh needs-version)"
+          if [[ "$needed" == false ]]; then
+            echo "Every app change on main has a version of its own."
+            ./scripts/automation-pr.sh close "$branch" "Another change raised the version first, so this isn't needed."
+            exit 0
+          fi
+          [[ "$needed" == true ]] || { echo "error: needs-version printed '$needed'" >&2; exit 1; }
+
+          released="$(./scripts/verify-release-version.sh --print)"
+          version="$(./scripts/release-policy.sh next-patch)"
+          title="Release what merged after $released as $version"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          ./scripts/bump-version.sh "$version"
+          git commit -am "$title"
+          cat > "$RUNNER_TEMP/body.md" <<EOF
+          App changes merged while $released was being released, so they carry its version and nothing would ship them. This raises the version to $version, and its release carries them.
+
+          It changes nothing else, and merges itself when its checks pass.
+          EOF
+          ./scripts/automation-pr.sh publish "$branch" "$title" "$RUNNER_TEMP/body.md"

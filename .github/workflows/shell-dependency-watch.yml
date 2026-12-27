@@ -1,24 +1,64 @@
 name: Shell Dependency Watch
 
+# Moves the pin of the shared app shell when the shell's main has code this app ships. A free Linux job looks every 15
+# minutes and after every push to main, and starts a Mac only when the pin is behind and no pull request moves it yet.
+# The shell can't tell this repository itself: it holds no credential that may start a workflow here.
 on:
   workflow_dispatch:
-  repository_dispatch:
-    types:
-      - ouro-native-apple-app-shell-main-updated
+  push:
+    branches: [main]
   schedule:
-    - cron: '17 11 * * *'
+    - cron: '7,22,37,52 * * * *'
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+  pull-requests: read
 
 concurrency:
   group: shell-dependency-watch
   cancel-in-progress: false
 
 jobs:
+  look:
+    name: Is the pin behind
+    if: github.repository == 'ourostack/ouro-md' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      refresh: ${{ steps.look.outputs.refresh }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch=automation/ouro-md-refresh-shell-dependency
+          stale() {
+            local output status=0
+            output="$(./scripts/check-shell-dependency.sh 2>&1)" || status=$?
+            printf '%s\n' "$output" >&2
+            if [[ "$status" -eq 0 ]]; then echo false
+            elif grep -q 'is stale in Package.resolved' <<< "$output"; then echo true
+            else return "$status"; fi
+          }
+          refresh="$(stale)"
+          if [[ "$refresh" == true ]]; then
+            # An open pull request that already moves the pin, from main's tip, needs no Mac.
+            current="$(./scripts/automation-pr.sh current "$branch")"
+            if [[ "$current" == true ]]; then
+              git show "origin/$branch:Package.resolved" > Package.resolved
+              refresh="$(stale)"
+            fi
+          fi
+          echo "refresh=$refresh" >> "$GITHUB_OUTPUT"
+
   refresh-shell-dependency:
-    if: github.repository == 'ourostack/ouro-md'
+    needs: look
+    if: needs.look.outputs.refresh == 'true'
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -33,6 +73,7 @@ jobs:
 
       - uses: actions/checkout@v5
         with:
+          ref: main
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
@@ -42,30 +83,10 @@ jobs:
           swift --version
           xcrun --sdk macosx --show-sdk-version
 
-      - name: Check shared shell freshness
-        id: freshness
-        run: |
-          set +e
-          output="$(./scripts/check-shell-dependency.sh 2>&1)"
-          status=$?
-          set -e
-          printf '%s\n' "$output"
-          if [ "$status" -eq 0 ]; then
-            echo "stale=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if printf '%s\n' "$output" | grep -q 'is stale in Package.resolved'; then
-            echo "stale=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          exit "$status"
-
       - name: Refresh shared shell dependency
-        if: steps.freshness.outputs.stale == 'true'
         run: ./scripts/refresh-shell-dependency.sh
 
       - name: Validate refresh diff
-        if: steps.freshness.outputs.stale == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -75,97 +96,26 @@ jobs:
           ./scripts/release-policy.sh freshness --mode pr --base-ref origin/main
           ./scripts/release-policy.sh scan .
 
-      - name: Open or update refresh PR
-        if: steps.freshness.outputs.stale == 'true'
+      - name: Open or update the pull request that moves the pin
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          branch="automation/ouro-md-refresh-shell-dependency"
-          title="Refresh shared shell dependency"
+          set -euo pipefail
+          branch=automation/ouro-md-refresh-shell-dependency
           version="$(./scripts/verify-release-version.sh --print)"
           shell_revision="$(python3 -c 'import json; data=json.load(open("Package.resolved", encoding="utf-8")); print(next(pin.get("state", {}).get("revision", "") for pin in data.get("pins", []) if pin.get("identity") == "ouro-native-apple-app-shell"))')"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          have_remote_branch=false
-          if git fetch origin "${branch}:refs/remotes/origin/${branch}"; then
-            have_remote_branch=true
-          fi
-          git checkout -B "$branch"
           git add Package.resolved README.md Sources/OuroMDCore/OuroMDRelease.swift distribution/apple-distribution.json
           if git diff --cached --quiet; then
-            echo "No refresh diff remains after validation."
+            echo "The pin became current meanwhile."
             exit 0
           fi
           git commit -m "Refresh shared shell dependency"
+          cat > "$RUNNER_TEMP/body.md" <<EOF
+          Moves \`ouro-native-apple-app-shell\` to [\`${shell_revision:0:8}\`](https://github.com/ourostack/ouro-native-apple-app-shell/commit/${shell_revision}) and Ouro MD to \`${version}\`, so its release carries the newer shell.
 
-          body="$RUNNER_TEMP/ouro-md-shell-refresh-pr.md"
-          {
-            echo "## Summary"
-            echo "- refresh \`ouro-native-apple-app-shell\` to \`${shell_revision}\`"
-            echo "- bump Ouro MD to \`${version}\` for the release freshness policy"
-            echo
-            echo "## Validation"
-            echo "- \`./scripts/refresh-shell-dependency.sh\`"
-            echo "- \`git diff --check\`"
-            echo "- \`./scripts/verify-release-version.sh\`"
-            echo "- \`./scripts/check-shell-dependency.sh\`"
-            echo "- \`./scripts/release-policy.sh freshness --mode pr --base-ref origin/main\`"
-            echo "- \`./scripts/release-policy.sh scan .\`"
-          } > "$body"
-
-          repo="${GITHUB_REPOSITORY:-ourostack/ouro-md}"
-
-          write_manual_pr_summary() {
-            local reason="$1"
-            reason="${reason//$'\n'/ }"
-            local compare_url="https://github.com/${repo}/compare/main...${branch}"
-            {
-              echo "## Shell dependency refresh needs a PR"
-              echo
-              echo "The refresh branch was pushed successfully, but this workflow could not open or update the pull request automatically."
-              echo
-              echo "- Reason: ${reason}"
-              echo "- Branch: \`${branch}\`"
-              echo "- Compare: ${compare_url}"
-              echo
-              echo "Manual PR command:"
-              echo '```sh'
-              printf 'gh pr create --repo "%s" --base main --head "%s" --title "%s" --fill\n' "$repo" "$branch" "$title"
-              echo '```'
-            } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          }
-
-          run_pr_command() {
-            local action="$1"
-            shift
-            local output
-            local status
-            set +e
-            output="$("$@" 2>&1)"
-            status=$?
-            set -e
-            printf '%s\n' "$output"
-            if [ "$status" -ne 0 ]; then
-              write_manual_pr_summary "${action} failed with exit ${status}: ${output}"
-              exit 0
-            fi
-          }
-
-          existing="$(gh pr list --repo "$repo" --head "$branch" --state open --json number --jq '.[0].number // ""')"
-          if [ "$have_remote_branch" = "true" ] && [ "$(git rev-parse HEAD^{tree})" = "$(git rev-parse "origin/$branch^{tree}")" ]; then
-            if [ -n "$existing" ]; then
-              echo "Existing refresh PR #${existing} already has the desired tree; leaving it untouched."
-              exit 0
-            fi
-            echo "Existing refresh branch already has the desired tree, but no open PR was found; creating one."
-          else
-            git push --force-with-lease origin "$branch"
-          fi
-
-          if [ -n "$existing" ]; then
-            run_pr_command "updating refresh PR #${existing}" gh pr edit "$existing" --repo "$repo" --title "$title" --body-file "$body"
-            run_pr_command "commenting on refresh PR #${existing}" gh pr comment "$existing" --repo "$repo" --body "Updated by Shell Dependency Watch for \`ouro-native-apple-app-shell@${shell_revision}\`."
-          else
-            run_pr_command "creating refresh PR" gh pr create --repo "$repo" --base main --head "$branch" --title "$title" --body-file "$body"
-          fi
+          Shell Dependency Watch opened this. It merges itself when its checks pass.
+          EOF
+          ./scripts/automation-pr.sh publish "$branch" "Refresh shared shell dependency" "$RUNNER_TEMP/body.md"
