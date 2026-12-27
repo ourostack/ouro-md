@@ -37,10 +37,14 @@ jobs:
         run: ./scripts/release-policy.sh freshness
       - name: Verify release policy PR base handling
         run: ./scripts/release-policy.sh selftest-pr-base
+      - name: Verify a change that merges during a release gets the next version
+        run: ./scripts/release-policy.sh selftest-needs-version
       - name: Verify release API fallback
         run: ./scripts/release-policy.sh selftest-release-api-fallback
       - name: Verify release package shell guard
         run: ./scripts/release-policy.sh selftest-package-guards
+      - name: Verify what a newer shell stops and what it doesn't
+        run: ./scripts/release-policy.sh selftest-shell-dependency
       - name: Verify shell dependency watch automation
         run: ./scripts/release-policy.sh selftest-shell-dependency-watch
       - name: Verify live update runner policy
@@ -60,7 +64,8 @@ jobs:
       - name: Scan source policy
         run: ./scripts/release-policy.sh scan .
       - name: Verify shared shell dependency freshness
-        run: ./scripts/check-shell-dependency.sh
+        # A pull request brings the current shell; what the shell merged since then doesn't turn main red.
+        run: ./scripts/check-shell-dependency.sh ${{ github.event_name == 'push' && '--allow-newer' || '' }}
       - name: Checkout Apple distribution kit
         uses: actions/checkout@v5
         with:
