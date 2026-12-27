@@ -105,6 +105,38 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         XCTAssertEqual(last?[2] as? Bool, true, "the first line starts below the header")
     }
 
+    func testMovingUpKeepsTheCaretBelowTheHeader() async throws {
+        let caret = "(() => { const r = getSelection().getRangeAt(0).getBoundingClientRect(); return [r.top, r.height]; })()"
+        XCTAssertTrue(window.makeFirstResponder(web))
+        _ = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode() && !walk.currentNode.data.includes('Paragraph 40.')) {}
+          side.focus({ preventScroll: true });
+          getSelection().collapse(walk.currentNode, 3);
+          return 1;
+        })()
+        """)
+        // Placing the caret brings it into view a moment later. Only then put its line just below the header.
+        try await Task.sleep(for: .milliseconds(500))
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTop += \(caret)[0] - 57; 1")
+        try await Task.sleep(for: .milliseconds(200))
+        let first = try await web.evaluateJavaScript(caret) as? [Double] ?? []
+        XCTAssertEqual(first.first ?? 0, 57, accuracy: 2, "the caret starts just below the header")
+        let start = try await place().top
+        XCTAssertGreaterThan(start, 700)
+        XCTAssertTrue(window.makeFirstResponder(web))
+        for _ in 0..<8 {
+            NSApp.sendAction(#selector(NSResponder.moveUp(_:)), to: web, from: nil)
+            try await Task.sleep(for: .milliseconds(100))
+            let line = try await web.evaluateJavaScript(caret) as? [Double] ?? []
+            // An empty line has no box to measure.
+            if line.count == 2, line[1] > 0 { XCTAssertGreaterThanOrEqual(line[0], 51, "the caret is behind the header") }
+        }
+        let end = try await place().top
+        XCTAssertLessThan(end, start - 40, "the text follows the caret up")
+    }
+
     func testAnotherProgramsWriteKeepsYourPlace() async throws {
         _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 700); 1")
         try await wait("the scroll") { $0.top == 700 }
