@@ -1,0 +1,31 @@
+# The UI tests that let Ouro Feel read and scroll the built OuroMD.app (#237). SwiftPM can't hold a UI test bundle, so
+# XcodeGen makes this one from here. scripts/run-feel-checks.sh generates and runs it, on a hosted Mac only.
+name: OuroMDFeel
+options:
+  createIntermediateGroups: true
+packages:
+  # The checkout SwiftPM already resolved for the app, so Feel is always the version the app's own Ouro UI is.
+  OuroUIApple:
+    path: ../.build/checkouts/ouro-ui-apple
+targets:
+  OuroMDFeelTests:
+    type: bundle.ui-testing
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources: [FeelTests.swift]
+    dependencies:
+      - package: OuroUIApple
+        product: OuroFeel
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.md.feel-tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+schemes:
+  OuroMDFeel:
+    build:
+      targets:
+        OuroMDFeelTests: [test]
+    test:
+      targets: [OuroMDFeelTests]

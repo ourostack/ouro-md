@@ -23,6 +23,8 @@ on:
       - 'Package.resolved'
       - 'scripts/capture-window-chrome.sh'
       - 'scripts/run-hosted-native-proof.sh'
+      - 'scripts/run-feel-checks.sh'
+      - 'UITests/**'
       - 'scripts/lib/window-id.swift'
       - '.github/workflows/window-chrome.yml'
       - 'Tests/OuroMDTests/NativeHeaderRenderingTests.swift'
@@ -36,6 +38,8 @@ on:
       - 'Package.resolved'
       - 'scripts/capture-window-chrome.sh'
       - 'scripts/run-hosted-native-proof.sh'
+      - 'scripts/run-feel-checks.sh'
+      - 'UITests/**'
       - 'scripts/lib/window-id.swift'
       - '.github/workflows/window-chrome.yml'
       - 'Tests/OuroMDTests/NativeHeaderRenderingTests.swift'
@@ -136,6 +140,14 @@ jobs:
           export OURO_PROOF_RUNNER="$PWD/scripts/run-hosted-native-proof.sh"
           cd .ci/header-opaque
           "$OURO_PROOF_RUNNER" header
+      # Ouro Feel drives the built app as a person would. One Mac is enough: it reads positions, not pixels.
+      - name: Check that the page holds still and the header floats over it
+        if: matrix.runner == 'macos-26'
+        env:
+          OURO_MD_TELEMETRY_DISABLED: '1'
+        run: |
+          ./make-app.sh
+          ./scripts/run-feel-checks.sh
       - name: Restore owned preferences after interrupted native capture
         if: always()
         env:
@@ -151,3 +163,9 @@ jobs:
           name: native-header-rendering-${{ matrix.runner }}
           path: .build/header-rendering
           if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: failure() && matrix.runner == 'macos-26'
+        with:
+          name: ouro-feel
+          path: .build/feel/feel.log
+          if-no-files-found: ignore
