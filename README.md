@@ -23,7 +23,7 @@ place — switch themes live, and read the same document four different ways.
 
 **Agents:** `"/Applications/Ouro MD.app/Contents/MacOS/ouro-md" --mcp --root <folder>` serves a folder of Markdown to an agent over MCP ([how](#siri-shortcuts-and-agents)).
 
-> **Status:** v0.9.183. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
+> **Status:** v0.9.184. Reads and edits Markdown today, signed and notarized for Mac. See [Install](#install).
 
 ---
 
@@ -120,6 +120,9 @@ requires embedded PostHog telemetry for production direct-download publishes,
 runs packaged-app probes, uploads the zip/DMG/manifest, and publishes
 `v<VERSION>`. It no-ops when that tag already exists. Use workflow dispatch with
 `dry_run=true` to build/probe on a GitHub macOS runner without publishing.
+
+An app change that merges while a release is running has the version that's going out, so that release doesn't
+carry it. The **Next version** workflow then opens a pull request that raises the version and merges itself.
 
 For a local package smoke:
 

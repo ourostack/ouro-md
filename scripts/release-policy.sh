@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Shared release policy for CI, release packaging, and local maintainer checks.
-# It answers three questions:
+# It answers four questions:
 #   freshness         Does this app/release-affecting change have a new version?
+#   needs-version     Does main hold app changes under a version that is already released?
 #   scan              Are source/artifacts free of a forbidden legacy brand token?
 #   verify-published  Does the public release/installer point at this build?
 set -euo pipefail
@@ -21,9 +22,12 @@ usage() {
   cat >&2 <<'USAGE'
 usage:
   scripts/release-policy.sh freshness [--mode auto|pr|main] [--base-ref REF] [--repo OWNER/REPO]
+  scripts/release-policy.sh needs-version [--repo OWNER/REPO]
+  scripts/release-policy.sh next-patch
   scripts/release-policy.sh release-exists --version X.Y.Z [--repo OWNER/REPO]
   scripts/release-policy.sh scan [PATH...]
   scripts/release-policy.sh selftest-pr-base
+  scripts/release-policy.sh selftest-needs-version
   scripts/release-policy.sh selftest-release-api-fallback
   scripts/release-policy.sh selftest-package-guards
   scripts/release-policy.sh selftest-harness-policy
@@ -685,8 +689,82 @@ freshness_mode() {
     return 0
   fi
 
+  # Not a failure: a change that merges while a release is running ends up here with nobody at fault, and
+  # .github/workflows/next-version.yml opens the pull request that gives it the next version.
+  main_needs_version=true
   printf '%s\n' "$relevant" >&2
-  fail "v$version already exists at $target_sha; app/release-affecting main changes need a new version"
+  echo "release freshness: v$version already exists at $target_sha, so these changes wait for the next version; the Next version workflow opens its pull request"
+}
+
+# Prints true when main holds app changes under a version that is already released, and false otherwise.
+needs_version_mode() {
+  main_needs_version=false
+  freshness_mode --mode main "$@" >&2
+  printf '%s\n' "$main_needs_version"
+}
+
+next_patch() {
+  local major minor patch
+  IFS=. read -r major minor patch <<< "$1"
+  printf '%s.%s.%s\n' "$major" "$minor" "$((patch + 1))"
+}
+
+# Replays #313 in a scratch copy: a release is published from one commit while an app change merges behind it.
+selftest_needs_version_mode() {
+  local tmp
+  tmp="$(mktemp -d)"
+  (
+    trap 'rm -rf "$tmp"' EXIT
+    version="$(current_version)"
+    mkdir "$tmp/bin" "$tmp/repo"
+    cp -R README.md make-app.sh scripts Sources distribution "$tmp/repo/"
+    cd "$tmp/repo"
+    git init -q
+    commit() {
+      git add -A
+      git -c user.name=selftest -c user.email=selftest@example.test -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm "$1"
+    }
+    expect() {
+      local got
+      got="$(PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh needs-version --repo ourostack/ouro-md 2>"$tmp/log")" \
+        || { cat "$tmp/log" >&2; fail "needs-version selftest: $1: the command failed"; }
+      [[ "$got" == "$2" ]] || { cat "$tmp/log" >&2; fail "needs-version selftest: $1: got '$got', want '$2'"; }
+    }
+    commit released
+    released="$(git rev-parse HEAD)"
+    cat > "$tmp/bin/gh" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "release list") cat "$tmp/releases.json" ;;
+  "release view") printf '{"tagName":"%s","targetCommitish":"%s","url":"https://example.test"}\n' "\$3" "$released" ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$tmp/bin/gh"
+
+    # The app change merges first, while the release of the commit before it is still running.
+    echo '// changed' >> Sources/OuroMD/main.swift
+    commit "an app change"
+    printf '[{"tagName":"v0.0.1","isDraft":false,"isPrerelease":false}]\n' > "$tmp/releases.json"
+    expect "while the release is running" false
+
+    # The release is published, so the app change has no version of its own.
+    printf '[{"tagName":"v%s","isDraft":false,"isPrerelease":false}]\n' "$version" > "$tmp/releases.json"
+    expect "an app change after the released commit" true
+    PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode main --repo ourostack/ouro-md >/dev/null 2>&1 \
+      || fail "needs-version selftest: main must stay green while the next version is on its way"
+
+    # The bump that Next version makes settles it.
+    ./scripts/bump-version.sh "$(./scripts/release-policy.sh next-patch)" >/dev/null
+    commit "next version"
+    expect "after the bump" false
+
+    git checkout -q "$released"
+    echo changed >> README.md
+    commit "a change to docs"
+    expect "docs only after the released commit" false
+  )
+  echo "needs-version selftest ok"
 }
 
 scan_path() {
@@ -1558,9 +1636,12 @@ shift
 
 case "$cmd" in
   freshness) freshness_mode "$@" ;;
+  needs-version) needs_version_mode "$@" ;;
+  next-patch) next_patch "$(current_version)" ;;
   release-exists) release_exists_mode "$@" ;;
   scan) scan_mode "$@" ;;
   selftest-pr-base) selftest_pr_base_mode "$@" ;;
+  selftest-needs-version) selftest_needs_version_mode "$@" ;;
   selftest-release-api-fallback) selftest_release_api_fallback_mode "$@" ;;
   selftest-package-guards) selftest_package_guards_mode "$@" ;;
   selftest-harness-policy) selftest_harness_policy_mode "$@" ;;

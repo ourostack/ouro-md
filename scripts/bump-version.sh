@@ -59,6 +59,12 @@ readme="README.md"
 manifest="distribution/apple-distribution.json"
 today="$(date +%Y-%m-%d)"
 
+# Edit a file in place with one sed that both macOS and Linux accept: Next version runs this on Linux.
+edit() {
+  sed -i.bak -E "$1" "$2"
+  rm -f "$2.bak"
+}
+
 # Refuse to go backwards (or sideways): a stale source version silently
 # overwriting a newer one is the footgun that cascades into release-version
 # collisions. Override with --allow-downgrade for a deliberate rollback.
@@ -69,16 +75,16 @@ if [[ -n "$current" && "$allow_downgrade" -ne 1 ]] && version_le "$new" "$curren
   exit 2
 fi
 
-sed -i '' -E "s/(static let version = \")[0-9]+\.[0-9]+\.[0-9]+(\")/\1${new}\2/" "$swift_file"
-sed -i '' -E "s/(static let releaseDate = \")[0-9]{4}-[0-9]{2}-[0-9]{2}(\")/\1${today}\2/" "$swift_file"
-sed -i '' -E "s/(> \*\*Status:\*\* v)[0-9]+\.[0-9]+\.[0-9]+/\1${new}/" "$readme"
+edit "s/(static let version = \")[0-9]+\.[0-9]+\.[0-9]+(\")/\1${new}\2/" "$swift_file"
+edit "s/(static let releaseDate = \")[0-9]{4}-[0-9]{2}-[0-9]{2}(\")/\1${today}\2/" "$swift_file"
+edit "s/(> \*\*Status:\*\* v)[0-9]+\.[0-9]+\.[0-9]+/\1${new}/" "$readme"
 
 # The Apple distribution manifest carries the app version on its mac-app-store
 # channel (store.version), and CI's distribution-kit contract fails a bump that
 # leaves it stale. It's the only quoted semver ("x.y.z") in the file
 # (schemaVersion is a bare integer), so a targeted sed can't hit anything else.
 if [[ -f "$manifest" ]]; then
-  sed -i '' -E "s/(\"version\"[[:space:]]*:[[:space:]]*\")[0-9]+\.[0-9]+\.[0-9]+(\")/\1${new}\2/" "$manifest"
+  edit "s/(\"version\"[[:space:]]*:[[:space:]]*\")[0-9]+\.[0-9]+\.[0-9]+(\")/\1${new}\2/" "$manifest"
   manifest_version="$(sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' "$manifest" | head -1)"
   if [[ "$manifest_version" != "$new" ]]; then
     echo "error: failed to bump $manifest to $new (found '${manifest_version:-<none>}')." >&2
