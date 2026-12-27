@@ -112,6 +112,15 @@
     if (!dirty) { postTyping(); }
   }
 
+  // At the first key after a document opens, Vditor notes the caret's place for undo by putting a marker in the text.
+  // That splits the text and WebKit drops a selection in it, so Command-C copied nothing. Skip it for a selection.
+  function keepSelectionAtFirstKey() {
+    var undo = vditor.vditor.undo, record = undo.recordFirstPosition;
+    undo.recordFirstPosition = function () {
+      if (window.getSelection().isCollapsed) { record.apply(undo, arguments); }
+    };
+  }
+
   // A paste, and anything else Vditor puts in the page itself, sends no input event. In the normal view Vditor sets a
   // timer to report every edit, so count the edit when the timer is set. Its setValue sets the timer too, and reports
   // nothing. (Source mode reports at once.)
@@ -1335,6 +1344,7 @@
         installEditorQOL();
         installWritingToolsGuard();
         countEditsVditorMakes();
+        keepSelectionAtFirstKey();
         installPasteHighlight();
         changeMarks.update();
         postCount(state.value);

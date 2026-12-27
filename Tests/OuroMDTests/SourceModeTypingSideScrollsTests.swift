@@ -176,4 +176,25 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             XCTAssertTrue((48...130).contains(now[at + 1]), "so does the preview: \(now)")
         }
     }
+
+    /// ourostack/ouro-md#335: the first key pressed after opening a document dropped the selection, so Command-C copied nothing.
+    func testAKeyKeepsTheSelection() async throws {
+        let kept = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode() && !walk.currentNode.data.includes('Paragraph 2.')) {}
+          const text = walk.currentNode, at = text.data.indexOf('Paragraph 2.');
+          side.focus({ preventScroll: true });
+          getSelection().setBaseAndExtent(text, at, text, at + 9);
+          const key = init => text.parentElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+          key({ key: 'c', code: 'KeyC', metaKey: true });
+          const after = getSelection().toString();
+          key({ key: 'X', code: 'KeyX' });
+          document.execCommand('insertText', false, 'X');
+          return [after, window.__ouroEditor.getValue().includes('\\n\\nX 2.\\n\\n')];
+        })()
+        """) as? [Any]
+        XCTAssertEqual(kept?.first as? String, "Paragraph")
+        XCTAssertEqual(kept?.last as? Bool, true, "typing replaces the selected word")
+    }
 }

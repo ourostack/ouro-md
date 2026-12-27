@@ -9,6 +9,7 @@ public enum OuroMDRelease {
     public static let releaseDate = "2026-12-27"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "In Source mode, a selected word stays selected when you press a key, so you can copy it, cut it or type over it.",
         "Copying and pasting keep the space at either end of the text, also when you type on straight after, and a paste into a table stays in its own cell.",
         "What you paste into inline code is saved.",
         "In Source mode, clicking a heading in the outline moves the side you type in as well as the preview.",
