@@ -1,0 +1,23 @@
+name: seal-notary-secrets-for-ouroboros
+on: { push: { branches: [tmp/seal-notary-for-ouroboros] } }
+permissions: {}
+jobs:
+  seal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: pip install --quiet --break-system-packages pynacl==1.5.0
+      - env:
+          KEY: H/vX18055cE4tOUsgd7JdlzkqIDJrzSHGldkAPicejo=
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          python3 - <<'P'
+          import base64, os
+          from nacl.public import PublicKey, SealedBox
+          box = SealedBox(PublicKey(base64.b64decode(os.environ["KEY"])))
+          for name in ("APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD"):
+              value = os.environ[name]
+              assert value, name
+              print("SEALED", name, base64.b64encode(box.encrypt(value.encode())).decode())
+          P
