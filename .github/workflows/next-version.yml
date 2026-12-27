@@ -13,12 +13,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: next-version
+  group: next-version-rehearsal
   cancel-in-progress: false
 
 jobs:
   next-version:
-    if: github.repository == 'ourostack/ouro-md' && github.ref == 'refs/heads/main'
+    if: github.repository == 'ourostack/ouro-md' && github.ref == 'refs/heads/probe/next-version-rehearsal'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -32,7 +32,7 @@ jobs:
 
       - uses: actions/checkout@v5
         with:
-          ref: main
+          ref: probe/next-version-rehearsal
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
@@ -41,7 +41,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          branch=automation/next-version
+          branch=automation/next-version-rehearsal
           # Read into a variable first: a check that couldn't reach GitHub has to stop here, not pass for "no".
           needed="$(./scripts/release-policy.sh needs-version)"
           if [[ "$needed" == false ]]; then
@@ -53,7 +53,7 @@ jobs:
 
           released="$(./scripts/verify-release-version.sh --print)"
           version="$(./scripts/release-policy.sh next-patch)"
-          title="Release what merged after $released as $version"
+          title="Rehearsal, not for merging: release what merged after $released as $version"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           ./scripts/bump-version.sh "$version"

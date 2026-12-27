@@ -251,3 +251,4 @@ MainActor.assumeIsolated {
     MenuBuilder.install(into: application, target: appDelegate)
     application.run()
 }
+// Rehearsal of #313: an app change under a released version. Not for merging.
