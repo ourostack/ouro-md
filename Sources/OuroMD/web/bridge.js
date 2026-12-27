@@ -86,7 +86,7 @@
     return last ? last.getBoundingClientRect().bottom - side.getBoundingClientRect().bottom : 0;
   }
 
-  // Typing scrolls only far enough to show the cursor, so its own line can end a little lower.
+  // Typing scrolls only far enough to show the cursor, and a blank line can follow the one it's on.
   function typingSideShowsEnd(side) { return endBelow(side, side) < 40; }
 
   function showPreviewEnd() {
