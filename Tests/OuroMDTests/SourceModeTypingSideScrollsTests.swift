@@ -150,6 +150,50 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         XCTAssertEqual(now.page, 0)
     }
 
+    /// ourostack/ouro-md#350: the preview moved before the new line was drawn in it, so it stopped a line short.
+    func testThePreviewShowsWhatYouTypeAtTheEnd() async throws {
+        XCTAssertTrue(window.makeFirstResponder(web))
+        for word in ["Lantern", "Harbour", "Zebra"] {
+            _ = try await web.evaluateJavaScript("""
+            (() => {
+              const side = document.querySelector('.vditor-sv');
+              side.focus({ preventScroll: true });
+              getSelection().selectAllChildren(side); getSelection().collapseToEnd();
+              for (let i = 0; i < 2; i++) {
+                getSelection().anchorNode.parentElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+              }
+              document.execCommand('insertText', false, '\(word) at the end.');
+              return 1;
+            })()
+            """)
+            try await Task.sleep(for: .milliseconds(600))
+            let shown = try await web.evaluateJavaScript("""
+            (() => {
+              const side = document.querySelector('.vditor-sv'), preview = document.querySelector('.vditor-preview');
+              const walk = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT), range = document.createRange();
+              while (walk.nextNode()) if (walk.currentNode.data.includes('\(word) at the end.')) range.selectNodeContents(walk.currentNode);
+              const line = range.getBoundingClientRect(), box = preview.getBoundingClientRect();
+              return [side.scrollTop, line.height, box.bottom - line.bottom, preview.scrollHeight - preview.clientHeight - preview.scrollTop];
+            })()
+            """) as? [Double] ?? []
+            XCTAssertEqual(shown.count, 4)
+            guard shown.count == 4 else { return }
+            XCTAssertGreaterThan(shown[0], 700, "the typing side follows the caret: \(shown)")
+            XCTAssertGreaterThan(shown[1], 0, "the preview has the new line: \(shown)")
+            XCTAssertGreaterThanOrEqual(shown[2], 0, "the new line is on screen in the preview: \(shown)")
+            XCTAssertEqual(shown[3], 0, accuracy: 2, "the preview is at its end: \(shown)")
+        }
+    }
+
+    func testTypingHigherUpLeavesThePreviewWhereItWas() async throws {
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 700); 1")
+        let before = try await wait("the scroll") { $0.top == 700 && $0.preview.top > 0 }
+        _ = try await web.evaluateJavaScript("window.__ouroEditor.vditor.preview.render(window.__ouroEditor.vditor); 1")
+        try await Task.sleep(for: .milliseconds(400))
+        let after = try await place()
+        XCTAssertEqual(after.preview.top, before.preview.top, accuracy: 2)
+    }
+
     /// ourostack/ouro-md#331
     func testTheOutlineMovesBothSides() async throws {
         let filler = (1...30).map { "Paragraph \($0)." }.joined(separator: "\n\n")

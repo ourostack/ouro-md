@@ -79,6 +79,17 @@
       document.scrollingElement || document.documentElement;
   }
 
+  // Vditor moves the preview as the typing side scrolls, before it draws the line just typed there.
+  // Called once that line is in; the timer lets postRender change its height first.
+  function keepPreviewAtTheEnd(preview) {
+    setTimeout(function () {
+      if (state.mode !== "sv") { return; }
+      var side = pageScroller(), blank = parseFloat(side.style.paddingBottom || "0");
+      var left = side.scrollHeight - blank - side.clientHeight - side.scrollTop;
+      if (side.scrollTop > 0 && left < 40) { preview.scrollTop = preview.scrollHeight; }
+    }, 0);
+  }
+
   // Preserve each theme's own spacing while letting real content scroll behind native glass.
   function applyHeaderFlowPadding() {
     var roots = document.querySelectorAll("#editor .vditor-reset");
@@ -1313,6 +1324,7 @@
         delay: 80,
         // Vditor's own buttons (phone widths, copy for WeChat) would stay over the text as it scrolls.
         actions: [],
+        parse: keepPreviewAtTheEnd,
         hljs: { enable: true, lineNumber: false, style: state.codeTheme },
         math: { engine: "KaTeX", inlineDigit: true },
         markdown: {
