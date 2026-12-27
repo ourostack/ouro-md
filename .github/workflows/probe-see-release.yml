@@ -1,0 +1,38 @@
+name: Probe, see 0.9.185 working
+# Throwaway, for #324: tries the released app with real keys, wheel and pointer. Never merged.
+on:
+  push:
+    branches: [probe/see-0-9-185-source-and-paste]
+permissions:
+  contents: read
+jobs:
+  see:
+    runs-on: macos-26
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        v: ['0.9.185', '0.9.184']
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - name: Install the released app from its public download, as people do
+        run: |
+          sw_vers; v=${{ matrix.v }}
+          curl -fsSL -o "$RUNNER_TEMP/app.dmg" "https://github.com/ourostack/ouro-md/releases/download/v$v/Ouro-MD-$v.dmg"
+          shasum -a 256 "$RUNNER_TEMP/app.dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/vol" "$RUNNER_TEMP/app.dmg" >/dev/null
+          ditto "$RUNNER_TEMP/vol/Ouro MD.app" "/Applications/Ouro MD.app"
+          spctl -a -vv "/Applications/Ouro MD.app"
+          defaults read "/Applications/Ouro MD.app/Contents/Info" CFBundleShortVersionString
+          for t in ax wheel ocr hand; do swiftc -o "$RUNNER_TEMP/$t" .github/probe/$t.swift; done
+      - name: Paste (#314)
+        run: bash .github/probe/paste2.sh ${{ matrix.v }}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: pictures-${{ matrix.v }}
+          path: ${{ runner.temp }}/pictures/*.png
