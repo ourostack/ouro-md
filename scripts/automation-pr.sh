@@ -30,7 +30,9 @@ on_main_tip() {
 
 # Somebody pushed their own commit to the branch, to get its checks to pass. It is theirs to finish.
 repaired() {
-  git log --no-merges --format=%ae "origin/main..origin/$1" | grep -qv 'github-actions\[bot\]@users.noreply.github.com$'
+  local authors
+  authors="$(git log --no-merges --format=%ae "origin/main..origin/$1")"
+  [[ -n "$authors" ]] && grep -qv 'github-actions\[bot\]@users.noreply.github.com$' <<< "$authors"
 }
 
 merges_itself() {
