@@ -153,6 +153,9 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
     /// ourostack/ouro-md#350: the preview moved before the new line was drawn in it, so it stopped a line short.
     func testThePreviewShowsWhatYouTypeAtTheEnd() async throws {
         XCTAssertTrue(window.makeFirstResponder(web))
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 1e6); 1")
+        try await wait("the end") { $0.top > 700 && $0.preview.top > 700 }
+        var start = try await place().top
         for word in ["Lantern", "Harbour", "Zebra"] {
             _ = try await web.evaluateJavaScript("""
             (() => {
@@ -162,11 +165,16 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
               for (let i = 0; i < 2; i++) {
                 getSelection().anchorNode.parentElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
               }
-              document.execCommand('insertText', false, '\(word) at the end.');
               return 1;
             })()
             """)
-            try await Task.sleep(for: .milliseconds(600))
+            // Only typing that comes through the app brings the caret into view, as a person's does.
+            NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "\(word) at the end.")
+            for _ in 0..<100 {
+                if try await web.evaluateJavaScript("document.querySelector('.vditor-preview').textContent.includes('\(word) at the end.')") as? Bool == true { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try await Task.sleep(for: .milliseconds(300))
             let shown = try await web.evaluateJavaScript("""
             (() => {
               const side = document.querySelector('.vditor-sv'), preview = document.querySelector('.vditor-preview');
@@ -178,7 +186,8 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             """) as? [Double] ?? []
             XCTAssertEqual(shown.count, 4)
             guard shown.count == 4 else { return }
-            XCTAssertGreaterThan(shown[0], 700, "the typing side follows the caret: \(shown)")
+            XCTAssertGreaterThan(shown[0], start + 10, "the typing side follows the caret: \(shown)")
+            start = shown[0]
             XCTAssertGreaterThan(shown[1], 0, "the preview has the new line: \(shown)")
             XCTAssertGreaterThanOrEqual(shown[2], 0, "the new line is on screen in the preview: \(shown)")
             XCTAssertEqual(shown[3], 0, accuracy: 2, "the preview is at its end: \(shown)")
