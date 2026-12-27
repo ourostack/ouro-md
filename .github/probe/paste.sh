@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #314: pastes text with a space at either end into the installed app, and reads the saved file. Usage: paste.sh VERSION
+# #314: pastes text with a space at either end into the installed app, and reads the saved file. Usage: paste.sh VERSION (from the 0.9.185 check)
 set -u
 v="$1"; . "$(dirname "$0")/lib.sh"; good=0; bad=0; undobad=0
 doc() { cat > "$1" <<'M'

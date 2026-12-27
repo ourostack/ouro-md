@@ -3,7 +3,7 @@
 import AppKit
 let a = CommandLine.arguments, src = CGEventSource(stateID: .hidSystemState)
 let codes: [String: CGKeyCode] = ["left": 123, "right": 124, "down": 125, "up": 126, "pgup": 116, "pgdn": 121, "home": 115, "end": 119, "ret": 36, "esc": 53, "del": 51, "tab": 48,
-  "a": 0, "s": 1, "z": 6, "x": 7, "q": 12, "w": 13, "c": 8, "v": 9, "f": 3, "g": 5, "l": 37, "/": 44, "1": 18]
+  "a": 0, "s": 1, "z": 6, "x": 7, "q": 12, "w": 13, "c": 8, "v": 9, "f": 3, "g": 5, "l": 37, "/": 44, "1": 18, "fdel": 117, "b": 11, "y": 16]
 func mouse(_ t: CGEventType, _ p: CGPoint) { CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap) }
 func n(_ i: Int) -> Double { Double(a[i])! }
 switch a[1] {
@@ -38,6 +38,13 @@ case "clip":
     let s = NSMutableAttributedString(string: a[3], attributes: [.font: NSFont(name: "Helvetica", size: 14)!])
     b.setData(s.rtf(from: NSRange(location: 0, length: s.length), documentAttributes: [:])!, forType: .rtf); b.setString(a[3], forType: .string)
   } else { b.setString(a[3], forType: .string) }
+case "clipraw": print("[" + (NSPasteboard.general.string(forType: a[2] == "html" ? .html : .string) ?? "") + "]", terminator: "")
+case "clickshift":
+  let p = CGPoint(x: n(2), y: n(3)); mouse(.mouseMoved, p); usleep(100000)
+  for t in [CGEventType.leftMouseDown, .leftMouseUp] { let e = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!; e.flags = .maskShift; e.post(tap: .cghidEventTap); usleep(50000) }
+case "triple":
+  let p = CGPoint(x: n(2), y: n(3)); mouse(.mouseMoved, p); usleep(100000)
+  for k in 1...3 { for t in [CGEventType.leftMouseDown, .leftMouseUp] { let e = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!; e.setIntegerValueField(.mouseEventClickState, value: Int64(k)); e.post(tap: .cghidEventTap); usleep(30000) }; usleep(50000) }
 case "clipget": print((NSPasteboard.general.types ?? []).map(\.rawValue).joined(separator: ", ")); print("[" + (NSPasteboard.general.string(forType: .string) ?? "") + "]")
 case "pad", "notch": // pad: a finger moving on a trackpad, with its begin, change and end; notch: a plain mouse wheel's clicks
   let at = CGPoint(x: n(2), y: n(3)); mouse(.mouseMoved, at); usleep(150000); let ticks = Int(n(5))

@@ -32,7 +32,7 @@ if a[1] == "windows" {
   }
   exit(0)
 }
-if a[1] == "clickside" { // clicks the first text outside the page that contains NAME
+if a[1] == "clickside" || a[1] == "hasside" { // clicks the first text outside the page that contains NAME
   for w in windows {
     var at: CGPoint?
     _ = walk(w, 0) { e, _ in
@@ -41,6 +41,7 @@ if a[1] == "clickside" { // clicks the first text outside the page that contains
       AXValueGetValue(pv as! AXValue, .cgPoint, &p); AXValueGetValue(sv as! AXValue, .cgSize, &z)
       at = CGPoint(x: p.x + min(z.width / 2, 60), y: p.y + z.height / 2); return true
     }
+    if at != nil, a[1] == "hasside" { exit(0) }
     if let at { for t in [CGEventType.leftMouseDown, .leftMouseUp] { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(60000) }
       print("    clicked \(a[3]) at \(at)"); exit(0) }
   }
@@ -80,6 +81,34 @@ if a[1] == "webnames" { // every named thing in the page that isn't plain text, 
   print("    button names in the page: \(hits.isEmpty ? "none" : hits.joined(separator: " | "))")
   print("    page elements: \(seen.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
   exit(0)
+}
+if a[1] == "at" { // x y of the point after PREFIX in the first page text that contains TEXT
+  func find(_ e: AXUIElement, _ web: Bool, _ d: Int) -> CGPoint? {
+    let r = attr(e, "AXRole") as? String ?? ""
+    if web, r == "AXStaticText", let v = attr(e, "AXValue") as? String, v.contains(a[3]) {
+      var p = CGPoint.zero, z = CGSize.zero
+      AXValueGetValue(attr(e, "AXPosition") as! AXValue, .cgPoint, &p); AXValueGetValue(attr(e, "AXSize") as! AXValue, .cgSize, &z)
+      func w(_ s: String) -> CGFloat { NSAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: 16)]).size().width }
+      return CGPoint(x: p.x + z.width * w(a[4]) / w(v), y: p.y + z.height / 2)
+    }
+    if d < 40 { for c in (attr(e, "AXChildren") as? [AXUIElement]) ?? [] { if let f = find(c, web || r == "AXWebArea", d + 1) { return f } } }
+    return nil
+  }
+  for w in windows { if let q = find(w, false, 0) { print("\(q.x) \(q.y)"); exit(0) } }
+  exit(1)
+}
+if a[1] == "sel" { // the selected text, as the page itself reports it
+  func go(_ e: AXUIElement, _ d: Int) -> String? {
+    if (attr(e, "AXRole") as? String) == "AXWebArea", let r = attr(e, "AXSelectedTextMarkerRange") {
+      var out: CFTypeRef?
+      AXUIElementCopyParameterizedAttributeValue(e, "AXStringForTextMarkerRange" as CFString, r as CFTypeRef, &out)
+      return out as? String ?? ""
+    }
+    if d < 40 { for c in (attr(e, "AXChildren") as? [AXUIElement]) ?? [] { if let f = go(c, d + 1) { return f } } }
+    return nil
+  }
+  for w in windows { if let s = go(w, 0) { print(s, terminator: ""); exit(0) } }
+  exit(1)
 }
 if a[1] == "page" {
   func all(_ e: AXUIElement, _ inWeb: Bool, _ d: Int, _ out: inout [String]) {
