@@ -174,6 +174,46 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(lines.replacingOccurrences(of: "\u{200b}", with: ""), "Say `onea b two`.")
     }
 
+    func testASpaceBehindSeveralBlocksIsKept() async throws {
+        for (text, html) in [("one\n\ntwo ", nil), ("- one\n- two ", nil), ("one\n\ntwo ", "<p>one</p><p>two </p>")] as [(String, String?)] {
+            let pasted = try await paste(text, html: html, after: "The first line.", typing: "next")
+            XCTAssertTrue(pasted.contains("two next"), pasted)
+        }
+        let code = try await paste("one\n\n```\ntwo\n``` ", after: "The first line.", typing: "")
+        XCTAssertTrue(code.contains("```\ntwo\n```"), code)
+    }
+
+    /// Double-clicking the word didn't show this; Shift-Option-Left selects from the hidden backtick in front of it.
+    func testAPasteOverTheFirstWordOfInlineCodeIsSaved() async throws {
+        try await pasteUpToOne(from: "`")
+    }
+
+    func testAPasteOverWordsThatEndInInlineCodeIsSaved() async throws {
+        try await pasteUpToOne(from: "Say ")
+    }
+
+    private func pasteUpToOne(from: String) async throws {
+        model.bridge?.setMarkdown("Say `one two`.\n")
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertFalse(model.isDirty)
+        _ = try await web.callAsyncJavaScript("""
+        const walk = document.createTreeWalker(document.querySelector('.vditor-ir .vditor-reset p'), NodeFilter.SHOW_TEXT);
+        let start, end;
+        while (walk.nextNode()) {
+          if (!start && walk.currentNode.data === from) { start = walk.currentNode; }
+          if (walk.currentNode.data.startsWith('one')) { end = walk.currentNode; }
+        }
+        start.parentElement.closest('.vditor-reset').focus();
+        getSelection().setBaseAndExtent(start, start.data.length, end, 3);
+        const data = new DataTransfer();
+        data.setData('text/plain', 'mine');
+        start.parentElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        """, arguments: ["from": from], contentWorld: .page)
+        try await wait("the edit") { self.model.isDirty }
+        let now = try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+        XCTAssertTrue(now.contains("mine") && !now.contains("one"), now)
+    }
+
     func testACodeBlockInAListKeepsItsLines() async throws {
         let code = try await paste("a\nb", after: "one", in: "- Item\n\n  ```\n  one two\n  ```", typing: "")
         let lines = code.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
