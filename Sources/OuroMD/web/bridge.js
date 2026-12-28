@@ -2805,7 +2805,7 @@
           // Vditor makes a code block, spaces and all, of what an editor such as Xcode copies as paragraphs.
           var caret = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
           if (!caret || caret.closest('[data-type="code-block"]')) { return; }
-          if (sel.anchorNode.nodeType !== 3 || !/\s$/.test(sel.anchorNode.data.slice(0, sel.anchorOffset))) { insertAtCursor(behind[1]); }
+          if (sel.anchorNode.nodeType !== 3 || !/[ \u00a0]$/.test(sel.anchorNode.data.slice(0, sel.anchorOffset))) { insertAtCursor(behind[1]); }
         }, 0);
       }
       return;
@@ -2837,18 +2837,21 @@
     }
   }
 
-  var afterPlainSpace = false;
+  var plainSpaces = 0;
   function caretCell() {
     var at = window.getSelection().anchorNode;
     return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
   }
 
   // In a table cell WebKit types a non-breaking space beside formatted text or at the cell's end, which would stay in
-  // the file. This makes the ones in front of `typed`, the text just before the caret, plain.
-  function breakableSpaces(typed) {
+  // the file. This makes the ones in front of `typed`, the text just before the caret, plain, or only the last `count`.
+  function breakableSpaces(typed, count) {
     var sel = window.getSelection(), at = sel.anchorNode, end = sel.anchorOffset, from = end - (typed || "").length;
     if (!at || at.nodeType !== 3 || from < 0 || at.data.slice(from, end) !== (typed || "") || !/\u00a0+$/.test(at.data.slice(0, from))) { return false; }
-    at.data = at.data.slice(0, from).replace(/\u00a0+$/, function (s) { return " ".repeat(s.length); }) + at.data.slice(from);
+    at.data = at.data.slice(0, from).replace(/\u00a0+$/, function (s) {
+      var kept = Math.max(0, s.length - (count || s.length));
+      return s.slice(0, kept) + " ".repeat(s.length - kept);
+    }) + at.data.slice(from);
     sel.collapse(at, end);
     return true;
   }
@@ -2858,11 +2861,11 @@
   function plainSpaceBeforeWord(e) {
     if (state.mode === "sv" || /^(insert|delete)Composition/.test(e.inputType)) { return; }
     var word = /^insert(Text|FromComposition)$/.test(e.inputType) && e.data || "";
-    if (afterPlainSpace && /^\S/.test(word) && caretCell()) { breakableSpaces(word); }
-    afterPlainSpace = word === " ";
+    if (plainSpaces && /^\S/.test(word) && caretCell()) { breakableSpaces(word, plainSpaces); }
+    plainSpaces = word === " " ? plainSpaces + 1 : 0;
   }
   function caretMoved(e) {
-    if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) { afterPlainSpace = false; }
+    if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) { plainSpaces = 0; }
   }
 
   // Vditor stops halfway through a paste over words that end in inline code: it's on the page, but never reported.
