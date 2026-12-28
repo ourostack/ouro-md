@@ -4,18 +4,19 @@ public enum OuroMDRelease {
     public static let appName = "Ouro MD"
     public static let bundleIdentifier = "bot.ouro.md"
     public static let repository = "ourostack/ouro-md"
-    public static let version = "0.9.197"
+    public static let version = "0.9.199"
     public static let userAgent = "OuroMD/\(version)"
     public static let releaseDate = "2026-12-28"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "Clicking a heading in the outline puts the cursor there too, so you type where you are looking. In Source mode, both sides move to it.",
+        "Clicking outside the text no longer scrolls you back to where you were typing.",
         "Source mode keeps all of your text. Typing could drop spaces, link titles, a code block's language, and tags inside tables, and the next save wrote the file without them.",
         "Several lines pasted into a table cell stay in that cell, and pasted bold, italic or struck-through text that ends in a space no longer shows stars.",
         "In Source mode, the preview shows the line you type at the very end of a document. It used to stop one line short.",
         "In Source mode, a selected word stays selected when you press a key, so you can copy it, cut it, type over it or replace it with Return.",
         "Copying and pasting keep the space at either end of the text, also when you type on straight after, and a paste into a table stays in its own cell.",
         "What you paste into inline code is saved.",
-        "In Source mode, clicking a heading in the outline moves the side you type in as well as the preview.",
         "In Source mode, the side you type in scrolls with the wheel, the trackpad and Page Down.",
         "What you have just pasted is saved, and kept, at once, as typed words are.",
         "Don't Save leaves the file as it was. Autosave could write your changes while the question was still up.",
