@@ -48,8 +48,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     private func paste(_ plain: String, html: String? = nil, in markdown: String,
-                       at target: String, after: Int = 0, selecting: Int = 0) async throws -> String {
-        model.bridge?.setMarkdown(markdown + "\n")
+                       at target: String, after: Int = 0, selecting: Int = 0,
+                       replacingDocument: Bool = true) async throws -> String {
+        if replacingDocument { model.bridge?.setMarkdown(markdown + "\n") }
         let result = try await web.callAsyncJavaScript("""
         const page = document.querySelector('.vditor-ir .vditor-reset');
         const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -72,6 +73,35 @@ final class PasteTableAndFormattingTests: XCTestCase {
         """, arguments: ["plain": plain, "html": html ?? NSNull(), "target": target,
                            "after": after, "selecting": selecting], contentWorld: .page)
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
+    }
+
+    func testOpeningUnclosedRuleKeepsFollowingTextEditable() async throws {
+        let markdown = "---\n\nBoat harbour here\n\nAfter"
+        try markdown.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertTrue(model.loadInitialFile(file.path))
+
+        var renderedAsRule = false
+        for _ in 0..<200 {
+            renderedAsRule = (try await web.evaluateJavaScript("""
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            return !!page?.querySelector('hr,[data-type="hr"]') &&
+              !page.querySelector('[data-type="yaml-front-matter"]') &&
+              page.textContent.includes('Boat harbour here');
+            """) as? Bool) ?? false
+            if renderedAsRule { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(renderedAsRule)
+
+        let edited = try await paste("x", in: markdown, at: "harbour", replacingDocument: false)
+        XCTAssertEqual(edited, "---\n\nBoat xharbour here\n\nAfter")
+    }
+
+    func testPastingRuleAtDocumentStartKeepsFollowingTextEditable() async throws {
+        let markdown = "Boat harbour here\n\nAfter"
+        let pasted = try await paste("---\n\n", in: markdown, at: "Boat")
+        let edited = try await paste("x", in: pasted, at: "harbour")
+        XCTAssertEqual(edited, "---\n\nBoat xharbour here\n\nAfter")
     }
 
     private let table = "| Boat | Colour |\n| --- | --- |\n| Swift | Green |"

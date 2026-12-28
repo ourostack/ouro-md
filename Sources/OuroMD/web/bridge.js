@@ -1545,10 +1545,13 @@
   function keepBarsInCells(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
     engine.Md2VditorIRDOM = function (text) {
-      var held = text.replace(/^[ >]*\|.*\\\|.*$/gm, function (row) {
+      var parsed = text.replace(/^---(?=[ \t]*(?:\r?\n|$))/, function (opening) {
+        return /^---[ \t]*\r?$/m.test(text.slice(opening.length)) ? opening : "***";
+      });
+      var held = parsed.replace(/^[ >]*\|.*\\\|.*$/gm, function (row) {
         return row.replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + CELL_BAR; });
       });
-      if (held === text) { return read.apply(this, arguments); }
+      if (held === arguments[0]) { return read.apply(this, arguments); }
       var cell = false;
       return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|\ufdd0/g, function (part) {
         cell = inCell(part, cell);
