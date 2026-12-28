@@ -131,6 +131,47 @@ final class SourceModeKeepsTextTests: XCTestCase {
         try await check("one\n\n***\n\nTitle\n---\n\nend", after: "end", type: "z", gives: "one\n\n***\n\nTitle\n---\n\nendz")
     }
 
+    /// The normal view writes the text its own way, so Source mode has to get the file's own.
+    func testSwitchingToSourceModeKeepsTheFilesOwnText() async throws {
+        let web = try await sourceEditor()
+        func show(_ mode: String) async throws {
+            model.setMode(mode)
+            for _ in 0..<100 {
+                let now = try? await web.evaluateJavaScript("window.__ouroEditor.vditor.currentMode") as? String
+                if now == mode { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        func value() async throws -> String {
+            try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+        }
+        try await show("ir")
+        model.bridge?.setMarkdown(text)
+        try await Task.sleep(for: .milliseconds(500))
+        let normal = try await value()
+        XCTAssertFalse(normal.contains("\n A line"), "the normal view no longer drops this space, so this test shows nothing")
+        try await show("sv")
+        let source = try await value()
+        XCTAssertEqual(written(source), written(text))
+
+        // Words typed in the normal view come along, also straight after typing.
+        try await show("ir")
+        _ = try await web.evaluateJavaScript("""
+        (() => {
+          const page = document.querySelector('.vditor-ir .vditor-reset'), walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode() && !walk.currentNode.data.includes('End.')) {}
+          page.focus();
+          getSelection().collapse(walk.currentNode, walk.currentNode.data.indexOf('End.') + 4);
+          document.execCommand('insertText', false, 'X');
+          return 1;
+        })()
+        """)
+        try await show("sv")
+        let typed = try await value()
+        XCTAssertTrue(typed.contains("End.X"), typed)
+    }
+
     func testTypingKeepsEverythingElseInTheFile() async throws {
         let web = try await sourceEditor()
         func value() async throws -> String {

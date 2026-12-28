@@ -159,6 +159,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let tab = "<span class=\"Apple-tab-span\">\t</span>"
         let web = try await paste("one\ttwo\nthree\tfour", html: "<p>one\(tab)two</p><p>three\(tab)four</p>", in: table, at: "Green")
         XCTAssertEqual(cells(web), kept)
+        let textEdit = try await paste("one two\u{2028}three four", in: table, at: "Green")
+        XCTAssertEqual(cells(textEdit), kept)
     }
 
     func testSpreadsheetCellsPasteAsATable() async throws {

@@ -1804,10 +1804,24 @@
     });
   }
 
+  // The normal view writes the document its own way: without the spaces in front of a line, a reference's title and more.
+  // While that's still what the text it was given comes to, nothing has been edited, so keep the text it was given.
+  function currentText() {
+    var inner = vditor.vditor;
+    if (inner.currentMode !== "ir") { return vditor.getValue(); }
+    restoreTableCellSpaces();
+    var now = vditor.getValue();
+    if (now === state.value) { return now; }
+    // A parsed page loads no pictures.
+    var given = new DOMParser().parseFromString(inner.lute.Md2VditorIRDOM(state.value), "text/html").body;
+    restoreTableCellSpaces(false, given);
+    return inner.lute.VditorIRDOM2Md(given.innerHTML) === now ? state.value : now;
+  }
+
   // Vditor has no live mode switch; recreate while preserving content.
   function rebuild() {
     if (vditor) {
-      try { state.value = vditor.getValue(); } catch (e) { /* ignore */ }
+      try { state.value = currentText(); } catch (e) { /* ignore */ }
       try { vditor.destroy(); } catch (e) { /* ignore */ }
       vditor = null;
     }
@@ -2865,14 +2879,15 @@
   // Lines of ordinary text stay in the table cell they're pasted into, as Markdown. Null for anything a cell can't
   // hold, such as a list, code or rows from a spreadsheet, which Vditor puts below the table.
   function linesForCell(text, html) {
-    var lute = vditor.vditor.lute, plain = text.replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, "");
+    // TextEdit ends a line inside a paragraph with U+2028.
+    var lute = vditor.vditor.lute, plain = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^\n+|\s+$/g, "");
     if (!/\n/.test(plain)) { return null; }
     if (html) {
       var body = new DOMParser().parseFromString(html, "text/html").body;
       if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
           (/<p class="p1">/.test(html) && /^[^\S\n]/m.test(plain))) { return null; }
       // Lute drops a space or tab that has a tag to itself.
-      plain = lute.HTML2Md(html.replace(/<span[^>]*>[ \t]+<\/span>/g, " ")).trim();
+      plain = lute.HTML2Md(html.replace(/<span[^>]*>[ \t]+<\/span>/g, " ").replace(/[\u2028\u2029]/g, "<br>")).trim();
       if (!/\n/.test(plain)) { return null; }
     }
     // Lute drops the rest of a row after a bar in code, escaped or not.
@@ -3111,8 +3126,8 @@
            tag === "DEL" || tag === "S" || tag === "MARK" || tag === "U" ||
            tag === "SUB" || tag === "SUP" || tag === "B" || tag === "I";
   }
-  function restoreTableCellSpaces(skipFocusedCell) {
-    var editorEl = document.getElementById("editor");
+  function restoreTableCellSpaces(skipFocusedCell, page) {
+    var editorEl = page || document.getElementById("editor");
     if (!editorEl) { return; }
     // While a cell is being actively edited, leave it alone so a mid-word caret
     // is never nudged; getValue() (and the next render after the caret leaves)
