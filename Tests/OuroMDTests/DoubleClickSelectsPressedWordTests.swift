@@ -1,0 +1,114 @@
+import AppKit
+import SwiftUI
+import WebKit
+import XCTest
+@testable import OuroMD
+
+/// The first click of a double-click shows the stars around bold text and slides the words along, so the second click
+/// selected a star or the word before (ourostack/ouro-md#415).
+@MainActor
+final class DoubleClickSelectsPressedWordTests: XCTestCase {
+    private var file: URL!
+    private var model: AppModel!
+    private var window: NSWindow!
+    private var web: WKWebView!
+
+    override func setUp() async throws {
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("double-click-\(UUID().uuidString).md")
+        try "Some ~~loud words~~ here, then **one two three** and plain ends.\n".write(to: file, atomically: true, encoding: .utf8)
+        model = AppModel()
+        model.autoSaveEnabled = false
+        model.setMode("ir")
+        let host = NSHostingView(rootView: EditorWebView(model: model))
+        window = NonActivatingHeadlessHostWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                                                 styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderFront(nil)
+        func editor(in view: NSView) -> WKWebView? {
+            (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(model.isReady)
+        web = try XCTUnwrap(editor(in: host))
+        model.loadInitialFile(file.path)
+        for _ in 0..<200 {
+            let text = try await web.evaluateJavaScript("document.querySelector('.vditor-ir .vditor-reset')?.textContent ?? ''") as? String
+            if text?.contains("plain ends") == true { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("the document never showed")
+    }
+
+    override func tearDown() async throws {
+        model.teardown()
+        window.close()
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    /// Presses twice on the middle of `letter` in `word`, with the cursor first in `from`, and drags on to `through`.
+    /// Returns what the page selected, or nil when it left the second press to WebKit.
+    private func doubleClick(_ word: String, letter: Int, from: String, through: String? = nil) async throws -> String? {
+        let result = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const find = text => {
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) if (walk.currentNode.data.includes(text)) return [walk.currentNode, walk.currentNode.data.indexOf(text)];
+        };
+        const middle = (text, at) => {
+          const [node, start] = find(text), range = document.createRange();
+          range.setStart(node, start + at); range.setEnd(node, start + at + 1);
+          const box = range.getBoundingClientRect();
+          return [box.left + box.width / 2, box.top + box.height / 2];
+        };
+        const send = (type, [clientX, clientY], detail, buttons = 0) => document.elementFromPoint(clientX, clientY)
+          .dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX, clientY, detail, buttons }));
+        const click = (node, offset, point, detail) => { getSelection().collapse(node, offset); send('click', point, detail); };
+        page.focus();
+        click(...find(from), middle(from, 0), 1);
+        const point = middle(word, letter), [node, start] = find(word);
+        send('mousedown', point, 1, 1);
+        send('mouseup', point, 1);
+        click(node, start + letter, point, 1);
+        const left = send('mousedown', point, 2, 1);
+        if (left) return null;
+        send('mousemove', point, 0, 1);
+        const once = getSelection().toString();
+        if (through) send('mousemove', middle(through, 1), 0, 1);
+        send('mouseup', point, 2);
+        send('click', point, 2);
+        return through ? once + ' > ' + getSelection().toString() : getSelection().toString();
+        """, arguments: ["word": word, "letter": letter, "from": from, "through": through ?? NSNull()], contentWorld: .page)
+        return result as? String
+    }
+
+    func testStarsThatAppearDontChangeTheWord() async throws {
+        let struck = try await doubleClick("loud", letter: 1, from: "plain")
+        XCTAssertEqual(struck, "loud")
+        let firstLetter = try await doubleClick("two", letter: 0, from: "plain")
+        XCTAssertEqual(firstLetter, "two")
+        let lastLetter = try await doubleClick("one", letter: 2, from: "plain")
+        XCTAssertEqual(lastLetter, "one")
+    }
+
+    func testStarsThatGoAwayDontChangeTheWord() async throws {
+        let plain = try await doubleClick("plain", letter: 4, from: "two")
+        XCTAssertEqual(plain, "plain")
+    }
+
+    func testDraggingOnSelectsWordByWord() async throws {
+        let onward = try await doubleClick("one", letter: 1, from: "plain", through: "three")
+        XCTAssertEqual(onward, "one > one two three")
+        let back = try await doubleClick("three", letter: 1, from: "plain", through: "one")
+        XCTAssertEqual(back, "three > one two three")
+    }
+
+    func testWordsThatStayPutAreLeftToWebKit() async throws {
+        let inside = try await doubleClick("two", letter: 1, from: "one")
+        XCTAssertNil(inside)
+        let before = try await doubleClick("Some", letter: 1, from: "plain")
+        XCTAssertNil(before)
+    }
+}

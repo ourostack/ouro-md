@@ -3747,6 +3747,70 @@
     updateAlertEditing();
   });
 
+  // Putting the cursor in bold text shows its stars, and leaving it hides them, so the first click of a double-click
+  // can slide another word under the pointer. The second click then selects the word the person pressed on.
+  var pressed = null, wordDrag = null;
+
+  // The letter under the pointer, or null when there is no text there.
+  function letterAt(x, y) {
+    var caret = document.caretRangeFromPoint(x, y), node = caret && caret.startContainer;
+    if (!node || node.nodeType !== 3) { return null; }
+    var letter = document.createRange();
+    for (var at = Math.max(0, caret.startOffset - 1); at <= caret.startOffset && at < node.length; at++) {
+      letter.setStart(node, at);
+      letter.setEnd(node, at + 1);
+      var box = letter.getBoundingClientRect();
+      if (x >= box.left && x <= box.right) { return { letter: letter, left: box.left, top: box.top }; }
+    }
+    return null;
+  }
+
+  function wordAround(letter) {
+    var node = letter.startContainer, word = document.createRange();
+    var part = new Intl.Segmenter(undefined, { granularity: "word" }).segment(node.data).containing(letter.startOffset);
+    word.setStart(node, part.index);
+    word.setEnd(node, part.index + part.segment.length);
+    return word;
+  }
+
+  document.addEventListener("mousedown", function (e) {
+    var first = pressed;
+    pressed = wordDrag = null;
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) { return; }
+    if (!e.target.closest || !e.target.closest("#editor .vditor-ir")) { return; }
+    if (e.detail === 1) { pressed = letterAt(e.clientX, e.clientY); }
+    if (e.detail !== 2 || !first || first.letter.collapsed || !first.letter.startContainer.isConnected) { return; }
+    var box = first.letter.getBoundingClientRect();
+    if (Math.abs(box.left - first.left) < 1 && Math.abs(box.top - first.top) < 1) { return; }
+    e.preventDefault();
+    var word = wordAround(first.letter), under = letterAt(e.clientX, e.clientY);
+    wordDrag = { word: word, under: under && wordAround(under.letter) };
+    window.getSelection().setBaseAndExtent(word.startContainer, word.startOffset, word.endContainer, word.endOffset);
+  }, true);
+
+  // Dragging on from a double-click selects word by word.
+  document.addEventListener("mousemove", function (e) {
+    if (!wordDrag || !(e.buttons & 1)) { return; }
+    var hit = letterAt(e.clientX, e.clientY);
+    if (!hit || !hit.letter.startContainer.parentElement.closest("#editor .vditor-ir")) { return; }
+    // The pointer starts on whatever slid under it, which isn't part of the drag until the pointer leaves it.
+    if (wordDrag.under && wordDrag.under.isPointInRange(hit.letter.startContainer, hit.letter.startOffset) &&
+        wordDrag.under.isPointInRange(hit.letter.endContainer, hit.letter.endOffset)) { return; }
+    wordDrag.under = null;
+    var word = wordDrag.word, to = wordAround(hit.letter), selection = window.getSelection();
+    if (to.compareBoundaryPoints(Range.START_TO_START, word) < 0) {
+      selection.setBaseAndExtent(word.endContainer, word.endOffset, to.startContainer, to.startOffset);
+    } else {
+      selection.setBaseAndExtent(word.startContainer, word.startOffset, to.endContainer, to.endOffset);
+    }
+  }, true);
+
+  document.addEventListener("mouseup", function (e) {
+    // When the first click landed in selected text, WebKit would clear the selection here.
+    if (wordDrag) { e.preventDefault(); }
+    wordDrag = null;
+  }, true);
+
   // Track the heading nearest the top of the viewport so the outline can
   // highlight the section you're reading.
   var activeHeadingIndex = -1;
