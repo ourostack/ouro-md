@@ -103,6 +103,23 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(indented), ["Boat", "Colour", "Swift", "if x:<br />goGreen"])
     }
 
+    func testLinesPastedIntoFormattedTextStayInItsCell() async throws {
+        let bold = table.replacingOccurrences(of: "Green", with: "**Green**")
+        let paragraphs = try await paste("one\n\ntwo", html: "<p>one</p><p>two</p>", in: bold, at: "Green", after: 2)
+        XCTAssertEqual(cells(paragraphs), ["Boat", "Colour", "Swift", "**Grone<br />twoeen**"])
+        let link = try await paste("one\ntwo", in: table.replacingOccurrences(of: "Green", with: "[Green](https://e.com)"), at: "Green", after: 5)
+        XCTAssertEqual(cells(link), ["Boat", "Colour", "Swift", "[Greenone<br />two](https://e.com)"])
+    }
+
+    func testLinesInATableCellKeepTheirOuterSpacesAndLinkAddresses() async throws {
+        let behind = try await paste("one\ntwo ", html: "<p>one</p><p>two </p>", in: table, at: "Green")
+        XCTAssertEqual(cells(behind), ["Boat", "Colour", "Swift", "one<br />two Green"])
+        let ahead = try await paste(" one\ntwo", in: table, at: "Swift", after: 5)
+        XCTAssertEqual(cells(ahead), ["Boat", "Colour", "Swift one<br />two", "Green"])
+        let link = try await paste("one\ntwo", html: "<p><a href=\"https://e.com/?q=a|b\">one</a></p><p>two</p>", in: table, at: "Green")
+        XCTAssertEqual(cells(link), ["Boat", "Colour", "Swift", "[one](https://e.com/?q=a%7Cb)<br />twoGreen"])
+    }
+
     func testWhatACellCannotHoldGoesBelowTheTable() async throws {
         let kept = ["Boat", "Colour", "Swift", "Green"]
         let grid = try await paste("| a | b |\n| --- | --- |\n| 1 | 2 |", in: table, at: "Green")

@@ -2316,7 +2316,14 @@
     if (lines) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      insertAtCursor(lines);
+      var words = function (from, to) {
+        var part = document.createRange();
+        part.selectNodeContents(line);
+        if (from) { part.setStart(from, range.endOffset); } else { part.setEnd(to, range.startOffset); }
+        return /\S/.test(part.toString());
+      };
+      insertAtCursor((/^ /.test(text) && words(null, range.startContainer) ? " " : "") + lines +
+        (/ [\r\n]*$/.test(text) && words(range.endContainer) ? " " : ""));
       return;
     }
     var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
@@ -2361,8 +2368,10 @@
     }
     // Lute drops the rest of a row after a bar in code, escaped or not.
     if (/`[^`]*\|[^`]*`/.test(plain) || !blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
-    // A bar would start a new column, and typing two spaces together puts a non-breaking one in the file.
-    return plain.replace(/[^\S\n]*\n[^\S\n]*/g, "\n").replace(/ {2,}/g, " ").replace(/\\?\|/g, "\\|");
+    // A line end inside bold text or a link would split the row, a bar would start a new column, and typing two spaces
+    // together puts a non-breaking one in the file. Lute keeps the backslash of a bar in a link's address.
+    return plain.trim().replace(/\s*\n\s*/g, "<br />").replace(/ {2,}/g, " ")
+      .replace(/\]\([^()\s]*\)/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, "\\|");
   }
 
   function onTransfer(e) {
