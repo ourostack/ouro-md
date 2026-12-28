@@ -92,15 +92,20 @@
   // Where the preview was last put to show its end, or null when it isn't following the end.
   var previewEndShownAt = null;
 
+  // Text that gets shorter, as in a wider window, moves the scroll place by itself, but leaves it at the end.
+  function isWhereItWasPut(box, place) {
+    return Math.abs(box.scrollTop - place) < 2 || box.scrollHeight - box.clientHeight - box.scrollTop < 2;
+  }
+
   // A picture has no height until it loads, then pushes the end down. A preview scrolled since then stays put.
   function previewIsWhereItsEndWasShown(preview) {
-    return previewEndShownAt !== null && Math.abs(preview.scrollTop - previewEndShownAt) < 2;
+    return previewEndShownAt !== null && isWhereItWasPut(preview, previewEndShownAt);
   }
 
   // The first code in a window gets its styles after it's drawn, which makes it taller and pushes the end down too.
   var lastCode = null, lastCodeShownAt = 0, lastCodeGrowth = new ResizeObserver(function () {
     var preview = document.querySelector("#editor .vditor-preview");
-    if (state.mode === "sv" && preview && lastCode && Math.abs(lastCode.scrollTop - lastCodeShownAt) < 2 &&
+    if (state.mode === "sv" && preview && lastCode && isWhereItWasPut(lastCode, lastCodeShownAt) &&
         previewIsWhereItsEndWasShown(preview)) { showPreviewEnd(); }
   });
 
