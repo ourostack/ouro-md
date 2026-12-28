@@ -293,4 +293,68 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         XCTAssertEqual(kept?.first as? String, "Paragraph")
         XCTAssertEqual(kept?.last as? Bool, true, "typing replaces the selected word")
     }
+
+    /// ourostack/ouro-md#335: Return left the selected words in place.
+    func testReturnReplacesTheSelection() async throws {
+        for (from, to, expected) in [("First", "First", ["X line.", "Second line.", "Third line."]),
+                                     ("line.", "line.", ["First", "X", "Second line.", "Third line."]),
+                                     ("Second", "Second", ["First line.", "X line.", "Third line."]),
+                                     ("line.", "Third", ["First", "X line."])] {
+            model.bridge?.setMarkdown("First line.\n\nSecond line.\n\nThird line.\n")
+            try await Task.sleep(for: .milliseconds(300))
+            let now = try await web.evaluateJavaScript("""
+            (() => {
+              const side = document.querySelector('.vditor-sv');
+              const find = words => {
+                const walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+                while (walk.nextNode()) {
+                  const at = walk.currentNode.data.indexOf(words);
+                  if (at >= 0) { return [walk.currentNode, at]; }
+                }
+              };
+              const [start, at] = find('\(from)'), [end, stop] = find('\(to)');
+              side.focus({ preventScroll: true });
+              getSelection().setBaseAndExtent(start, at, end, stop + '\(to)'.length);
+              start.parentElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+              document.execCommand('insertText', false, 'X');
+              return window.__ouroEditor.getValue();
+            })()
+            """) as? String ?? ""
+            // Vditor tidies blank lines and the spaces at a line's edge.
+            let lines = now.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            XCTAssertEqual(lines, expected, "Return over \(from) to \(to)")
+        }
+    }
+
+    /// The marker of an emptied item stays, code stays closed, and a selected line break isn't taken twice.
+    func testReturnReplacesAWholeLine() async throws {
+        for (text, words, expected) in [("- one\n- two\n- three\n\nend", "two", "- one\n- \n- X\n- three\n\nend"),
+                                        ("1. one\n2. two\n3. three\n\nend", "two", "1. one\n2. \n3. X\n4. three\n\nend"),
+                                        ("- [ ] one\n- [ ] two\n\nend", "two", "- [ ] one\n- [ ] \n- [ ] X\n\nend"),
+                                        ("> one\n> two\n\nend", "one", "> \n> X\n> two\n\nend"),
+                                        ("```\nabc\n```\n\nend", "abc", "```\nX\n```\n\nend"),
+                                        ("one\ntwo\nthree\n\nend", "two\n", "one\n\nXthree\n\nend"),
+                                        ("```\none\ntwo\n```\n\nend", "two\n", "```\none\nX\n```\n\nend"),
+                                        ("one\ntwo\nthree\nfour\n\nend", "two\nthree\n", "one\n\nXfour\n\nend"),
+                                        ("a [txt](http://x) c", "txt", "a [\nX](http://x) c")] {
+            model.bridge?.setMarkdown(text + "\n")
+            try await Task.sleep(for: .milliseconds(300))
+            let now = try await web.callAsyncJavaScript("""
+            const side = document.querySelector('.vditor-sv'), from = side.textContent.indexOf(words);
+            const place = at => {
+              const walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+              while (walk.nextNode()) {
+                if (at <= walk.currentNode.data.length) { return [walk.currentNode, at]; }
+                at -= walk.currentNode.data.length;
+              }
+            };
+            side.focus({ preventScroll: true });
+            getSelection().setBaseAndExtent(...place(from), ...place(from + words.length));
+            side.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+            document.execCommand('insertText', false, 'X');
+            return window.__ouroEditor.getValue().trimEnd();
+            """, arguments: ["words": words], contentWorld: .page) as? String
+            XCTAssertEqual(now, expected, "Return over \(words) in \(text)")
+        }
+    }
 }
