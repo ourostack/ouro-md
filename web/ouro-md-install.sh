@@ -8,25 +8,22 @@
 #   curl -fsSL https://raw.githubusercontent.com/ourostack/ouro-md/main/web/ouro-md-install.sh | bash
 #
 # Self-contained: needs only tools present on a stock macOS (curl, ditto,
-# shasum). No git checkout, no GitHub CLI, no jq/python. Downloads the latest
-# published release, verifies its sha256 against the release manifest, installs
-# the app, clears the download quarantine, and opens it.
+# shasum). No git checkout, no GitHub CLI, no jq/python, and no GitHub API, whose
+# hourly limit is shared by everyone on the same internet address. Downloads the
+# latest published release, verifies its sha256 against the release manifest,
+# installs the app, clears the download quarantine, and opens it.
 #
 # Env overrides:
 #   OURO_MD_REPO         GitHub owner/repo        (default: ourostack/ouro-md)
 #   OURO_MD_INSTALL_DIR  install destination dir  (default: /Applications, falling
 #                                                  back to ~/Applications)
 #   OURO_MD_NO_OPEN=1    don't open the app after installing
-#   GH_TOKEN/GITHUB_TOKEN optional GitHub API token for release lookup
+#   OURO_MD_NO_ALIAS=1   don't add the `md` shell alias
 set -euo pipefail
 
 REPO="${OURO_MD_REPO:-ourostack/ouro-md}"
-API="https://api.github.com/repos/${REPO}/releases/latest"
-github_token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-api_curl_args=(-fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: OuroMDInstaller/1")
-if [ -n "$github_token" ]; then
-  api_curl_args+=(-H "Authorization: Bearer $github_token")
-fi
+RELEASES="https://github.com/${REPO}/releases"
+SITE="https://ouroboros.bot/ouro-md"
 
 say()  { printf '\033[1;36m▸\033[0m %s\n' "$1"; }
 warn() { printf '\033[1;33m!\033[0m %s\n' "$1" >&2; }
@@ -43,22 +40,27 @@ if [ -z "${OURO_MD_INSTALL_DIR:-}" ] && ! { [ -d "$INSTALL_DIR" ] && [ -w "$INST
   INSTALL_DIR="$HOME/Applications"
 fi
 
-say "Finding the latest Ouro MD release…"
-rel="$(curl "${api_curl_args[@]}" "$API")" || die "couldn't reach the GitHub release API."
-
-# Pull the asset URLs out of the (newest) release object without jq.
-zip_url="$(printf '%s' "$rel" | grep -o '"browser_download_url": *"[^"]*\.zip"' | sed 's/.*"\(https[^"]*\)"/\1/' | head -1)"
-manifest_url="$(printf '%s' "$rel" | grep -o '"browser_download_url": *"[^"]*\.manifest\.json"' | sed 's/.*"\(https[^"]*\)"/\1/' | head -1)"
-[ -n "$zip_url" ] || die "no .zip asset on the latest release."
-[ -n "$manifest_url" ] || die "no .manifest.json asset on the latest release."
-
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp" "${new_dest:-}"' EXIT
+
+say "Finding the latest Ouro MD release…"
+# GitHub's "latest release" page redirects to the newest release's tag. If it
+# doesn't answer, the site's own record names a release at most a few hours old.
+tag="$(curl -fsSLI --connect-timeout 10 --max-time 20 -o /dev/null -w '%{url_effective}' "$RELEASES/latest" 2>"$tmp/why" | sed -n 's#.*/releases/tag/\(v[0-9][0-9.]*\)$#\1#p' || true)"
+if [ -z "$tag" ] && [ "$REPO" = "ourostack/ouro-md" ]; then
+  tag="$(curl -fsSL --connect-timeout 10 --max-time 20 "$SITE/stable.json" 2>/dev/null | sed -n 's/.*"releaseTag": *"\(v[0-9][0-9.]*\)".*/\1/p' || true)"
+fi
+retry="Try again in a few minutes, or use the Download button on $SITE/."
+why="$(head -1 "$tmp/why")"
+[ -n "$tag" ] || die "couldn't find the latest release on GitHub${why:+ ($why)}. $retry"
+
+zip_url="$RELEASES/download/$tag/Ouro-MD-${tag#v}.zip"
+manifest_url="$RELEASES/download/$tag/Ouro-MD-${tag#v}.manifest.json"
 zip_path="$tmp/$(basename "$zip_url")"
 
 say "Downloading $(basename "$zip_url")…"
-curl -fsSL "$zip_url" -o "$zip_path" || die "download failed."
-manifest="$(curl -fsSL "$manifest_url")" || die "couldn't fetch the release manifest."
+curl -fsSL --connect-timeout 20 "$zip_url" -o "$zip_path" || die "couldn't download $zip_url. $retry"
+manifest="$(curl -fsSL --connect-timeout 20 "$manifest_url")" || die "couldn't download $manifest_url. $retry"
 
 # Verify the archive against the sha256 recorded in the manifest.
 expected="$(printf '%s' "$manifest" | grep -o '"sha256": *"[0-9a-f]*"' | sed 's/.*"\([0-9a-f]*\)"/\1/' | head -1)"
@@ -121,37 +123,61 @@ else
   [ -d "$dest" ] || { rm -rf "$dest"; die "new app was not a valid app bundle."; }
 fi
 
-# The download set the com.apple.quarantine xattr; the build is ad-hoc-signed
-# (not yet notarized), so strip it to avoid the Gatekeeper "unidentified
-# developer" / "damaged" prompt. lsregister refresh keeps Launch Services tidy.
+# The app is Developer ID signed and notarized, so macOS opens it either way.
+# Clearing the download quarantine only skips the "downloaded from the Internet"
+# question. The lsregister refresh keeps Launch Services tidy.
 xattr -cr "$dest" 2>/dev/null || true
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
   -f "$dest" >/dev/null 2>&1 || true
 
 say "Installed ${app_name%.app} ${ver:-} → $dest"
 
-# Wire up the `md` shell alias so `md file.md` opens the editor. Idempotent and
-# conservative: only touches a shell rc that exists, never overwrites an existing
-# `md` alias (yours or ours). Opt out with OURO_MD_NO_ALIAS=1.
+# Wire up the `md` shell alias so `md file.md` opens the editor. Never takes over
+# an `md` you already have, wherever your shell gets it from. Opt out with
+# OURO_MD_NO_ALIAS=1.
 alias_line="alias md='open -a \"${app_name%.app}\"'"
-if [ "${OURO_MD_NO_ALIAS:-}" = "1" ]; then
-  :
-else
-  case "${SHELL##*/}" in
-    zsh)  rc="$HOME/.zshrc" ;;
-    bash) rc="$HOME/.bashrc" ;;
-    *)    rc="$HOME/.zshrc" ;;   # macOS default shell is zsh
+md_opens_app=0
+
+# Starts your shell the way a new terminal does and writes what `md` is there, on
+# a line of its own, to $tmp/md. It gets no input and no terminal, and is stopped
+# after 10 seconds, so nothing in your shell's startup can hold up the install.
+look_up_md() {
+  local ask='printf "\nouro-md-found:%s\n" "$(command -v md)"'
+  case "${1##*/}" in bash) ask="[ ! -r ~/.bashrc ] || . ~/.bashrc; $ask" ;; esac
+  perl -MPOSIX -e '
+    my $pid = fork;
+    if (!$pid) { POSIX::setsid(); exec @ARGV; POSIX::_exit(127) }
+    $SIG{ALRM} = sub { kill "KILL", -$pid; exit 1 };
+    alarm 10;
+    waitpid $pid, 0;
+  ' "$1" -l -i -c "$ask" </dev/null >"$tmp/md" 2>/dev/null || true
+}
+
+if [ "${OURO_MD_NO_ALIAS:-}" != "1" ]; then
+  case "${SHELL:-}" in
+    */bash) rc="$HOME/.bashrc"; user_shell="$SHELL" ;;
+    */zsh)  rc="$HOME/.zshrc";  user_shell="$SHELL" ;;
+    *)      rc="$HOME/.zshrc";  user_shell=/bin/zsh ;;   # macOS default shell is zsh
   esac
-  if [ -f "$rc" ] && grep -qE '^[[:space:]]*alias[[:space:]]+md=' "$rc"; then
-    if grep -qF "$alias_line" "$rc"; then
-      say "Shell alias 'md' already set in ${rc/#$HOME/~}."
-    else
-      warn "An 'md' alias already exists in ${rc/#$HOME/~}; left it untouched."
-    fi
+  rc_name="~${rc#"$HOME"}"
+  if [ -f "$rc" ] && grep -qxF "$alias_line" "$rc"; then
+    md_opens_app=1
+    say "Shell alias 'md' already set in $rc_name."
+  elif [ -f "$rc" ] && grep -qE '^[[:space:]]*alias[[:space:]]+md=' "$rc"; then
+    warn "An 'md' alias already exists in $rc_name; left it untouched."
   else
-    [ -f "$rc" ] || : > "$rc"
-    printf '\n# Open markdown files in %s:  md <file>\n%s\n' "${app_name%.app}" "$alias_line" >> "$rc"
-    say "Added 'md' shell alias to ${rc/#$HOME/~} — run:  source ${rc/#$HOME/~}   (or open a new terminal)"
+    look_up_md "$user_shell"
+    found="$(sed -n 's/^ouro-md-found://p' "$tmp/md" | head -1)"
+    if ! grep -q '^ouro-md-found:' "$tmp/md"; then
+      warn "Couldn't check whether you already have an 'md' command, so didn't add the alias. To add it, put this in $rc_name:  $alias_line"
+    elif [ -n "$found" ]; then
+      warn "Your shell already has an 'md' command ($found); left it untouched."
+    elif printf '\n# Open markdown files in %s:  md <file>\n%s\n' "${app_name%.app}" "$alias_line" 2>/dev/null >> "$rc"; then
+      md_opens_app=1
+      say "Added 'md' shell alias to $rc_name — run:  source $rc_name   (or open a new terminal)"
+    else
+      warn "Couldn't write to $rc_name, so didn't add the 'md' alias. To add it yourself:  $alias_line"
+    fi
   fi
 fi
 
@@ -159,10 +185,11 @@ if [ "${OURO_MD_NO_OPEN:-}" != "1" ]; then
   open "$dest" || warn "couldn't auto-open; launch it from $INSTALL_DIR."
 fi
 
-cat <<'NEXT'
-
-Next:
-  • Open a markdown file:  md some-file.md   (after opening a new terminal)
-  • Or:                    open -a "Ouro MD" some-file.md
-  • Or just double-click any .md in Finder.
-NEXT
+printf '\nNext:\n'
+if [ "$md_opens_app" = 1 ]; then
+  printf '  • Open a markdown file:  md some-file.md   (after opening a new terminal)\n'
+  printf '  • Or:                    open -a "Ouro MD" some-file.md\n'
+else
+  printf '  • Open a markdown file:  open -a "Ouro MD" some-file.md\n'
+fi
+printf '  • Or just double-click any .md in Finder.\n'
