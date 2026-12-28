@@ -92,25 +92,32 @@
   // Where the preview was last put to show its end, or null when it isn't following the end.
   var previewEndShownAt = null;
 
+  // A picture has no height until it loads, then pushes the end down. A preview scrolled since then stays put.
+  function previewIsWhereItsEndWasShown(preview) {
+    return previewEndShownAt !== null && Math.abs(preview.scrollTop - previewEndShownAt) < 2;
+  }
+
   function showPreviewEnd() {
     var preview = document.querySelector("#editor .vditor-preview");
     if (!preview) { return; }
     var below = endBelow(preview, preview.querySelector(".vditor-reset"));
-    if (below > 0) { preview.scrollTop += below + 24; }
-    previewEndShownAt = preview.scrollTop;
+    if (below > 0) {
+      preview.scrollTop += below + 24;
+      previewEndShownAt = preview.scrollTop;
+    }
   }
 
   // Vditor places the preview in proportion as the typing side scrolls, which can leave out the end.
   function keepPreviewEndInView() {
     var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
+    previewEndShownAt = null;
     if (!side) { return; }
     side.addEventListener("scroll", function () {
       if (state.mode === "sv" && typingSideShowsEnd(side)) { showPreviewEnd(); }
     });
-    // A picture has no height until it loads, then pushes the end down. A preview scrolled since then stays put.
     if (preview) {
       preview.addEventListener("load", function () {
-        if (state.mode === "sv" && previewEndShownAt !== null && Math.abs(preview.scrollTop - previewEndShownAt) < 2) { showPreviewEnd(); }
+        if (state.mode === "sv" && previewIsWhereItsEndWasShown(preview)) { showPreviewEnd(); }
       }, true);
     }
   }
@@ -294,11 +301,11 @@
   function followPreviewEnd(html) {
     var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
     var drawn = preview && preview.querySelector(".vditor-reset");
+    var atEnd = drawn && drawn.lastElementChild && (endBelow(preview, drawn) < 2 || previewIsWhereItsEndWasShown(preview));
     previewEndShownAt = null;
-    if (state.mode === "sv" && side && drawn && drawn.lastElementChild && endBelow(preview, drawn) < 2 &&
-        typingSideShowsEnd(side) && cursorIsAtTheEnd(side)) {
+    if (state.mode === "sv" && side && atEnd && typingSideShowsEnd(side) && cursorIsAtTheEnd(side)) {
       // postRender changes the height of what was drawn; the timer runs after it.
-      setTimeout(showPreviewEnd, 0);
+      setTimeout(function () { showPreviewEnd(); previewEndShownAt = preview.scrollTop; }, 0);
     }
     return html;
   }

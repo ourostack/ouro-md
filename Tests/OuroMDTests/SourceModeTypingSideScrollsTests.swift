@@ -222,6 +222,15 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         let place = try await place()
         XCTAssertGreaterThan(shown.first ?? 0, 0, "the preview has the line: \(shown)")
         XCTAssertGreaterThanOrEqual(shown.last ?? -1, 0, "the line is on screen in the preview: \(shown), \(place)")
+
+        let moved = try await web.evaluateJavaScript("""
+        (() => {
+          const preview = document.querySelector('.vditor-preview'), up = preview.scrollTop -= 200;
+          preview.querySelector('img').dispatchEvent(new Event('load'));
+          return preview.scrollTop - up;
+        })()
+        """) as? Double
+        XCTAssertEqual(moved ?? -1, 0, accuracy: 1, "a preview you've scrolled up stays there when a picture loads")
     }
 
     private func putCursorAtTheEnd() async throws {
