@@ -194,6 +194,78 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         }
     }
 
+    /// ourostack/ouro-md#376: with the cursor at the end, the preview wasn't redrawn at all.
+    func testAnotherProgramsLineReachesThePreviewWithTheCursorAtTheEnd() async throws {
+        try await putCursorAtTheEnd()
+        // Typing splits the typing side into a piece for each paragraph. Replacing the text leaves one.
+        NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "Harbor")
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript("document.querySelector('.vditor-sv').childNodes.length > 50") as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        // Below a blank line Cmd-Down leaves the cursor on the typing side itself, which is what went wrong.
+        let places = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), selection = getSelection();
+          selection.collapse(side, side.childNodes.length);
+          return selection.focusNode === side ? selection.focusOffset : 0;
+        })()
+        """) as? Int ?? 0
+        XCTAssertGreaterThan(places, 1, "the cursor is on the typing side itself, past where the new text's one piece ends")
+        model.bridge?.reloadMarkdown(text + "\nLantern by another program.\n")
+        var shown: [Double] = []
+        for _ in 0..<60 where shown.first ?? 0 == 0 {
+            try await Task.sleep(for: .milliseconds(50))
+            shown = try await lineInPreview("Lantern")
+        }
+        XCTAssertGreaterThan(shown.first ?? 0, 0, "the preview has the line: \(shown)")
+    }
+
+    /// ourostack/ouro-md#350: a picture gets its height only once it has loaded, after the preview was put at its end.
+    func testThePreviewShowsWhatYouTypeBelowAPicture() async throws {
+        try await putCursorAtTheEnd()
+        func picture(_ height: Int) throws -> String {
+            let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 20, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            return "data:image/png;base64," + (try XCTUnwrap(image.representation(using: .png, properties: [:])).base64EncodedString())
+        }
+        NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "![boat](\(try picture(1))) Lantern")
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(50))
+            if try await lineInPreview("Lantern").first ?? 0 > 0 { break }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        // Stands in for a picture that takes a while: its height arrives after the preview was redrawn.
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-preview img').src = '\(try picture(400))'; 1")
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript("document.querySelector('.vditor-preview img').offsetHeight > 300") as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let shown = try await lineInPreview("Lantern")
+        let place = try await place()
+        XCTAssertGreaterThan(shown.first ?? 0, 0, "the preview has the line: \(shown)")
+        XCTAssertGreaterThanOrEqual(shown.last ?? -1, 0, "the line is on screen in the preview: \(shown), \(place)")
+
+        let moved = try await web.evaluateJavaScript("""
+        (() => {
+          const preview = document.querySelector('.vditor-preview'), up = preview.scrollTop -= 200;
+          preview.querySelector('img').dispatchEvent(new Event('load'));
+          return preview.scrollTop - up;
+        })()
+        """) as? Double
+        XCTAssertEqual(moved ?? -1, 0, accuracy: 1, "a preview you've scrolled up stays there when a picture loads")
+    }
+
+    private func putCursorAtTheEnd() async throws {
+        XCTAssertTrue(window.makeFirstResponder(web))
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').focus({ preventScroll: true }); 1")
+        NSApp.sendAction(#selector(NSResponder.moveToEndOfDocument(_:)), to: web, from: nil)
+        try await wait("the end") { $0.top > 700 && $0.preview.top > 700 }
+        try await Task.sleep(for: .milliseconds(300))
+    }
+
     /// The height of a line in the preview, and how far its bottom is above the preview's.
     private func lineInPreview(_ word: String) async throws -> [Double] {
         try await web.evaluateJavaScript("""
