@@ -2284,7 +2284,8 @@
     pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });
     titled.forEach(function (span) { span.removeAttribute("title"); });
     var clean = new DataTransfer();
-    clean.setData("text/html", body.innerHTML);
+    // Without <body>, Vditor loses the line end some apps start with, which it knows copied code by.
+    clean.setData("text/html", "<body>" + body.innerHTML);
     clean.setData("text/plain", dt.getData("text/plain"));
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     paste.ouroCleaned = true;
@@ -2311,11 +2312,11 @@
       insertAtCursor(inCode ? text.replace(/\s*\n\s*/g, " ") : text);
       return;
     }
-    // Lines pasted into a table cell stay in it. Cells copied from a spreadsheet make rows of their own.
-    if (!source && /^(TD|TH)$/.test(line.tagName) && !/<table/i.test(html) && !/\t/.test(text) && /[\r\n]/.test(text.trim())) {
+    var lines = !source && /^(TD|TH)$/.test(line.tagName) && linesForCell(text, html);
+    if (lines) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      insertAtCursor(text.replace(/\r\n?/g, "\n").replace(/^\n+|\n+$/g, ""));
+      insertAtCursor(lines);
       return;
     }
     var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
@@ -2338,8 +2339,30 @@
 
   function isOneParagraph(text, html) {
     var lute = vditor.vditor.lute;
-    var page = new DOMParser().parseFromString(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text), "text/html").body;
-    return page.children.length === 1 && page.firstElementChild.tagName === "P";
+    var blocks = blocksOf(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text));
+    return blocks.length === 1 && blocks[0].tagName === "P";
+  }
+
+  function blocksOf(html) {
+    return Array.from(new DOMParser().parseFromString(html, "text/html").body.children);
+  }
+
+  // Lines of ordinary text stay in the table cell they're pasted into, as Markdown. Null for anything a cell can't
+  // hold, such as a list, code or rows from a spreadsheet, which Vditor puts below the table.
+  function linesForCell(text, html) {
+    var lute = vditor.vditor.lute, plain = text.replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, "");
+    if (!/\n/.test(plain) || /\t/.test(plain)) { return null; }
+    if (html) {
+      var body = new DOMParser().parseFromString(html, "text/html").body;
+      if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
+          (/<p class="p1">/.test(html) && /^[^\S\n]/m.test(plain))) { return null; }
+      plain = lute.HTML2Md(html).trim().replace(/\n\s*\n/g, "\n");
+      if (!/\n/.test(plain)) { return null; }
+    }
+    // Lute drops the rest of a row after a bar in code, escaped or not.
+    if (/`[^`]*\|[^`]*`/.test(plain) || !blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
+    // A bar would start a new column, and typing two spaces together puts a non-breaking one in the file.
+    return plain.replace(/[^\S\n]*\n[^\S\n]*/g, "\n").replace(/ {2,}/g, " ").replace(/\\?\|/g, "\\|");
   }
 
   function onTransfer(e) {

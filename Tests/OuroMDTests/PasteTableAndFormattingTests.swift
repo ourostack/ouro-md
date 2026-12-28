@@ -92,6 +92,35 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(copied), ["Boat", "Colour", "Swift", "one<br />twoGreen"], "copied from a web page, with a line end after it")
     }
 
+    func testLinesInATableCellKeepTheirFormattingAndBars() async throws {
+        let rich = try await paste("one\n\ntwo", html: "<p><a href=\"https://e.com\">one</a></p><p><img src=\"https://e.com/a.png\" alt=\"cat\"></p><p><b>two</b></p>",
+                                   in: table, at: "Green")
+        XCTAssertEqual(cells(rich), ["Boat", "Colour", "Swift", "[one](https://e.com)<br />![cat](https://e.com/a.png)<br />**two**Green"])
+        // Lute drops the space in front of an escaped bar.
+        let bars = try await paste("a | b\nc", in: table, at: "Swift", after: 5)
+        XCTAssertTrue(bars.contains("| Swifta\\| b<br />c | Green "), bars)
+        let indented = try await paste("if x:\n    go", in: table, at: "Green")
+        XCTAssertEqual(cells(indented), ["Boat", "Colour", "Swift", "if x:<br />goGreen"])
+    }
+
+    func testWhatACellCannotHoldGoesBelowTheTable() async throws {
+        let kept = ["Boat", "Colour", "Swift", "Green"]
+        let grid = try await paste("| a | b |\n| --- | --- |\n| 1 | 2 |", in: table, at: "Green")
+        XCTAssertEqual(cells(grid), kept + ["a", "b", "1", "2"])
+        let code = try await paste("```\nlet a = 1\nlet b = 2\n```", in: table, at: "Green")
+        XCTAssertEqual(cells(code), kept + ["```", "let a = 1", "let b = 2", "```"])
+        let list = try await paste("one\ntwo", html: "<ul><li>one</li><li><b>two</b></li></ul>", in: table, at: "Green")
+        XCTAssertEqual(cells(list), kept + ["* one", "* **two**"])
+        let span = try await paste("one x|y\ntwo", html: "<p>one <code>x|y</code></p><p>two</p>", in: table, at: "Green")
+        XCTAssertTrue(span.contains("Green") && span.contains("one `x|y`") && span.contains("two"), span)
+    }
+
+    func testCopiedCodeWithABoldWordStaysCode() async throws {
+        let code = try await paste("let x = 1\nlet y = 2", html: "<html><body>\n<p class=\"p1\"><b>let </b>x = 1</p>\n<p class=\"p1\"><b>let </b>y = 2</p></body></html>",
+                                   in: "Thefirst line.", at: "first")
+        XCTAssertTrue(code.contains("```\nlet x = 1\nlet y = 2\n```"), code)
+    }
+
     func testSpreadsheetPastesKeepTheirExistingBehavior() async throws {
         let tsv = try await paste("one\ttwo\nthree\tfour", in: table, at: "Green")
         XCTAssertEqual(cells(tsv), ["Boat", "Colour", "Swift", "one\ttwo", "three\tfourGreen"])
