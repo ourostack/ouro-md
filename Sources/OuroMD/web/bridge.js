@@ -3073,11 +3073,11 @@
     return code && (code.contains(node) || code.parentElement === node.parentElement) ? code : null;
   }
 
-  // Whether there are words in it besides the marks that make them bold, a link and so on.
+  // Whether there are words or a picture in it, besides the marks that make them bold, a link and so on.
   function hasWordsIn(range) {
     var part = range.cloneContents();
     part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
-    return /[^\s\u200b]/.test(part.textContent);
+    return /[^\s\u200b]/.test(part.textContent) || !!part.querySelector("img");
   }
 
   function isOneParagraph(text, html) {
@@ -3283,20 +3283,22 @@
     }
     if (before && hasWords(true)) { document.execCommand("insertParagraph"); }
     if (!after || !hasWords(false)) { return; }
-    var first = !hasWords(true);
+    if (!hasWords(true)) {
+      var empty = document.createElement("p");
+      empty.appendChild(document.createElement("br"));
+      splittableAt(root, sel.focusNode).before(empty);
+      sel.collapse(empty, 0);
+      setTimeout(function () {
+        if (!empty.isConnected || /[^\s\u200b]/.test(empty.textContent) || empty.querySelector("img") || empty.contains(sel.focusNode)) { return; }
+        empty.remove();
+        root.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      }, 0);
+      return;
+    }
     document.execCommand("insertParagraph");
     var above = splittableAt(root, sel.focusNode);
     above = above && above.previousElementSibling;
-    if (!above) { return; }
-    sel.selectAllChildren(above);
-    sel.collapseToEnd();
-    if (first) {
-      setTimeout(function () {
-        if (!above.isConnected || /[^\s\u200b]/.test(above.textContent) || above.querySelector("img") || above.contains(sel.focusNode)) { return; }
-        above.remove();
-        root.dispatchEvent(new InputEvent("input", { bubbles: true }));
-      }, 0);
-    }
+    if (above) { sel.selectAllChildren(above); sel.collapseToEnd(); }
   }
 
   function insertAtCursor(text) {
