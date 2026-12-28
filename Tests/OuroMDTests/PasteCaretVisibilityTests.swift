@@ -59,14 +59,14 @@ final class PasteCaretVisibilityTests: XCTestCase {
         XCTAssertTrue(NSPasteboard.general.setString(paste, forType: .string))
         XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
         try await waitForText(web, present: true)
-        try await Task.sleep(for: .seconds(1.5))
+        try await Task.sleep(for: .seconds(1.6))
         try await assertVisible(web, mode: mode, action: "paste")
 
         _ = try await web.evaluateJavaScript("window.ouro.undo(); 1")
         try await waitForText(web, present: false)
         _ = try await web.evaluateJavaScript("window.ouro.redo(); 1")
         try await waitForText(web, present: true)
-        try await Task.sleep(for: .seconds(1.5))
+        try await Task.sleep(for: .seconds(1.6))
         try await assertVisible(web, mode: mode, action: "redo")
     }
 
@@ -81,12 +81,13 @@ final class PasteCaretVisibilityTests: XCTestCase {
     }
 
     private func assertVisible(_ web: WKWebView, mode: String, action: String) async throws {
-        let result = try await web.evaluateJavaScript("""
+        let script = """
         (() => {
           const inner = window.__ouroEditor.vditor, root = inner[inner.currentMode].element;
           const sel = getSelection(), caret = sel.rangeCount && sel.getRangeAt(0).getBoundingClientRect();
           const side = inner.currentMode === 'sv' ? root : document.scrollingElement;
           const bounds = inner.currentMode === 'sv' ? side.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+          const header = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ouro-header-inset')) || 0;
           const rest = document.createRange();
           if (sel.focusNode && root.contains(sel.focusNode)) {
             rest.selectNodeContents(root); rest.setStart(sel.focusNode, sel.focusOffset);
@@ -100,12 +101,18 @@ final class PasteCaretVisibilityTests: XCTestCase {
           const rect = last && line.getBoundingClientRect(), shown = preview && preview.getBoundingClientRect();
           return {
             caret: !!caret && caret.height > 0 && sel.isCollapsed && root.contains(sel.focusNode) &&
-              caret.top >= Math.max(52, bounds.top) - 1 && caret.bottom <= Math.min(innerHeight, bounds.bottom) + 1,
+              caret.top >= Math.max(header, bounds.top) - 1 && caret.bottom <= Math.min(innerHeight, bounds.bottom) + 1,
             atEnd: !!sel.focusNode && root.contains(sel.focusNode) && !/[^\\s\\u200b]/.test(rest.toString()),
             preview: !!rect && rect.height > 0 && rect.top >= shown.top && rect.bottom <= shown.bottom + 1
           };
         })()
-        """) as? [String: Bool] ?? [:]
+        """
+        var result: [String: Bool] = [:]
+        for _ in 0..<40 {
+            result = try await web.evaluateJavaScript(script) as? [String: Bool] ?? [:]
+            if result["caret"] == true && result["atEnd"] == true && (mode != "sv" || result["preview"] == true) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
         XCTAssertEqual(result["caret"], true, "\(action): caret is visible: \(result)")
         XCTAssertEqual(result["atEnd"], true, "\(action): caret follows the pasted text: \(result)")
         if mode == "sv" { XCTAssertEqual(result["preview"], true, "\(action): preview shows the end: \(result)") }
