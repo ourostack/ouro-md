@@ -1983,6 +1983,36 @@
   // (Md2HTML) so no IR editor markup leaks in. Explicit modes fall back to the
   // whole document when there is no selection (matching the old menu's intent).
   var pendingCopyMode = null;
+
+  // The stars around bold text are in the page but hidden, so a selection can hold one of two, or only the pair at one
+  // end. The other app would then get `**loud words*`.
+  var MARKED = '[data-type="strong"],[data-type="em"],[data-type="s"]';
+  function wholeMarkers(copied) {
+    Array.from(copied.querySelectorAll(MARKED)).reverse().forEach(function (node) {
+      var words = node.querySelector("strong,em,s"), type = node.getAttribute("data-type");
+      var marks = Array.from(node.children).filter(function (child) { return child.classList.contains("vditor-ir__marker"); });
+      var texts = marks.map(function (mark) { return mark.textContent; });
+      if (marks.length === 2 && texts[0] && texts[0] === texts[1] && (type !== "strong" || texts[0].length === 2)) { return; }
+      if (!words || !words.textContent.trim()) { node.replaceWith(words ? words.textContent : ""); return; }
+      var sign = texts.join("")[0] || (type === "s" ? "~" : "*");
+      var full = sign.repeat(type === "strong" ? 2 : type === "em" ? 1 : Math.max.apply(null, texts.map(function (text) { return text.length; }).concat(1)));
+      marks.forEach(function (mark) { mark.remove(); });
+      words.normalize();
+      ["before", "after"].forEach(function (side) {
+        // Markdown doesn't read a star next to a space as bold.
+        var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
+        while (side === "after" && walk.nextNode()) { edge = walk.currentNode; }
+        var space = (side === "before" ? /^\s*/ : /\s*$/).exec(edge.data)[0];
+        edge.data = side === "before" ? edge.data.slice(space.length) : edge.data.slice(0, edge.data.length - space.length);
+        node[side](space);
+        var mark = document.createElement("span");
+        mark.className = "vditor-ir__marker vditor-ir__marker--bi";
+        mark.textContent = full;
+        words[side](mark);
+      });
+    });
+  }
+
   function attachCopyEnrichment() {
     if (document.__ouroCopy) { return; }
     document.__ouroCopy = true;
@@ -2000,7 +2030,14 @@
         var md, plain, edges = ["", ""];
         if (hasSelection) {
           var temp = document.createElement("div");
-          temp.appendChild(sel.getRangeAt(0).cloneContents());
+          var range = sel.getRangeAt(0), around = range.commonAncestorContainer;
+          temp.appendChild(range.cloneContents());
+          if (around.nodeType === 1 && around.matches(MARKED)) {
+            var shell = around.cloneNode(false);
+            shell.append.apply(shell, Array.from(temp.childNodes));
+            temp.appendChild(shell);
+          }
+          wholeMarkers(temp);
           md = lute.VditorIRDOM2Md(temp.innerHTML).trim();
           plain = sel.toString();
           // The trim takes the spaces at the ends of the selection too, and they keep two words apart.
