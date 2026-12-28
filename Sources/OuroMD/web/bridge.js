@@ -1795,8 +1795,12 @@
         if (last) {
           for (var end = extra.length; end && extra[end - 1].blank; end--) { put(""); }
         }
+      // Vditor adds a temporary empty line at the caret in an open code block; keeping it duplicates the closing fence.
+      } else if (!last && !closing && given.length && !(open && /(?:^|\n)[ \t]*\u2038[ \t]*(?:\n|$)/.test(text)) &&
+                 (given.length !== extra.length || given.some(function (line, i) { return line !== extra[i].text; }))) {
+        // Keep the supplied blank lines, but retain Lute's separators for Vditor's block splitting.
+        given.forEach(function (line, i) { put(plainLine(line), extra[i] && extra[i].before); });
       } else {
-        // Vditor splits the text into blocks at blank lines, so those stay as Lute has them.
         extra.forEach(function (piece) { if (piece.blank || piece === closing) { put(piece.html, piece.before); } });
       }
       if (last) { break; }

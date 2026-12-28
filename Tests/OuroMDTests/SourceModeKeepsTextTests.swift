@@ -136,9 +136,12 @@ final class SourceModeKeepsTextTests: XCTestCase {
         let cases = [
             "- item\n\n  line one",
             "- one\n\n  ```\n  code\n  ```",
+            "- one\n\n      code",
             "1. one\n\n   under",
             "- one\n\n- two",
+            "- top\n\n  - one\n\n  - two",
             "- one\n \t\n\n  under",
+            "- one\n\n  ```\n  before\n  \n  after\n  ```",
             "> one\n>\n> two"
         ]
         for list in cases {
@@ -146,10 +149,8 @@ final class SourceModeKeepsTextTests: XCTestCase {
             let outside = try await typing("z", after: "end", in: text, web)
             XCTAssertEqual(outside, text + "z", "typing outside: \(list)")
             let inside = try await typing("z", after: "one", in: text, web)
-            if list.contains("one") {
-                XCTAssertEqual(inside, text.replacingOccurrences(of: "one", with: "onez", options: [], range: text.range(of: "one")),
-                               "typing inside: \(list)")
-            }
+            XCTAssertEqual(inside, text.replacingOccurrences(of: "one", with: "onez", options: [], range: text.range(of: "one")),
+                           "typing inside: \(list)")
         }
     }
 
