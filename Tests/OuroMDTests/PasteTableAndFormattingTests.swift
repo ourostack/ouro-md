@@ -75,33 +75,36 @@ final class PasteTableAndFormattingTests: XCTestCase {
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
     }
 
-    func testOpeningUnclosedRuleKeepsFollowingTextEditable() async throws {
+    /// ourostack/ouro-md#409
+    func testAFileThatStartsWithARuleKeepsItsText() async throws {
         let markdown = "---\n\nBoat harbour here\n\nAfter"
-        try markdown.write(to: file, atomically: true, encoding: .utf8)
+        try (markdown + "\n").write(to: file, atomically: true, encoding: .utf8)
         XCTAssertTrue(model.loadInitialFile(file.path))
-
-        var renderedAsRule = false
-        for _ in 0..<200 {
-            renderedAsRule = (try await web.evaluateJavaScript("""
-            const page = document.querySelector('.vditor-ir .vditor-reset');
-            return !!page?.querySelector('hr,[data-type="hr"]') &&
-              !page.querySelector('[data-type="yaml-front-matter"]') &&
-              page.textContent.includes('Boat harbour here');
-            """) as? Bool) ?? false
-            if renderedAsRule { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        XCTAssertTrue(renderedAsRule)
-
         let edited = try await paste("x", in: markdown, at: "harbour", replacingDocument: false)
         XCTAssertEqual(edited, "---\n\nBoat xharbour here\n\nAfter")
+
+        // Going to Source mode and back builds the editor again, from the text.
+        for mode in ["sv", "ir"] {
+            model.setMode(mode)
+            let drawn = try await web.callAsyncJavaScript("""
+            for (let i = 0; i < 200; i++) {
+              const page = document.querySelector(mode === 'sv' ? '.vditor-preview .vditor-reset' : '.vditor-ir .vditor-reset');
+              if (page && page.textContent.includes('Boat xharbour here')) {
+                return !!page.querySelector('hr') && !page.querySelector('.vditor-yml-front-matter,[data-type="yaml-front-matter"]');
+              }
+              await new Promise(done => setTimeout(done, 20));
+            }
+            return null;
+            """, arguments: ["mode": mode], contentWorld: .page) as? Bool
+            XCTAssertEqual(drawn, true, mode)
+            let kept = try await web.evaluateJavaScript("window.ouro.getValue()") as? String
+            XCTAssertEqual(kept?.trimmingCharacters(in: .newlines), edited, mode)
+        }
     }
 
-    func testPastingRuleAtDocumentStartKeepsFollowingTextEditable() async throws {
-        let markdown = "Boat harbour here\n\nAfter"
-        let pasted = try await paste("---\n\n", in: markdown, at: "Boat")
-        let edited = try await paste("x", in: pasted, at: "harbour")
-        XCTAssertEqual(edited, "---\n\nBoat xharbour here\n\nAfter")
+    func testPropertiesAtTheTopStayProperties() async throws {
+        let edited = try await paste("x", in: "---\ntitle: Boat\n---\n\nHarbour here", at: "Harbour")
+        XCTAssertEqual(edited, "---\ntitle: Boat\n---\nxHarbour here")
     }
 
     private let table = "| Boat | Colour |\n| --- | --- |\n| Swift | Green |"

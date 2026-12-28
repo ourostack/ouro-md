@@ -1538,6 +1538,22 @@
     attempt();
   }
 
+  // Lute takes a "---" that opens the text for front matter even when nothing closes it, and so takes in all the text.
+  // One space in front keeps it a rule. Lute drops the space again.
+  function withOpeningRule(text) {
+    var before = /^(?:[ \t]*\r?\n)*(?=---(?!-))/.exec(text);
+    if (!before) { return text; }
+    var rest = text.slice(before[0].length);
+    return /\n---[ \t\u2038]*\r?(?:\n|$)/.test(rest) ? text : before[0] + " " + rest;
+  }
+
+  function keepOpeningRules(engine) {
+    ["Md2VditorIRDOM", "SpinVditorSVDOM", "Md2HTML"].forEach(function (name) {
+      var read = engine[name];
+      engine[name] = function (text) { return read.call(this, withOpeningRule(text)); };
+    });
+  }
+
   // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,
   // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways.
   var CELL_BAR = "\ufdd0";
@@ -1545,13 +1561,10 @@
   function keepBarsInCells(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
     engine.Md2VditorIRDOM = function (text) {
-      var parsed = text.replace(/^---(?=[ \t]*(?:\r?\n|$))/, function (opening) {
-        return /^---[ \t]*\r?$/m.test(text.slice(opening.length)) ? opening : "***";
-      });
-      var held = parsed.replace(/^[ >]*\|.*\\\|.*$/gm, function (row) {
+      var held = text.replace(/^[ >]*\|.*\\\|.*$/gm, function (row) {
         return row.replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + CELL_BAR; });
       });
-      if (held === arguments[0]) { return read.apply(this, arguments); }
+      if (held === text) { return read.apply(this, arguments); }
       var cell = false;
       return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|\ufdd0/g, function (part) {
         cell = inCell(part, cell);
@@ -1844,7 +1857,7 @@
       cdn: "vditor",
       lang: "en_US",
       mode: state.mode,
-      value: state.value,
+      value: withOpeningRule(state.value),   // Vditor reads this before keepOpeningRules is in place
       placeholder: "Start writing — Markdown renders as you type.",
       theme: state.uiTheme,
       cache: { enable: false },
@@ -1882,6 +1895,7 @@
       after: function () {
         ready = true;
         keepPicturesOutOf(window.Lute);
+        keepOpeningRules(vditor.vditor.lute);
         keepPastedBars(vditor.vditor.lute);
         if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
