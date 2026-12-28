@@ -194,6 +194,44 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         }
     }
 
+    /// ourostack/ouro-md#376: with the cursor at the end, the preview wasn't redrawn at all.
+    func testAnotherProgramsLineReachesThePreviewWithTheCursorAtTheEnd() async throws {
+        try await putCursorAtTheEnd()
+        model.bridge?.reloadMarkdown(text + "\nLantern by another program.\n")
+        var shown: [Double] = []
+        for _ in 0..<60 where shown.first ?? 0 == 0 {
+            try await Task.sleep(for: .milliseconds(50))
+            shown = try await lineInPreview("Lantern")
+        }
+        XCTAssertGreaterThan(shown.first ?? 0, 0, "the preview has the line: \(shown)")
+    }
+
+    /// ourostack/ouro-md#350: a picture gets its height only once it has loaded, after the preview was put at its end.
+    func testThePreviewShowsWhatYouTypeBelowAPicture() async throws {
+        try await putCursorAtTheEnd()
+        let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 20, pixelsHigh: 400, bitsPerSample: 8, samplesPerPixel: 4,
+                                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let picture = try XCTUnwrap(image.representation(using: .png, properties: [:])).base64EncodedString()
+        NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "![boat](data:image/png;base64,\(picture)) Lantern")
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript("[...document.querySelectorAll('.vditor-preview img')].some(i => i.offsetHeight > 300)") as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let shown = try await lineInPreview("Lantern")
+        let place = try await place()
+        XCTAssertGreaterThan(shown.first ?? 0, 0, "the preview has the line: \(shown)")
+        XCTAssertGreaterThanOrEqual(shown.last ?? -1, 0, "the line is on screen in the preview: \(shown), \(place)")
+    }
+
+    private func putCursorAtTheEnd() async throws {
+        XCTAssertTrue(window.makeFirstResponder(web))
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').focus({ preventScroll: true }); 1")
+        NSApp.sendAction(#selector(NSResponder.moveToEndOfDocument(_:)), to: web, from: nil)
+        try await wait("the end") { $0.top > 700 && $0.preview.top > 700 }
+        try await Task.sleep(for: .milliseconds(300))
+    }
+
     /// The height of a line in the preview, and how far its bottom is above the preview's.
     private func lineInPreview(_ word: String) async throws -> [Double] {
         try await web.evaluateJavaScript("""
