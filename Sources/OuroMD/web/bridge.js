@@ -113,6 +113,170 @@
     return !/[^\s\u200b]/.test(rest.toString());
   }
 
+  // The headings the outline lists, in its order. Raw HTML in a table makes one on Source mode's typing side too.
+  function outlineHeadings() {
+    return Array.prototype.filter.call(document.querySelectorAll(".vditor-reset :is(h1, h2, h3, h4, h5, h6)"),
+      function (heading) { return !heading.closest(".vditor-sv"); });
+  }
+
+  // The `<h1>`s in a piece of raw HTML, leaving out any in its comments.
+  function rawHeadings(html) {
+    var found = [], tag = /<!--[\s\S]*?(?:-->|$)|<h([1-6])\b[^>]*>/gi, match;
+    while ((match = tag.exec(html))) {
+      if (match[1]) { found.push({ level: match[1], at: match.index + match[0].length }); }
+    }
+    return found;
+  }
+
+  // The text beside a piece of Source mode's typing side, on the same line.
+  function restOfLine(node, side) {
+    var text = "";
+    for (node = node[side]; node && !/\n/.test(node.textContent); node = node[side]) {
+      text = side === "previousSibling" ? node.textContent + text : text + node.textContent;
+    }
+    return text;
+  }
+
+  // The preview draws footnotes last. In the text, one starts with its name, and what else it holds is indented under it.
+  // Gives a test for whether a piece of Source mode's typing side is in one, or with `up`, whether the line above it is.
+  function footnoteTest(side) {
+    var starts = new Map(), length = 0, walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      for (var el = walk.currentNode.parentElement; el !== side && !starts.has(el); el = el.parentElement) { starts.set(el, length); }
+      length += walk.currentNode.length;
+    }
+    var at = 0, inNote = false, ends = [], notes = [];
+    side.textContent.split("\n").forEach(function (line) {
+      if (/^\[\^[^\]]*\]:/.test(line)) { inNote = true; } else if (/^ {0,3}[^\s\u200b]/.test(line)) { inNote = false; }
+      at += line.length + 1;
+      ends.push(at);
+      notes.push(inNote);
+    });
+    return function (node, up) {
+      var low = 0, high = ends.length - 1, place = starts.get(node);
+      while (low < high) {
+        var middle = (low + high) >> 1;
+        if (ends[middle] > place) { high = middle; } else { low = middle + 1; }
+      }
+      return !!notes[low - (up ? 1 : 0)];
+    };
+  }
+
+  // The line break before an underlined heading's marker, which can be indented.
+  function lineBreakAbove(marker) {
+    var node = marker;
+    while (node.previousSibling && !/\n/.test(node.textContent)) { node = node.previousSibling; }
+    return node;
+  }
+
+  function lettersOf(text) { return text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""); }
+
+  // Where Source mode's typing side has the heading the preview draws, or null if the two can't be matched for certain.
+  function headingInSource(heading) {
+    var note = ".footnotes-defs-div", side = document.querySelector("#editor .vditor-sv"), found = [];
+    if (!side || heading.closest(note)) { return null; }
+    var drawn = Array.prototype.filter.call(document.querySelectorAll("#editor .vditor-preview .vditor-reset :is(h1,h2,h3,h4,h5,h6)"),
+      function (h) { return !h.closest(note); });
+    var isInFootnote = footnoteTest(side);
+    side.querySelectorAll("[data-type='heading-marker'], .vditor-sv__marker").forEach(function (marker) {
+      if (marker.dataset.type === "heading-marker") {
+        if (!isInFootnote(marker, !/#/.test(marker.textContent))) { found.push({ level: (/\bh([1-6])\b/.exec(marker.className) || [])[1], node: marker }); }
+      } else if (/^</.test(marker.textContent) && !isInFootnote(marker)) {
+        rawHeadings(marker.textContent).forEach(function (raw) { found.push({ level: raw.level, node: marker, at: raw.at }); });
+      }
+    });
+    var place = found[Array.prototype.indexOf.call(drawn, heading)];
+    if (found.length === drawn.length) { return place && place.level === heading.tagName.charAt(1) ? place : null; }
+    // Some heading is on one side only, such as raw HTML in a table, so go by the words if no other heading has them.
+    var words = lettersOf(heading.textContent);
+    var same = found.filter(function (one) {
+      if (one.at !== undefined || !words) { return false; }
+      var line = /#/.test(one.node.textContent) ? restOfLine(one.node, "nextSibling") : restOfLine(lineBreakAbove(one.node), "previousSibling");
+      return lettersOf(line) === words;
+    });
+    var alike = drawn.filter(function (h) { return lettersOf(h.textContent) === words; });
+    return same.length === 1 && alike.length === 1 ? same[0] : null;
+  }
+
+  function isHeadingId(node) {
+    var part = node.nodeType === 3 ? node.parentElement : node;
+    return part.classList.contains("vditor-sv__marker") && /^\s*\{#[^}]*\}\s*$/.test(node.textContent);
+  }
+
+  // The spaces or closing `#` that can end a heading's line.
+  function isHeadingTail(node) {
+    var part = node.nodeType === 3 && node.parentElement.dataset.type === "text" ? node.parentElement : node;
+    return /^\s+#*\s*$/.test(node.textContent) && (!part.nextSibling || part.nextSibling.textContent.charAt(0) === "\n");
+  }
+
+  // An underlined heading's marker is the line under its words.
+  function lastWordsAbove(marker) {
+    if (/#/.test(marker.textContent)) { return marker; }
+    var node = lineBreakAbove(marker);
+    do { node = node.previousSibling || node.parentElement; } while (node.dataset && (node.dataset.type === "newline" || isHeadingId(node) || isHeadingTail(node)));
+    return node;
+  }
+
+  function putCursorIn(root, node, offset) {
+    // The normal view hides Markdown until the cursor is in it, and a cursor can't be put in hidden text.
+    var open = "vditor-ir__node--expand";
+    root.querySelectorAll("." + open).forEach(function (el) { el.classList.remove(open); });
+    for (var el = node.parentElement; el && el !== root; el = el.parentElement) {
+      if (el.classList.contains("vditor-ir__node")) { el.classList.add(open); }
+    }
+    root.focus({ preventScroll: true });
+    window.getSelection().collapse(node, offset);
+  }
+
+  // The text `count` characters after the start of `from`.
+  function textAt(root, from, count) {
+    var walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), node;
+    walk.currentNode = from;
+    while ((node = walk.nextNode())) {
+      if (count <= node.length) { return { node: node, offset: count }; }
+      count -= node.length;
+    }
+    return null;
+  }
+
+  // Puts the cursor before the `</h1>` that ends the raw HTML heading opened `at` characters into `html`.
+  function putCursorInRawHeading(root, html, at) {
+    var rest = document.createRange();
+    rest.selectNodeContents(root);
+    rest.setStart(html, 0);
+    var words = rest.toString().slice(at), end = words.search(/<\/h[1-6]/i);
+    var place = textAt(root, html, end < 0 ? at : at + words.slice(0, end).replace(/\s+$/, "").length);
+    if (place) { putCursorIn(root, place.node, place.offset); }
+  }
+
+  // Puts the cursor at the end of a heading's words, without scrolling. Typing at the start would undo the heading.
+  // `start` is the heading, or in Source mode the first part of it to look at.
+  function putCursorAfterHeading(start) {
+    var source = state.mode === "sv", from = start.nodeType === 3 ? start.parentElement : start;
+    var root = from.closest("[contenteditable='true']");
+    if (!root || !state.editable) { return; }
+    var drawn = from.closest(".vditor-ir__preview");
+    if (drawn) {
+      // Raw HTML in the normal view: its source comes just before what's drawn, which isn't saved.
+      var html = drawn.previousElementSibling && drawn.previousElementSibling.firstElementChild;
+      var raw = html && rawHeadings(html.textContent)[Array.prototype.indexOf.call(drawn.querySelectorAll("h1, h2, h3, h4, h5, h6"), start)];
+      if (raw) { putCursorInRawHeading(root, html, raw.at); }
+      return;
+    }
+    var walk = document.createTreeWalker(source ? root : start, NodeFilter.SHOW_TEXT), last = null;
+    walk.currentNode = start;
+    for (var node = start.nodeType === 3 ? start : walk.nextNode(); node; node = walk.nextNode()) {
+      if (node.parentElement.closest(".vditor-ir__preview")) { continue; }
+      if (source ? node.data.charAt(0) === "\n" || (last && (isHeadingId(node) || isHeadingTail(node)))
+                 : last && node.parentElement.closest("[data-type='heading-marker'], [data-type='heading-id']")) { break; }
+      last = node;
+      if (source && node.data.indexOf("\n") > 0) { break; }
+    }
+    if (!last) { return; }
+    var end = last.data.indexOf("\n");
+    putCursorIn(root, last, end < 0 ? last.length : end);
+  }
+
   // Vditor calls this just before it redraws the preview, which can put a new line below what the preview shows.
   // Follows only typing at the end: opening a document, or a preview scrolled away from its end, stays where it is.
   function followPreviewEnd(html) {
@@ -210,7 +374,7 @@
   }
 
   function postOutline() {
-    var hs = document.querySelectorAll(".vditor-reset h1, .vditor-reset h2, .vditor-reset h3, .vditor-reset h4, .vditor-reset h5, .vditor-reset h6");
+    var hs = outlineHeadings();
     var items = [];
     for (var i = 0; i < hs.length; i++) {
       items.push({ index: i, level: parseInt(hs[i].tagName.slice(1), 10), text: (hs[i].textContent || "").trim() });
@@ -1747,6 +1911,14 @@
     el.addEventListener("focusin", function () {
       document.body.classList.remove("ouro-editor-blurred");
     });
+    // The first time the text loses focus, Vditor looks for a place to remember, finds none and focuses the text again,
+    // which scrolls to the cursor. Give it the place it would settle on.
+    el.addEventListener("blur", function (e) {
+      var side = vditor && vditor.vditor && vditor.vditor[vditor.vditor.currentMode];
+      if (!side || side.element !== e.target || side.range) { return; }
+      side.range = document.createRange();
+      side.range.setStart(side.element, 0);
+    }, true);
     ["load", "error"].forEach(function (type) {
       el.addEventListener(type, function (e) {
         if (e.target.tagName === "IMG") { e.target.classList.toggle("ouro-image-missing", type === "error"); }
@@ -3300,17 +3472,36 @@
     },
     setDocBase: function (dir) { docBase = dir || ""; rewriteRelativeImages(); },
     scrollToHeading: function (index) {
-      var hs = document.querySelectorAll(".vditor-reset h1, .vditor-reset h2, .vditor-reset h3, .vditor-reset h4, .vditor-reset h5, .vditor-reset h6");
+      var hs = outlineHeadings();
       if (!hs[index]) { return; }
-      var source = state.mode === "sv" && document.querySelectorAll("#editor .vditor-sv [data-type='heading-marker']")[index];
-      if (!source) { hs[index].scrollIntoView({ behavior: "smooth", block: "start" }); return; }
-      // An underlined heading's marker is the line under its words.
-      if (!/#/.test(source.textContent)) {
-        do { source = source.previousElementSibling || source.parentElement; } while (source.dataset.type === "newline");
+      if (state.mode !== "sv") {
+        putCursorAfterHeading(hs[index]);
+        // The cursor is in a raw HTML heading's source, just above what's drawn, so show both when they fit.
+        var raw = hs[index].closest("[data-type='html-block']");
+        (raw && raw.offsetHeight < window.innerHeight / 2 ? raw : hs[index]).scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
       }
+      // Look again each time: a redraw makes new headings.
+      var showPreview = function () {
+        var heading = outlineHeadings()[index];
+        if (heading) { heading.scrollIntoView({ block: "start" }); }
+      };
+      var source = headingInSource(hs[index]);
+      if (!source) { showPreview(); return; }
       var side = pageScroller(), from = side.scrollTop;
-      var showPreview = function () { hs[index].scrollIntoView({ block: "start" }); };
-      source.scrollIntoView({ block: "start" });
+      if (source.at === undefined) {
+        var words = lastWordsAbove(source.node);
+        putCursorAfterHeading(words);
+        // Words can be bare text, such as an emoji's name; what follows is on the same line.
+        (words.nodeType === 3 ? words.nextElementSibling || words.parentElement : words).scrollIntoView({ block: "start" });
+      } else {
+        if (state.editable) { putCursorInRawHeading(side, source.node, source.at); }
+        // A whole block of raw HTML is one element, so go to the heading's own line in it.
+        var tag = textAt(side, source.node, source.at), line = document.createRange();
+        line.setStart(tag.node, tag.offset - 1);
+        line.setEnd(tag.node, tag.offset);
+        side.scrollTop += line.getBoundingClientRect().top - side.getBoundingClientRect().top - editorViewportTop();
+      }
       // Vditor answers that scroll by moving the preview to about the same place, so put it on the heading after that.
       if (side.scrollTop === from) { showPreview(); } else { side.addEventListener("scroll", showPreview, { once: true }); }
     },
@@ -3392,7 +3583,7 @@
   // highlight the section you're reading.
   var activeHeadingIndex = -1;
   function updateActiveHeading() {
-    var hs = document.querySelectorAll(".vditor-reset h1, .vditor-reset h2, .vditor-reset h3, .vditor-reset h4, .vditor-reset h5, .vditor-reset h6");
+    var hs = outlineHeadings();
     var idx = hs.length ? 0 : -1;
     var threshold = editorViewportTop() + 90;
     for (var i = 0; i < hs.length; i++) {

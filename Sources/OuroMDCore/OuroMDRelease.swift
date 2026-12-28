@@ -11,6 +11,8 @@ public enum OuroMDRelease {
     public static let releaseHighlights = [
         "Tables keep every cell. A bar inside a cell, in code or in what you paste, could push the last words of its row out of the file.",
         "Text pasted from Google Docs is bold only where the document is, and a pasted heading underlined with === is no longer doubled.",
+        "Clicking a heading in the outline puts the cursor there too, so you type where you are looking. In Source mode, both sides move to it.",
+        "Clicking outside the text no longer scrolls you back to where you were typing.",
         "A paste over the first word of inline code is saved, and several pasted paragraphs or list items keep the space at their end.",
         "Source mode keeps all of your text. Typing could drop spaces, link titles, a code block's language, and tags inside tables, and the next save wrote the file without them.",
         "Several lines pasted into a table cell stay in that cell, and pasted bold, italic or struck-through text that ends in a space no longer shows stars.",
@@ -18,7 +20,6 @@ public enum OuroMDRelease {
         "In Source mode, a selected word stays selected when you press a key, so you can copy it, cut it, type over it or replace it with Return.",
         "Copying and pasting keep the space at either end of the text, also when you type on straight after, and a paste into a table stays in its own cell.",
         "What you paste into inline code is saved.",
-        "In Source mode, clicking a heading in the outline moves the side you type in as well as the preview.",
         "In Source mode, the side you type in scrolls with the wheel, the trackpad and Page Down.",
         "What you have just pasted is saved, and kept, at once, as typed words are.",
         "Don't Save leaves the file as it was. Autosave could write your changes while the question was still up.",
