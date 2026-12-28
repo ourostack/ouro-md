@@ -2963,6 +2963,8 @@
         if (rest.toString().trim() && breakableSpaces()) {
           vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true }));
         }
+        // Typing a word makes WebKit turn it non-breaking again.
+        plainSpaces = 1;
       }, 0);
     }
   }
