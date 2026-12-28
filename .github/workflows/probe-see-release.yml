@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         v: ['0.9.191', '0.9.189']
-        group: ['314', '330 331', '333 335']
+        group: ['348b', '331b']
     env:
       OURO_MD_TELEMETRY_DISABLED: '1'
     steps:

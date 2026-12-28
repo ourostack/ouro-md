@@ -1,6 +1,8 @@
 // ax windows PID | ax press PID NAME | ax click X Y
 import AppKit
 import ApplicationServices
+// Clicks carry no modifier keys: without this, a Shift or Control from the last key press sticks to the click.
+func tap(_ t: CGEventType, _ q: CGPoint, _ b: CGMouseButton = .left) { let e = CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: q, mouseButton: b)!; e.flags = []; e.post(tap: .cghidEventTap); usleep(60000) }
 let a = CommandLine.arguments
 func attr(_ e: AXUIElement, _ n: String) -> Any? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, n as CFString, &v) == .success ? v : nil }
 func text(_ e: AXUIElement) -> [String] { ["AXTitle", "AXDescription", "AXValue"].compactMap { attr(e, $0) as? String }.filter { !$0.isEmpty } }
@@ -10,10 +12,11 @@ func walk(_ e: AXUIElement, _ depth: Int, _ visit: (AXUIElement, Int) -> Bool) -
   for c in (attr(e, "AXChildren") as? [AXUIElement]) ?? [] where walk(c, depth + 1, visit) { return true }
   return false
 }
+if a[1] == "rightclick" { let q = CGPoint(x: Double(a[2])!, y: Double(a[3])!); tap(.rightMouseDown, q, .right); tap(.rightMouseUp, q, .right); exit(0) }
 if a[1] == "click" {
   let p = CGPoint(x: Double(a[2])!, y: Double(a[3])!)
   for t in [CGEventType.leftMouseDown, .leftMouseUp] {
-    CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(60000)
+    tap(t, p)
   }
   exit(0)
 }
@@ -42,7 +45,7 @@ if a[1] == "clickside" || a[1] == "hasside" { // clicks the first text outside t
       at = CGPoint(x: p.x + min(z.width / 2, 60), y: p.y + z.height / 2); return true
     }
     if at != nil, a[1] == "hasside" { exit(0) }
-    if let at { for t in [CGEventType.leftMouseDown, .leftMouseUp] { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(60000) }
+    if let at { for t in [CGEventType.leftMouseDown, .leftMouseUp] { tap(t, at) }
       print("    clicked \(a[3]) at \(at)"); exit(0) }
   }
   print("    no \(a[3]) outside the page"); exit(1)
@@ -60,7 +63,7 @@ if a[1] == "clicktext" { // clicks the page text that contains NAME, in the main
   }
   for w in windows where (attr(w, "AXMain") as? Bool) == true {
     if let at = find(w, false, 0) {
-      for t in [CGEventType.leftMouseDown, .leftMouseUp] { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(60000) }
+      for t in [CGEventType.leftMouseDown, .leftMouseUp] { tap(t, at) }
       exit(0)
     }
   }
@@ -82,10 +85,11 @@ if a[1] == "webnames" { // every named thing in the page that isn't plain text, 
   print("    page elements: \(seen.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
   exit(0)
 }
-if a[1] == "at" { // x y of the point after PREFIX in the first page text that contains TEXT
+if a[1] == "at" { // x y of the point after PREFIX in the first page text that contains TEXT, right of MIN_X if given
+  func far(_ e: AXUIElement) -> Bool { var p = CGPoint.zero; AXValueGetValue(attr(e, "AXPosition") as! AXValue, .cgPoint, &p); return a.count < 6 || p.x >= Double(a[5])! }
   func find(_ e: AXUIElement, _ web: Bool, _ d: Int) -> CGPoint? {
     let r = attr(e, "AXRole") as? String ?? ""
-    if web, r == "AXStaticText", let v = attr(e, "AXValue") as? String, v.contains(a[3]) {
+    if web, r == "AXStaticText", let v = attr(e, "AXValue") as? String, v.contains(a[3]), far(e) {
       var p = CGPoint.zero, z = CGSize.zero
       AXValueGetValue(attr(e, "AXPosition") as! AXValue, .cgPoint, &p); AXValueGetValue(attr(e, "AXSize") as! AXValue, .cgSize, &z)
       func w(_ s: String) -> CGFloat { NSAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: 16)]).size().width }
