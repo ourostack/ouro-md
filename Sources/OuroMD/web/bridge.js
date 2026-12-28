@@ -1901,8 +1901,9 @@
 
   // The stars around bold text are in the page but hidden, so a selection can hold one of two, or only the pair at one
   // end. The other app would then get `**loud words*`.
+  var MARKED = '[data-type="strong"],[data-type="em"],[data-type="s"]';
   function wholeMarkers(copied) {
-    Array.from(copied.querySelectorAll('[data-type="strong"],[data-type="em"],[data-type="s"]')).reverse().forEach(function (node) {
+    Array.from(copied.querySelectorAll(MARKED)).reverse().forEach(function (node) {
       var words = node.querySelector("strong,em,s"), type = node.getAttribute("data-type");
       var marks = Array.from(node.children).filter(function (child) { return child.classList.contains("vditor-ir__marker"); });
       var texts = marks.map(function (mark) { return mark.textContent; });
@@ -1943,7 +1944,13 @@
         var md, plain, edges = ["", ""];
         if (hasSelection) {
           var temp = document.createElement("div");
-          temp.appendChild(sel.getRangeAt(0).cloneContents());
+          var range = sel.getRangeAt(0), around = range.commonAncestorContainer;
+          temp.appendChild(range.cloneContents());
+          if (around.nodeType === 1 && around.matches(MARKED)) {
+            var shell = around.cloneNode(false);
+            shell.append.apply(shell, Array.from(temp.childNodes));
+            temp.appendChild(shell);
+          }
           wholeMarkers(temp);
           md = lute.VditorIRDOM2Md(temp.innerHTML).trim();
           plain = sel.toString();
