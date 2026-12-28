@@ -7,15 +7,15 @@ problem repeats after relaunch.
 
 ## First Launch
 
-Ouro MD is currently ad-hoc signed, not Developer-ID signed or notarized. The
-recommended installer clears quarantine for the downloaded app:
+Released builds are Developer ID signed and notarized, so macOS opens them. The
+recommended installer also skips the "downloaded from the Internet" question:
 
 ```sh
 curl -fsSL https://ouroboros.bot/ouro-md-install.sh | bash
 ```
 
-If the app was copied manually and macOS blocks it, remove quarantine from the
-installed bundle:
+If you built or copied the app yourself and macOS blocks it, remove quarantine
+from the installed bundle:
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/Ouro MD.app"

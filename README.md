@@ -82,7 +82,7 @@ Prefer a Finder install? Download the signed, notarized DMG from
 - **Where it lives:** `/Applications/Ouro MD.app` (or `~/Applications`)
 - **How to launch:** double-click in Finder · `open -a "Ouro MD"` · or the `md`
   shell alias (`md notes.md`). The one-line installer adds the `md` alias to your
-  shell rc automatically (skipped if you already have an `md` alias; opt out with
+  shell rc automatically (skipped if you already have an `md` command; opt out with
   `OURO_MD_NO_ALIAS=1`).
 
 Public direct-download releases are Developer-ID signed and notarized. Ouro MD
