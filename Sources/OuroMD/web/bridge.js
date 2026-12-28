@@ -335,6 +335,32 @@
     return false;
   }
 
+  // Source mode's Return leaves selected words in place, and on an emptied list item or quote it ends the list. So put
+  // one letter over the words, press Return behind it, then take the letter out.
+  function returnOverSelection() {
+    var side = vditor.vditor.sv.element, letter = "\uE000";
+    if (!state.editable || side.textContent.indexOf(letter) >= 0) { return; }
+    // Words selected with the line break after them already have the break Return would make. WebKit's own typing would
+    // take the break before them as well.
+    var sel = window.getSelection(), range = sel.getRangeAt(0), hasBreak = /\n$/.test(range.toString());
+    var typed = document.createTextNode(letter + (hasBreak ? "\n" : ""));
+    vditor.vditor.undo.recordFirstPosition(vditor.vditor, { key: "Enter" });
+    range.deleteContents();
+    range.insertNode(typed);
+    // In front of a closing marker, the caret would stop it closing the block.
+    var closes = hasBreak && /\uE000\n[ >]*(?:`{3}|~{3}|\$\$|---)/.test(side.textContent);
+    sel.collapse(typed, closes ? 1 : typed.length);
+    side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    if (!hasBreak) {
+      side.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+    }
+    var walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      for (var at; (at = walk.currentNode.data.indexOf(letter)) >= 0;) { walk.currentNode.deleteData(at, 1); }
+    }
+    side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertParagraph" }));
+  }
+
   function installEditorQOL() {
     if (qolInstalled) { return; }
     qolInstalled = true;
@@ -344,6 +370,13 @@
     document.addEventListener("keydown", function (e) {
       if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) { return; }
       if (!selectionInEditor()) { return; }
+      if (e.key === "Enter" && !e.shiftKey && vditor.vditor.currentMode === "sv" && !window.getSelection().isCollapsed &&
+          vditor.vditor.sv.element.contains(window.getSelection().anchorNode) && vditor.vditor.sv.element.contains(window.getSelection().focusNode)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        returnOverSelection();
+        return;
+      }
       var selected = selectedText();
       if (selected) {
         var close = WRAP_PAIRS[e.key];
@@ -1319,6 +1352,205 @@
     attempt();
   }
 
+  // Lute colours Source mode's text, and leaves some of it out: HTML in a table, a line break's two spaces, most of a
+  // code block's first line. What it returns becomes the file, so put each line back as it was given.
+  function keepSourceText(engine) {
+    var colour = engine.SpinVditorSVDOM;
+    engine.SpinVditorSVDOM = function (text) { return withSourceText(text, colour.apply(this, arguments)); };
+  }
+
+  var SOURCE_CURSOR = "\u2038";   // Lute's mark for the cursor, which it returns as <wbr>
+  var SOURCE_NEWLINE = '<span data-type="newline"><br /><span style="display: none">\n</span></span>';
+
+  function escapeSource(text) {
+    return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(SOURCE_CURSOR, "<wbr>");
+  }
+
+  // The text a line of Lute's HTML shows, or null if Lute left some of the document's own HTML in it.
+  function colouredText(html) {
+    if (/&(?!(?:amp|lt|gt|quot|#34|#39);)/.test(html) || /<(?!\/span>|wbr>|span(?: (?:class|data-type)="[^"<>]*")*>)/.test(html)) { return null; }
+    return html.replace(/<wbr>/g, SOURCE_CURSOR).replace(/<[^>]*>/g, "")
+      .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;|&#34;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+  }
+
+  // Lute's HTML for one line, with whatever it left off either end put back. Null if it isn't the same line.
+  function withLineText(line, html, shown) {
+    if (shown === null) { return null; }
+    if (shown === line) { return html; }
+    var bare = shown.replace(SOURCE_CURSOR, ""), words = line.replace(SOURCE_CURSOR, "");
+    if (!bare.trim()) { return null; }
+    var at = words.indexOf(bare);
+    if (at < 0 || words.slice(0, at).trim()) { at = words.length - bare.length; }
+    if (at < 0 || words.slice(at, at + bare.length) !== bare) { return null; }
+    var cursor = line.indexOf(SOURCE_CURSOR), drawnCursor = shown.indexOf(SOURCE_CURSOR), end = at + bare.length;
+    if (cursor < 0 || drawnCursor < 0 || drawnCursor !== cursor - at) {
+      // Lute's cursor is elsewhere, so it has to go beside Lute's HTML instead of in it.
+      if (cursor > at && cursor < end) { return null; }
+      html = html.replace("<wbr>", "");
+    } else { cursor = -1; }
+    var start = line.slice(0, at), rest = words.slice(end);
+    if (cursor >= 0 && cursor <= at) { start = line.slice(0, at + 1); } else if (cursor >= 0) { rest = line.slice(end); }
+    if (cursor < 0) { start = words.slice(0, at); }
+    return plainLine(start) + html + plainLine(rest);
+  }
+
+  // Lute redraws these three in its own way: a heading's underline as long as its words, any rule as "---", and a
+  // heading's # with one space after it. Null if the line isn't what Lute drew.
+  function withRedrawnMarker(line, html, shown) {
+    if (shown === null) { return null; }
+    var words = line.replace(SOURCE_CURSOR, ""), bare = shown.replace(SOURCE_CURSOR, "");
+    var marker = /<span[^>]*data-type="heading-marker"[^>]*>/.exec(html);
+    if (!marker) {
+      return /^(?:> )*---$/.test(bare) && /^[\s>]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(words) ? plainLine(line) : null;
+    }
+    var from = 0, to;
+    if (/^(?:=+|-+)$/.test(bare)) {
+      if (!/^\s*(?:=+|-+)\s*$/.test(words) || words.trim().charAt(0) !== bare.charAt(0)) { return null; }
+      from = line.search(/[=-]/);
+      to = Math.max(line.lastIndexOf("="), line.lastIndexOf("-")) + 1;
+    } else {
+      var hashes = /^([\s>]*)(#{1,6})(?=[\s\u2038]|$)[ \t]?/.exec(line);
+      if (!hashes || hashes[2] !== (/#+/.exec(bare) || [""])[0]) { return null; }
+      from = hashes[1].length;
+      to = hashes[0].length;
+    }
+    return plainLine(line.slice(0, from)) + marker[0] + escapeSource(line.slice(from, to)) + "</span>" + plainLine(line.slice(to));
+  }
+
+  var SOURCE_LIST = /^(?:<span data-type="(?:padding|blockquote-marker|li-marker|task-marker)"[^>]*>[^<]*<\/span>)+/;
+
+  // Lute writes a list's markers its own way too: one space after each, [x] for [X], and its own numbers. Vditor reads
+  // the markers on Return, so keep them around the source's own text, and take the numbers. Null if it isn't the same item.
+  function withListMarkers(line, html) {
+    var list = SOURCE_LIST.exec(html), out = "", at = 0, wider = null;
+    if (!list) { return null; }
+    var spans = list[0].match(/<span[^>]*>[^<]*<\/span>/g);
+    for (var i = 0; i < spans.length; i++) {
+      var kind = /data-type="([^"]*)"/.exec(spans[i])[1], drawn = colouredText(spans[i]), rest = line.slice(at), token;
+      if (kind === "padding") { token = /^[ \t]*/.exec(rest); }
+      else if (kind === "blockquote-marker") { token = /^[ \t]*>[ \t]?/.exec(rest); }
+      else if (kind === "task-marker") {
+        token = drawn === "[" ? /^\[/.exec(rest) : drawn.charAt(0) === "]" ? /^\][ \t]?/.exec(rest) : /^[ xX]/.exec(rest);
+      } else {
+        token = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(rest);
+        if (!token || token[2].slice(-1) !== drawn.trim().slice(-1)) { return null; }
+        out += plainLine(token[1]);
+      }
+      if (!token) { return null; }
+      var shown = token[0];
+      at += shown.length;
+      if (kind === "li-marker") {
+        shown = shown.slice(token[1].length);
+        var more = drawn.trim().length - token[2].length;
+        if (more <= 0 || line.indexOf(">") < 0 || line.indexOf(">") > at) {
+          shown = drawn.trim() + shown.slice(token[2].length);
+          if (more > 0) { wider = { from: at, by: more }; }
+        }
+      }
+      if (shown) { out += /^<[^>]*>/.exec(spans[i])[0] + escapeSource(shown) + "</span>"; }
+    }
+    var tail = html.slice(list[0].length), words = line.slice(at), text = colouredText(tail);
+    if (text === null) { return null; }
+    var same = text.trim() ? withLineText(words, tail, text) : words.trim() ? null : plainLine(words);
+    return same === null ? null : { html: out + same, wider: wider };
+  }
+
+  function withSourceText(text, html) {
+    // Lute puts a table's rows in as they are.
+    html = html.replace(/(<span data-type="table">)([\s\S]*?)(?=<span data-type="newline">)/g, function (all, open, rows) {
+      return open + escapeSource(rows.replace("<wbr>", SOURCE_CURSOR));
+    });
+    // Vditor moves what has the first two names to the end of the file, and its Return repeats the words of the third.
+    html = html.replace(/ data-type="(?:link-ref-defs-block|footnotes-link|link-text)"/g, "");
+    var lines = text.replace(/\r\n?/g, "\n").split("\n"), drawn = [];
+    html.split(/(<span data-type="newline"(?: class="[^"]*")?><br ?\/><span style="display: none">\n<\/span><\/span>|\n)/).forEach(function (part, i, parts) {
+      if (i % 2 === 0) { drawn.push({ html: part, before: i ? parts[i - 1] : "" }); }
+    });
+    var bareText = function (line) { return line.replace(SOURCE_CURSOR, "").trim(); };
+    var isBlank = function (line) { return !/\S/.test(line); };
+    drawn.forEach(function (piece) {
+      piece.text = colouredText(piece.html);
+      piece.blank = piece.text !== null && isBlank(piece.text);
+      piece.bare = piece.text === null ? null : bareText(piece.text);
+      piece.item = /data-type="li-marker"/.test(piece.html) && SOURCE_LIST.test(piece.html)
+        ? bareText(colouredText(piece.html.replace(SOURCE_LIST, "")) || "") : null;
+      piece.redrawn = /data-type="heading-marker"/.test(piece.html) || /^(?:> )*---$/.test(piece.bare);
+    });
+    var bareLines = lines.map(bareText);
+    var mathClosed = bareLines.filter(function (line) { return line === "$$"; }).length % 2 === 0;
+    var out = "", from = 0, next = 0, open = false, started = false;
+    function put(html, before) {
+      out += (started ? before || SOURCE_NEWLINE : "") + html;
+      started = true;
+    }
+    // Lute closes a table in the piece after its last row, so what's left out may hold the closing.
+    function closeSpans(pieces) {
+      var left = 0;
+      pieces.forEach(function (piece) {
+        left += piece.html.split("</span>").length - piece.html.split("<span").length;
+      });
+      while (left-- > 0) { out += "</span>"; }
+    }
+    // What's under an item whose number got longer moves along, or it would no longer be in the item.
+    function indentBelow(line, wider) {
+      for (var i = line + 1; i < lines.length; i++) {
+        if (isBlank(lines[i])) { continue; }
+        if (/^ */.exec(lines[i])[0].length < wider.from) { return; }
+        lines[i] = " ".repeat(wider.by) + lines[i];
+      }
+    }
+    // The first pair of lines after these that match.
+    function nextMatch() {
+      var end = lines.length - from + drawn.length - next;
+      for (var far = 0; far < end && far < 3000; far++) {
+        for (var i = Math.max(0, far - (drawn.length - next) + 1); i <= far && from + i < lines.length; i++) {
+          var a = from + i, piece = drawn[next + far - i];
+          if (piece.blank || piece.bare === null || isBlank(lines[a])) { continue; }
+          // A quote's empty line would match any line in a quote.
+          if (/^[>\s]+$/.test(piece.bare) && !/^[>\s]+$/.test(bareLines[a])) { continue; }
+          var same = bareLines[a].indexOf(piece.bare) >= 0 && !(piece.redrawn && /^-+$/.test(piece.bare))
+            ? withLineText(lines[a], piece.html, piece.text) : null;
+          if (same === null && piece.redrawn) { same = withRedrawnMarker(lines[a], piece.html, piece.text); }
+          if (same !== null) { return { line: a, piece: next + far - i, html: same }; }
+          var item = piece.item !== null && bareLines[a].indexOf(piece.item) >= 0 ? withListMarkers(lines[a], piece.html) : null;
+          if (item) { return { line: a, piece: next + far - i, html: item.html, wider: item.wider }; }
+        }
+      }
+      return { line: lines.length, piece: drawn.length };
+    }
+    while (next < drawn.length || from < lines.length) {
+      var match = nextMatch(), last = match.html === undefined;
+      var given = lines.slice(from, match.line), extra = drawn.slice(next, match.piece);
+      // Lute closes a code or math block that isn't closed yet.
+      var closing = open && extra.filter(function (piece) { return /data-type="(?:code|math)-block-close-marker"/.test(piece.html) && !(mathClosed && piece.bare === "$$"); })[0];
+      var other = extra.some(function (piece) { return !piece.blank && piece !== closing; });
+      if (other || given.some(function (line) { return !isBlank(line); })) {
+        // Lute left some of these lines out or drew others, so they go in as they were given, blank ones too.
+        if (closing && given.some(function (line) { return /^[\s>]*(?:`{3,}|~{3,}|\$\$)\s*$/.test(line.replace(SOURCE_CURSOR, "")); })) { closing = null; }
+        if (last) { while (given.length && isBlank(given[given.length - 1])) { given.pop(); } }
+        closeSpans(extra.filter(function (piece) { return piece !== closing; }));
+        given.forEach(function (line) { put(plainLine(line)); });
+        if (closing) { put(closing.html); }
+        if (last) {
+          for (var end = extra.length; end && extra[end - 1].blank; end--) { put(""); }
+        }
+      } else {
+        // Vditor splits the text into blocks at blank lines, so those stay as Lute has them.
+        extra.forEach(function (piece) { if (piece.blank || piece === closing) { put(piece.html, piece.before); } });
+      }
+      if (last) { break; }
+      put(match.html, drawn[match.piece].before);
+      if (match.wider) { indentBelow(match.line, match.wider); }
+      if (/data-type="(?:code|math)-block-open-marker"/.test(match.html)) { open = true; }
+      if (closing || /data-type="(?:code|math)-block-close-marker"/.test(match.html)) { open = false; }
+      from = match.line + 1;
+      next = match.piece + 1;
+    }
+    return out;
+  }
+
+  function plainLine(line) { return line ? '<span data-type="text">' + escapeSource(line) + "</span>" : ""; }
+
   // Lute reads every byte it converts, about 1 s per MB, on each paste, edit and
   // save. It never needs an embedded picture's base64, so it gets a short token
   // in its place and the picture goes back into what it returns.
@@ -1386,7 +1618,9 @@
       after: function () {
         ready = true;
         keepPicturesOutOf(window.Lute);
+        if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
+        if (state.mode === "sv") { vditor.setValue(state.value, true); }   // Vditor put the text in before this
         applyHeaderFlowPadding();
         keepPreviewEndInView();
         attachImageHandlers();
