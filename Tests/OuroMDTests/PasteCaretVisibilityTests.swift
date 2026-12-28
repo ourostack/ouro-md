@@ -91,6 +91,7 @@ final class PasteCaretVisibilityTests: XCTestCase {
             (boat, "left", false, "<p><b>one</b></p><p>zebra</p>", "left\n\n**one**\n\nzebra\n\nBoatright\n\nAfter.\n"),
             ("> leftBoat\n\nAfter.\n", "left", false, nil, "> left\n>\n> one\n>\n> zebra\n>\n> Boat\n\nAfter.\n"),
             ("Some **left words** here\n", "left", false, nil, "Some **left words**\n\none\n\nzebra\n\n here\n"),
+            ("left![](image.png)\n\nAfter.\n", "left", false, nil, "left\n\none\n\nzebra\n\n![](image.png)\n\nAfter.\n"),
         ] as [(String, String, Bool, String?, String)] {
             let (_, web, close) = try await editor(mode: "ir", text: text)
             defer { close() }
