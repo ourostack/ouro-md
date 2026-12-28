@@ -1864,7 +1864,10 @@
         if (state.mode === "sv") {
           vditor.getValue = function () { return (this.vditor.sv.element.textContent + "\n").replace(/\n\n$/, "\n"); };
           keepSourceText(vditor.vditor.lute);
-        } else { keepBarsInCells(vditor.vditor.lute); }
+        } else {
+          keepBarsInCells(vditor.vditor.lute);
+          keepAdjacentFormattingRuns(vditor.vditor.lute);
+        }
         keepPicturesOutOf(vditor.vditor.lute);
         if (state.mode === "sv") { vditor.setValue(state.value, true); }   // Vditor put the text in before this
         applyHeaderFlowPadding();
@@ -2069,7 +2072,10 @@
         return;
       }
       if (e.defaultPrevented) {
-        if (!window.getSelection().isCollapsed) { document.execCommand("delete"); }
+        if (!window.getSelection().isCollapsed) {
+          editingSelection = true;
+          try { document.execCommand("delete"); } finally { editingSelection = false; }
+        }
       }
     }, true);
     var replacing = false;
@@ -2082,23 +2088,57 @@
       e.stopImmediatePropagation();
       if (selection === "cancel") { return; }
       replacing = true;
+      editingSelection = true;
       try {
         if (typed) { document.execCommand("insertText", false, typed); }
         else if (!window.getSelection().isCollapsed) { document.execCommand("delete"); }
-      } finally { replacing = false; }
+      } finally { replacing = false; editingSelection = false; }
     }, true);
   }
 
   // The rendered editor hides formatting markers, so a selection can remove only one side of them.
-  var PAIRED = '[data-type="strong"],[data-type="em"],[data-type="s"]';
+  var PAIRED = '[data-type="strong"],[data-type="em"],[data-type="s"],[data-type="code"],[data-type="a"]';
+  var editingSelection = false;
+
+  function mergeAdjacentFormattingRuns(root) {
+    Array.from(root.querySelectorAll('[data-type="strong"],[data-type="em"],[data-type="s"]')).reverse().forEach(function (node) {
+      var type = node.dataset.type, selector = type === "strong" ? "strong" : type === "em" ? "em" : "s";
+      var words = Array.from(node.children).find(function (child) { return child.matches(selector); });
+      var next = node.nextSibling;
+      while (next && next.nodeType === Node.TEXT_NODE && !next.data) { next = next.nextSibling; }
+      while (words && next && next.nodeType === Node.ELEMENT_NODE && next.dataset.type === type) {
+        var following = Array.from(next.children).find(function (child) { return child.matches(selector); });
+        if (!following) { break; }
+        while (following.firstChild) { words.appendChild(following.firstChild); }
+        var after = next.nextSibling;
+        next.remove();
+        next = after;
+        while (next && next.nodeType === Node.TEXT_NODE && !next.data) { next = next.nextSibling; }
+      }
+    });
+  }
+
+  function keepAdjacentFormattingRuns(engine) {
+    var convert = engine.VditorIRDOM2Md;
+    engine.VditorIRDOM2Md = function (html) {
+      if (!editingSelection || typeof html !== "string") { return convert.apply(this, arguments); }
+      var root = vditor && vditor.vditor && vditor.vditor.ir.element;
+      if (!root) { return convert.apply(this, arguments); }
+      mergeAdjacentFormattingRuns(root);
+      return convert.call(this, root.innerHTML);
+    };
+  }
+
   function selectWholeMarkers(typed) {
     var sel = window.getSelection(), changed = false, cancel = false;
     var page = ready && vditor && state.mode === "ir" && vditor.vditor.ir.element;
     if (!page || !sel.rangeCount || sel.isCollapsed || !page.contains(sel.getRangeAt(0).commonAncestorContainer)) { return false; }
     var range = sel.getRangeAt(0).cloneRange();
+    // Text inside other marked text comes later in the page, and has to be settled first.
     Array.from(page.querySelectorAll(PAIRED)).reverse().forEach(function (node) {
+      if (cancel) { return; }
       if (!range.intersectsNode(node)) { return; }
-      var words = Array.from(node.children).find(function (child) { return child.matches("strong,em,s"); });
+      var words = Array.from(node.children).find(function (child) { return child.matches("strong,em,s,code,.vditor-ir__link"); });
       if (!words) { return; }
       var picked = document.createRange(), ahead = document.createRange(), behind = document.createRange();
       [picked, ahead, behind].forEach(function (part) { part.selectNodeContents(words); });
@@ -2112,12 +2152,24 @@
       var startsIn = node.contains(range.startContainer), endsIn = node.contains(range.endContainer);
       if (atStart === atEnd && !atStart) { return; }
       if (!hasText(picked)) {
-        if (startsIn || endsIn) { cancel = true; }
+        // A person can delete visible markers, but must not be able to remove a hidden one alone.
+        var startMarker = range.startContainer.nodeType === Node.TEXT_NODE && range.startContainer.parentElement.closest(".vditor-ir__marker");
+        var endMarker = range.endContainer.nodeType === Node.TEXT_NODE && range.endContainer.parentElement.closest(".vditor-ir__marker");
+        if (startMarker && endMarker && startMarker === endMarker && !node.classList.contains("vditor-ir__node--expand")) {
+          cancel = true;
+          return;
+        }
+        // Leave visible markers to the editor's normal deletion handling.
+        if (node.classList.contains("vditor-ir__node--expand")) { return; }
+        if (atStart === atEnd) { return; }
+        if (startsIn) { if (atStart) { range.setStartBefore(node); } else { range.setStartAfter(node); } }
+        if (endsIn) { if (atStart) { range.setEndBefore(node); } else { range.setEndAfter(node); } }
+        changed = changed || startsIn || endsIn;
         return;
       }
-      if (typed && startsIn && endsIn && atStart && atEnd) {
-        range.setStart(words, 0);
-        range.setEnd(words, words.childNodes.length);
+      if (typed && startsIn && endsIn) {
+        if (atStart) { range.setStart(words, 0); }
+        if (atEnd) { range.setEnd(words, words.childNodes.length); }
         changed = true;
         return;
       }
@@ -2128,12 +2180,15 @@
         return;
       }
       var out = picked.extractContents(), first = out.firstChild, last = out.lastChild, space = "";
-      words.normalize();
-      var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
-      while (atEnd && walk.nextNode()) { edge = walk.currentNode; }
-      if (edge) {
-        space = (atStart ? /^\s*/ : /\s*$/).exec(edge.data)[0];
-        edge.data = atStart ? edge.data.slice(space.length) : edge.data.slice(0, edge.data.length - space.length);
+      if (node.dataset.type === "strong" || node.dataset.type === "em" || node.dataset.type === "s") {
+        // Markdown doesn't read a star next to a space as formatting, so keep edge spaces outside the markers.
+        words.normalize();
+        var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
+        while (atEnd && walk.nextNode()) { edge = walk.currentNode; }
+        if (edge) {
+          space = (atStart ? /^\s*/ : /\s*$/).exec(edge.data)[0];
+          edge.data = atStart ? edge.data.slice(space.length) : edge.data.slice(0, edge.data.length - space.length);
+        }
       }
       if (atStart) { node.before(out, space); } else { node.after(space, out); }
       if (startsIn || atEnd) { range.setStartBefore(first); }

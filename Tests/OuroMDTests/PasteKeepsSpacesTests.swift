@@ -92,12 +92,33 @@ final class PasteKeepsSpacesTests: XCTestCase {
         let wrapper;
         for (let i = 0; i < 100 && !(wrapper = document.querySelector(`[data-type="${type}"]`)); i++) await pause(20);
         if (!wrapper) return 'formatted text not found';
-        const words = wrapper.querySelector('strong,em,s'), text = words && words.firstChild;
+        const words = wrapper.querySelector('strong,em,s,code,.vditor-ir__link'), text = words && words.firstChild;
         if (!text) return 'formatted text has no text node';
         const page = wrapper.closest('.vditor-reset');
         page.focus();
-        if (selected === 'closing marker') {
+        if (selected === 'outside before') {
+          const before = wrapper.previousSibling, at = before && before.data.indexOf('So ');
+          if (!before || before.nodeType !== Node.TEXT_NODE || at < 0) return 'outside text not found';
+          getSelection().setBaseAndExtent(before, at, before, at + 3);
+        } else if (selected === 'between formatted runs') {
+          const runs = [...page.querySelectorAll('[data-type="strong"]')];
+          const first = runs.find(node => node.querySelector('strong')?.textContent === 'a')?.querySelector('strong');
+          const second = runs.find(node => node.querySelector('strong')?.textContent === 'b c')?.querySelector('strong');
+          if (!first || !second) return 'formatted runs not found';
+          const textIn = (root, needle, last = false) => {
+            const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            let found;
+            while (walk.nextNode()) if (walk.currentNode.data.includes(needle)) { found = walk.currentNode; if (!last) break; }
+            return found;
+          };
+          const end = textIn(first, 'a', true), start = textIn(second, 'b c');
+          getSelection().setBaseAndExtent(end, end.length, start, 0);
+        } else if (selected === 'closing marker') {
           const markers = wrapper.querySelectorAll('.vditor-ir__marker'), marker = markers[markers.length - 1].firstChild;
+          getSelection().setBaseAndExtent(marker, 0, marker, marker.length);
+        } else if (selected === 'visible opening marker') {
+          wrapper.classList.add('vditor-ir__node--expand');
+          const marker = wrapper.querySelector('.vditor-ir__marker').firstChild;
           getSelection().setBaseAndExtent(marker, 0, marker, marker.length);
         } else {
           const at = text.data.indexOf(selected);
@@ -108,6 +129,19 @@ final class PasteKeepsSpacesTests: XCTestCase {
           wrapper.dispatchEvent(new ClipboardEvent('cut', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }));
         } else if (action === 'type') {
           document.execCommand('insertText', false, replacement);
+        } else if (action === 'delete and type') {
+          document.execCommand('delete');
+          await pause(200);
+          const page = document.querySelector('.vditor-ir .vditor-reset'), walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          let text;
+          while (walk.nextNode()) if (walk.currentNode.data.includes('b c')) { text = walk.currentNode; break; }
+          if (!text) return 'text after deletion not found';
+          getSelection().collapse(text, text.data.indexOf('b c'));
+          document.execCommand('insertText', false, 'X');
+        } else if (action === 'delete hidden marker') {
+          const event = new InputEvent('beforeinput', { inputType: 'deleteContentForward', bubbles: true, cancelable: true });
+          wrapper.dispatchEvent(event);
+          if (!event.defaultPrevented) return 'hidden marker deletion was not prevented';
         } else {
           document.execCommand('delete');
         }
@@ -164,6 +198,13 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertFalse(edited.contains("loud"), edited)
     }
 
+    func testTypingOverTheFirstOrLastPartKeepsTheRemainingWordsFormatted() async throws {
+        let first = try await editFormatted("Some **loud words** here.", type: "strong", selected: "loud", action: "type", replacement: "X")
+        XCTAssertTrue(first.contains("**X words**"), first)
+        let last = try await editFormatted("Some **loud words** here.", type: "strong", selected: "words", action: "type", replacement: "X")
+        XCTAssertTrue(last.contains("**loud X**"), last)
+    }
+
     func testTypingOverWholeFormattedSelectionKeepsTheReplacementFormatted() async throws {
         let edited = try await editFormatted("Some **loud words** here.", type: "strong", selected: "loud words",
                                              action: "type", replacement: "X")
@@ -179,9 +220,56 @@ final class PasteKeepsSpacesTests: XCTestCase {
     }
 
     func testDeletingOnlyAHiddenFormattingMarkerLeavesThePairIntact() async throws {
-        let original = "Some **loud words** here."
-        let edited = try await editFormatted(original, type: "strong", selected: "closing marker", action: "delete")
+        let original = "Some **loud *soft* words** here."
+        let edited = try await editFormatted(original, type: "em", selected: "closing marker", action: "delete hidden marker")
         XCTAssertEqual(edited, original)
+    }
+
+    func testDeletingAVisibleFormattingMarkerRemainsAnOrdinaryEdit() async throws {
+        let original = "Some **loud words** here."
+        let edited = try await editFormatted(original, type: "strong", selected: "visible opening marker", action: "delete")
+        XCTAssertNotEqual(edited, original)
+        XCTAssertTrue(edited.contains("loud words"), edited)
+    }
+
+    func testDeletingTextImmediatelyBeforeFormattedWordsStillWorks() async throws {
+        for (type, markdown, formatted) in [
+            ("strong", "So **big one** x.", "**big one**"),
+            ("em", "So *big one* x.", "*big one*"),
+            ("s", "So ~~big one~~ x.", "~~big one~~")
+        ] {
+            let edited = try await editFormatted(markdown, type: type, selected: "outside before", action: "delete")
+            XCTAssertTrue(edited.hasPrefix(formatted), "\(type): \(edited)")
+            XCTAssertTrue(edited.hasSuffix("x."), "\(type): \(edited)")
+        }
+    }
+
+    func testCuttingOrTypingOverTextImmediatelyBeforeFormattedWordsStillWorks() async throws {
+        let cut = try await editFormatted("So **big one** x.", type: "strong", selected: "outside before", action: "cut")
+        XCTAssertTrue(cut.hasPrefix("**big one**"), cut)
+        let typed = try await editFormatted("So **big one** x.", type: "strong", selected: "outside before", action: "type", replacement: "X")
+        XCTAssertTrue(typed.hasPrefix("X**big one**"), typed)
+    }
+
+    func testDeletingSelectionAtNestedFormattingBoundaryKeepsTheInnerFormatting() async throws {
+        let edited = try await editFormatted("**two *six* b** e", type: "strong", selected: "two ", action: "delete")
+        XCTAssertTrue(edited.contains("***six* b** e"), edited)
+        XCTAssertFalse(edited.contains("two"), edited)
+    }
+
+    func testDeletingPartOfInlineCodeOrLinkKeepsItsRemainingMarkersPaired() async throws {
+        let code = try await editFormatted("Say `loud words` now.", type: "code", selected: "loud", action: "delete")
+        XCTAssertTrue(code.contains("` words`"), code)
+        XCTAssertFalse(code.contains("loud"), code)
+        let link = try await editFormatted("See [loud words](https://example.com) now.", type: "a", selected: "loud", action: "delete")
+        XCTAssertTrue(link.contains("[ words](https://example.com)"), link)
+        XCTAssertFalse(link.contains("loud"), link)
+    }
+
+    func testDeletingBetweenAdjacentFormattedRunsMergesTheirMarkers() async throws {
+        let edited = try await editFormatted("**a**\n\n**b c**", type: "strong", selected: "between formatted runs", action: "delete and type")
+        XCTAssertTrue(edited.contains("**aXb c**"), edited)
+        XCTAssertFalse(edited.contains("****"), edited)
     }
 
     func testOneUndoTakesTheWholePasteBack() async throws {
