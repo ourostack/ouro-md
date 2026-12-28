@@ -93,6 +93,9 @@
     var preview = document.querySelector("#editor .vditor-preview");
     var below = preview ? endBelow(preview, preview.querySelector(".vditor-reset")) : 0;
     if (below > 0) { preview.scrollTop += below + 24; }
+    // Vditor makes code taller than the window scroll inside its own box.
+    var code = preview && preview.querySelector(".vditor-reset > pre:last-child > code");
+    if (code) { code.scrollTop = code.scrollHeight; }
   }
 
   // Vditor places the preview in proportion as the typing side scrolls, which can leave out the end.
