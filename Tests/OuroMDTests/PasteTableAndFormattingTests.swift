@@ -32,6 +32,12 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertTrue(model.isReady)
         web = try XCTUnwrap(editor(in: host))
         model.loadInitialFile(file.path)
+        for _ in 0..<200 {
+            let text = try await web.evaluateJavaScript("document.querySelector('.vditor-ir .vditor-reset')?.textContent ?? ''") as? String
+            if text?.contains("Ready.") == true { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Timed out waiting for the initial document")
     }
 
     override func tearDown() async throws {
@@ -102,6 +108,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(italic, "The *mine* first line.")
         let nested = try await paste(" mine ", html: "<b><i> mine </i></b>", in: "Thefirst line.", at: "first")
         XCTAssertEqual(nested, "The ***mine*** first line.")
+        let wrapped = try await paste(" mine ", html: "<b><span> mine </span></b>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(wrapped, "The **mine** first line.")
         let inside = try await paste("before mine after", html: "before<b> mine </b>after",
                                      in: "Thefirst line.", at: "first")
         XCTAssertEqual(inside, "Thebefore **mine** afterfirst line.")

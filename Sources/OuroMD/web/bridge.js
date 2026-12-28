@@ -2241,15 +2241,21 @@
 
   // Rich text copied from chat, mail and web pages: emoji sent as pictures become
   // characters, a blob: picture (it exists only in the app it came from) becomes
-  // its description, and a span's hover title goes, because Lute writes it into
-  // the file as an inline memo.
+  // its description, a span's hover title goes, and spaces at the edges of emphasis
+  // move outside it so Lute doesn't put them inside Markdown's emphasis markers.
   function pasteCleaned(e, dt) {
     if (e.ouroCleaned) { return; }
     var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
     var spaced = false;
-    if (state.mode !== "sv") {
+    if (state.mode !== "sv" && !body.querySelector("table")) {
       Array.from(body.querySelectorAll("b,strong,i,em")).reverse().forEach(function (element) {
-        var first = element.firstChild, last = element.lastChild;
+        function edge(node, side) {
+          while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM)$/.test(node.tagName)) {
+            node = node[side];
+          }
+          return node;
+        }
+        var first = edge(element.firstChild, "firstChild"), last = edge(element.lastChild, "lastChild");
         var leading = first && first.nodeType === 3 && /^[ \t\r\n]+/.exec(first.data);
         var trailing = last && last.nodeType === 3 && /[ \t\r\n]+$/.exec(last.data);
         if (leading) {
