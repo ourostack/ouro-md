@@ -137,6 +137,8 @@ jobs:
     # built the same app again and held one more of the organization's macOS slots on every pull request. The
     # behaviour stage (AppIntentsTesting) is a named skip: macOS refuses it for an ad-hoc-signed app (error 800), and CI
     # holds no Apple Development certificate. config/xray-expected.json lists what holds and why the rest is open.
+    # next-version.yml's pull request changes only the version, which `Swift tests` checks. `main` runs everything on it.
+    if: github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]'
     runs-on: macos-26
     timeout-minutes: 35
     steps:
@@ -209,6 +211,7 @@ jobs:
 
   native-scenario-verifier:
     name: Native scenario verifier
+    if: github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]'
     runs-on: macos-26
     timeout-minutes: 25
     steps:
@@ -271,6 +274,7 @@ jobs:
 
   coverage:
     name: Coverage
+    if: github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]'
     runs-on: macos-26
     timeout-minutes: 25
     steps:
