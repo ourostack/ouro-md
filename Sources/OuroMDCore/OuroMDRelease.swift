@@ -6,7 +6,7 @@ public enum OuroMDRelease {
     public static let repository = "ourostack/ouro-md"
     public static let version = "0.9.194"
     public static let userAgent = "OuroMD/\(version)"
-    public static let releaseDate = "2026-12-27"
+    public static let releaseDate = "2026-12-28"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
         "Several lines pasted into a table cell stay in that cell, and pasted bold, italic or struck-through text that ends in a space no longer shows stars.",
