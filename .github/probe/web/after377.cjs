@@ -8,7 +8,7 @@ const L=Array.from({length:30},(_,i)=>`Line ${i+1}`).join('\n\n')+'\n\nzebra';
 const ST='\n\n| Boat | Colour |\n| --- | --- |\n| zebra | Red |';
 const R='one\ntwo\n\nthree';
 const N='- a\n- b\n\nmore text',S='* a\n* b\n\nmore text';
-const C=[['plain','li list then words',N],['paste','li list then words',N],['paste','li star',S],['paste','li star then table','* a\n* b\n\n| x |\n| --- |\n| y |'],['paste','li first star',S],['paste','li last star',S],['paste','li last dash',N],['paste','li nested star',S],['paste','li numbered',S],['paste','li numbered nested','* a\n  * c\n* b\n\nmore text']];
+const C=[['paste','mid para',R],['paste','mid two paras','one\n\ntwo'],['paste','middle rule then words','---\n\nSome words'],['paste','middle rule words rule','---\n\nSome words\n\n---\n\nMore']];
 (async()=>{const srv=http.createServer((q,r)=>{const p=process.env.ROOT+decodeURIComponent(q.url.split('?')[0]);try{const b=fs.readFileSync(p);r.setHeader('content-type',{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[path.extname(p)]||'application/octet-stream');r.end(b)}catch{r.statusCode=404;r.end()}}).listen(0);
 const b=await webkit.launch({timeout:300000});
 for(const v of (process.argv[2]||'fix').split(',')){const pg=await b.newPage({viewport:{width:1000,height:640}});pg.setDefaultTimeout(240000);pg.on('pageerror',e=>console.log('ERR',e.message));
