@@ -6,7 +6,7 @@ public enum OuroMDRelease {
     public static let repository = "ourostack/ouro-md"
     public static let version = "0.9.194"
     public static let userAgent = "OuroMD/\(version)"
-    public static let releaseDate = "2026-12-27"
+    public static let releaseDate = "2026-12-28"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
         "In Source mode, the preview shows the line you type at the very end of a document. It used to stop one line short.",
