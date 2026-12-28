@@ -17,4 +17,4 @@ jobs:
       - run: |
           mkdir -p /tmp/w && cp .github/probe/web/*.cjs /tmp/w/ && cd /tmp/w && npm init -y >/dev/null && npm i playwright@1 >/dev/null && npx playwright install --with-deps webkit >/dev/null
           mkdir -p /tmp/roots && ln -s "$GITHUB_WORKSPACE/roots/main/Sources/OuroMD/web" /tmp/roots/main && ln -s "$GITHUB_WORKSPACE/roots/p392/Sources/OuroMD/web" /tmp/roots/p392 && ln -s "$GITHUB_WORKSPACE/Sources/OuroMD/web" /tmp/roots/fix
-          export ROOT=/tmp/roots; timeout 900 node sp360.cjs; true #
+          export ROOT=/tmp/roots; timeout 900 node sv400.cjs; true #
