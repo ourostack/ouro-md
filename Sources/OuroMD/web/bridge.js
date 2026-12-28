@@ -3073,7 +3073,7 @@
     while (below.parentElement !== root) { below = below.parentElement; }
     do { below = below.nextElementSibling; } while (below && /^[UO]L$/.test(below.tagName));
     setTimeout(function () {
-      var behind = splitListAtCaret(root);
+      var behind = splitListBehind(root, blocks[0].childElementCount);
       if (behind !== undefined) { below = behind; }
       var rest = document.createElement("div");
       rest.innerHTML = Lute.Sanitize(blocks.slice(1).map(function (block) { return block.outerHTML; }).join(""));
@@ -3091,9 +3091,15 @@
     }, 0);
   }
 
-  // Ends the list after the caret's item, the last one pasted. Returns what now stands below it.
-  function splitListAtCaret(root) {
-    var at = window.getSelection().focusNode, item = at && root.contains(at) ? at : null;
+  // The pasted items follow the caret's item, in a list of their own if their bullets differ. Ends the list after them
+  // and returns what now stands below it.
+  function splitListBehind(root, pasted) {
+    var at = window.getSelection().focusNode, near = at && root.contains(at) && (at.nodeType === 1 ? at : at.parentElement);
+    var item = near && near.closest("li");
+    for (; item && pasted; pasted -= 1) {
+      var next = item.nextElementSibling, following = item.parentElement.nextElementSibling;
+      item = next || (following && /^[UO]L$/.test(following.tagName) ? following.firstElementChild : null);
+    }
     while (item && item.parentElement && item.parentElement.parentElement !== root) { item = item.parentElement; }
     var list = item && item.parentElement;
     if (!list || item.nodeName !== "LI" || !/^[UO]L$/.test(list.tagName)) { return undefined; }
