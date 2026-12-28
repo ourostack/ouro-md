@@ -1,0 +1,210 @@
+import AppKit
+import SwiftUI
+import WebKit
+import XCTest
+@testable import OuroMD
+
+/// Source mode saves its own text, and Lute left parts of the document out of it (ourostack/ouro-md#357, #358, #360).
+@MainActor
+final class SourceModeKeepsTextTests: XCTestCase {
+    private let text = """
+    ---
+    title: Boats
+    ---
+
+    # Boats #
+
+    Harbour
+    ---
+
+      ## Reef ##
+
+     A line with a space before it.
+    **Two** spaces end this line,\u{20}\u{20}
+    and a backslash this one.\\
+    See [this](https://example.com "a <b>bold</b> &amp; title") and [that][1].
+
+    | A<br>B | C &amp; D |
+    | --- | --- |
+    | <!-- note --> x | <img src="x.png" width="20"> <wbr> <kbd>K</kbd> |
+
+    [1]: https://example.com "Title"
+
+    > | Quote |
+    > | --- |
+    > | cell |
+
+    - Item
+      - Nested item
+        its second line
+
+      | List |
+      | --- |
+      | a<br>b |
+
+    ```js title="a.js" {1,3}
+    let a = "$&"
+    ```
+
+        indented code
+          deeper
+
+    End.
+
+    """
+
+    /// Blank lines are left out: Vditor tidies those.
+    private func written(_ text: String) -> [String] {
+        text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    private var model: AppModel!
+    private var window: NSWindow!
+
+    override func tearDown() async throws {
+        model?.teardown()
+        window?.close()
+    }
+
+    private func sourceEditor() async throws -> WKWebView {
+        model = AppModel()
+        model.setMode("sv")
+        let host = NSHostingView(rootView: EditorWebView(model: model, headerInset: 52))
+        window = NonActivatingHeadlessHostWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+                                                 styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderFront(nil)
+        func editor(in view: NSView) -> WKWebView? {
+            (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
+        let web = try XCTUnwrap(editor(in: host))
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
+        return web
+    }
+
+    /// Types after `words`, a Return for each line end, and gives the whole file back, blank lines too.
+    private func typing(_ keys: String, after words: String, in text: String, _ web: WKWebView) async throws -> String {
+        let result = try await web.callAsyncJavaScript("""
+        const editor = window.__ouroEditor, pause = ms => new Promise(done => setTimeout(done, ms));
+        editor.setValue(text, true);
+        const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+        let node;
+        while (!node && walk.nextNode()) if (walk.currentNode.data.includes(words)) node = walk.currentNode;
+        if (!node) return 'not found: ' + words;
+        side.focus();
+        getSelection().collapse(node, node.data.indexOf(words) + words.length);
+        for (const key of keys) {
+          if (key === '\\n') {
+            getSelection().anchorNode.parentElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+          } else { document.execCommand('insertText', false, key); }
+          await pause(10);
+        }
+        return editor.getValue().trimEnd();
+        """, arguments: ["text": text, "words": words, "keys": keys], contentWorld: .page) as? String
+        return try XCTUnwrap(result)
+    }
+
+    func testTypingAndReturnKeepTheLinesAround() async throws {
+        let web = try await sourceEditor()
+        func check(_ text: String, after words: String, type keys: String, gives expected: String, line: UInt = #line) async throws {
+            let now = try await typing(keys, after: words, in: text, web)
+            XCTAssertEqual(now, expected, line: line)
+        }
+        // Lute numbers a list's items and spaces their markers its own way, and Return reads the markers.
+        try await check("1. one\n1. two\n1. three\n\nend", after: "two", type: "\nz", gives: "1. one\n2. two\n3. z\n4. three\n\nend")
+        try await check("8. a\n9. b\n   - c\n\nend", after: "a", type: "\nz", gives: "8. a\n9. z\n10. b\n    - c\n\nend")
+        try await check("-   a\n-   b\n\nend", after: "b", type: "\nz", gives: "-   a\n-   b\n-   z\n\nend")
+        try await check("- a\n\t- [X] b\n\nend", after: "b", type: "z", gives: "- a\n\t- [X] bz\n\nend")
+        let quotes = "> | A |\n> | --- |\n> | a |\n\n> | A |\n> | --- |\n> | bb |\n\nend"
+        try await check(quotes, after: "bb", type: "z", gives: quotes.replacingOccurrences(of: "bb", with: "bbz"))
+        try await check("a\r\nb\r\n\r\nend\r\n", after: "a", type: "z", gives: "az\nb\n\nend")
+        try await check("see [a][1]\n\n[1]: http://x\n\nend", after: "http://x", type: "/abc", gives: "see [a][1]\n\n[1]: http://x/abc\n\nend")
+        try await check("a[^1]\n\n[^1]: one\n\n    two\n\nend", after: "two", type: "\nz", gives: "a[^1]\n\n[^1]: one\n\n    two\n    z\n\nend")
+        // Lute closes code and maths that aren't closed yet.
+        try await check("a\n\n# after", after: "a", type: "\n\n```\nx", gives: "a\n\n```\nx\n```\n\n# after")
+        try await check("a\n\n# after", after: "a", type: "\n\n$$\nx", gives: "a\n\n$$\nx\n$$\n\n# after")
+        try await check("one\n\n    code\n      more\n\nend", after: "more", type: "z", gives: "one\n\n    code\n      morez\n\nend")
+        try await check("one\n\n***\n\nTitle\n---\n\nend", after: "end", type: "z", gives: "one\n\n***\n\nTitle\n---\n\nendz")
+    }
+
+    func testTypingKeepsEverythingElseInTheFile() async throws {
+        let web = try await sourceEditor()
+        func value() async throws -> String {
+            try await web.evaluateJavaScript("window.__ouroEditor ? window.__ouroEditor.getValue() : ''") as? String ?? ""
+        }
+        func waitForMode(_ mode: String) async throws {
+            for _ in 0..<100 {
+                let now = try? await web.evaluateJavaScript("window.__ouroEditor.vditor.currentMode") as? String
+                if now == mode { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTFail("never got to \(mode)")
+        }
+
+        model.bridge?.setMarkdown(text)
+        for _ in 0..<100 where !(try await value()).contains("End.") { try await Task.sleep(for: .milliseconds(50)) }
+        let opened = try await value()
+        XCTAssertEqual(written(opened), written(text), "opened")
+
+        // Changing the view makes the editor anew, with the text already in it.
+        model.bridge?.setOutline(!model.showOutline)
+        try await Task.sleep(for: .milliseconds(500))
+        try await waitForMode("sv")
+        let again = try await value()
+        XCTAssertEqual(written(again), written(text), "made anew")
+
+        XCTAssertTrue(window.makeFirstResponder(web))
+        var expected = text
+        for (words, typed) in [("End.", "Z"), ("cell |", "Y"), ("before it.", "X"), ("second line", "V"), ("deeper", "U"), ("B | C", "W")] {
+            let found = try await web.evaluateJavaScript("""
+            (() => {
+              const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+              while (walk.nextNode()) {
+                const at = walk.currentNode.data.indexOf('\(words)');
+                if (at >= 0) { side.focus(); getSelection().collapse(walk.currentNode, at); return true; }
+              }
+              return false;
+            })()
+            """) as? Bool
+            XCTAssertEqual(found, true, words)
+            NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: typed)
+            expected = expected.replacingOccurrences(of: words, with: typed + words)
+            var now = ""
+            for _ in 0..<40 where !now.contains(typed + words) {
+                try await Task.sleep(for: .milliseconds(50))
+                now = try await value()
+            }
+            XCTAssertEqual(written(now), written(expected), "typed \(typed)")
+        }
+        // Pasting puts text in another way.
+        _ = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode() && !walk.currentNode.data.includes('before it.')) {}
+          getSelection().collapse(walk.currentNode, walk.currentNode.data.indexOf('before it.') + 10);
+          const data = new DataTransfer();
+          data.setData('text/plain', 'mine');
+          side.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+          return 1;
+        })()
+        """)
+        var pasted = ""
+        for _ in 0..<40 where !pasted.contains("before it.mine") {
+            try await Task.sleep(for: .milliseconds(50))
+            pasted = try await value()
+        }
+        expected = expected.replacingOccurrences(of: "before it.", with: "before it.mine")
+        XCTAssertEqual(written(pasted), written(expected), "pasted")
+
+        // The outline finds a heading by its marker.
+        let markers = try await web.evaluateJavaScript("[...document.querySelectorAll('.vditor-sv [data-type=heading-marker]')].map(m => m.textContent.trim())") as? [String] ?? []
+        XCTAssertTrue(markers.contains("---") && markers.contains("##"), "\(markers)")
+
+        let drawn = try await web.evaluateJavaScript("document.querySelectorAll('.vditor-sv img, .vditor-sv kbd').length") as? Int
+        XCTAssertEqual(drawn, 0, "HTML is text on the typing side")
+    }
+}
