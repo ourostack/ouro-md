@@ -11,6 +11,7 @@ public enum OuroMDRelease {
     public static let releaseHighlights = [
         "Clicking a heading in the outline puts the cursor there too, so you type where you are looking. In Source mode, both sides move to it.",
         "Clicking outside the text no longer scrolls you back to where you were typing.",
+        "A paste over the first word of inline code is saved, and several pasted paragraphs or list items keep the space at their end.",
         "Source mode keeps all of your text. Typing could drop spaces, link titles, a code block's language, and tags inside tables, and the next save wrote the file without them.",
         "Several lines pasted into a table cell stay in that cell, and pasted bold, italic or struck-through text that ends in a space no longer shows stars.",
         "In Source mode, the preview shows the line you type at the very end of a document. It used to stop one line short.",
