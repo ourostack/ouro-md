@@ -54,16 +54,18 @@ final class PasteCaretVisibilityTests: XCTestCase {
         XCTAssertTrue(typed.hasSuffix("|\n\nwalrus\n\nAfter.\n"), typed)
     }
 
-    func testPasteAsPlainTextKeepsItsLines() async throws {
+    func testPasteAsPlainTextKeepsItsLinesAndTheirPlace() async throws {
         for mode in ["ir", "sv"] {
-            let (model, web, close) = try await editor(mode: mode, text: "Before.\n\nAfter.\n")
+            let start = mode == "ir" ? "Boat harbour\n\nAfter.\n" : "Boat\n\nAfter.\n"
+            let (model, web, close) = try await editor(mode: mode, text: start)
             defer { close() }
-            try await select("After.", in: web, words: true)
-            try pasteboard("one\ntwo\n\nzebra")
+            try await select("Boat", in: web, words: false)
+            try pasteboard(mode == "ir" ? "one\ntwo\n\nzebra" : "\none\ntwo\n\nzebra")
             model.pasteAsPlainText()
             try await waitForText(web, present: true)
-            let text = try await value(of: web)
-            XCTAssertTrue(text.contains("one\ntwo\n\nzebra"), "\(mode): \(text)")
+            let text = try await value(of: web).replacingOccurrences(of: "\n\n harbour", with: "\n\nharbour")
+            XCTAssertEqual(text.trimmingCharacters(in: .newlines),
+                           mode == "ir" ? "Boat\n\none\ntwo\n\nzebra\n\nharbour\n\nAfter." : "Boat\none\ntwo\n\nzebra\n\nAfter.", mode)
         }
     }
 
@@ -72,12 +74,24 @@ final class PasteCaretVisibilityTests: XCTestCase {
             let (model, web, close) = try await editor(mode: mode, text: "Before.\n\nAfter.\n")
             defer { close() }
             try await select("After.", in: web, words: true)
-            try pasteboard("https://example.com/zebra")
+            try pasteboard("www.example.com/zebra\n")
             model.pasteAsPlainText()
             try await waitForText(web, present: true)
             let text = try await value(of: web)
-            XCTAssertEqual(text.trimmingCharacters(in: .newlines), "Before.\n\nhttps://example.com/zebra", mode)
+            XCTAssertEqual(text.trimmingCharacters(in: .newlines), "Before.\n\nwww.example.com/zebra", mode)
         }
+    }
+
+    func testTextAfterAListPastedIntoAListIsKept() async throws {
+        let (_, web, close) = try await editor(mode: "ir", text: "* first\n* second\n")
+        defer { close() }
+        try await select("second", in: web, words: false)
+        try pasteboard("* third\n* fourth\n\nzebra")
+        XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
+        try await waitForText(web, present: true)
+        let text = try await value(of: web)
+        XCTAssertTrue(text.contains("fourth"), text)
+        XCTAssertTrue(text.hasSuffix("\n\nzebra\n"), text)
     }
 
     private func pasteboard(_ text: String) throws {

@@ -2711,17 +2711,24 @@
     if (delta) { scroller.scrollBy({ top: delta, behavior: "auto" }); }
   }
 
-  // Vditor marks the caret's place inside the last thing pasted. HTML allows no such mark in a table, so it, and the
-  // caret, end up in front of one, where typing does nothing.
-  function caretAfterPastedTable(root, before) {
+  // Vditor marks the caret's place inside the last thing pasted, and a table or a rule can't hold the mark. The caret
+  // ends up in front of a table, where typing does nothing, and stays where it was before a rule.
+  function caretAfterPastedBlock(root, before) {
     var selection = window.getSelection(), at = selection.focusNode;
-    var table = at === root ? root.childNodes[selection.focusOffset] : at;
-    if (!table || table.nodeName !== "TABLE" || !root.contains(table) || before.indexOf(table) >= 0) { return; }
+    var block = at === root ? root.childNodes[selection.focusOffset] : at;
+    if (!block || block.nodeName !== "TABLE") {
+      if (at !== before.node || selection.focusOffset !== before.offset) { return; }
+      block = Array.from(root.querySelectorAll("hr")).filter(function (rule) { return before.blocks.indexOf(rule) < 0; }).pop();
+    }
+    if (block && root.contains(block) && before.blocks.indexOf(block) < 0) { caretOnLineAfter(block); }
+  }
+
+  function caretOnLineAfter(block) {
     var line = document.createElement("p");
     line.setAttribute("data-block", "0");
     line.textContent = "\u200b";
-    table.after(line);
-    selection.collapse(line.firstChild, 1);
+    block.after(line);
+    window.getSelection().collapse(line.firstChild, 1);
   }
 
   function installPasteCaretReveal() {
@@ -2730,8 +2737,9 @@
     document.addEventListener("paste", function (event) {
       var root = editingSurface();
       if (!root || !root.contains(event.target)) { return; }
-      var tables = Array.from(root.querySelectorAll("table"));
-      setTimeout(function () { caretAfterPastedTable(root, tables); }, 0);
+      var selection = window.getSelection();
+      var before = { blocks: Array.from(root.querySelectorAll("table,hr")), node: selection.focusNode, offset: selection.focusOffset };
+      setTimeout(function () { caretAfterPastedBlock(root, before); }, 0);
       afterEditorSettles(function () { revealCaret(root); }, root);
     }, true);
   }
@@ -3026,6 +3034,31 @@
     return !!last && /^(P|LI|H[1-6])$/.test(last.tagName);
   }
 
+  // Pasting into a list item, Vditor puts a bulleted list's items below it and drops whatever came after that list.
+  function keepAfterList(dt) {
+    var root = editingSurface(), at = window.getSelection().focusNode, near = at && (at.nodeType === 1 ? at : at.parentElement);
+    var item = near && near.closest("li");
+    if (!item || near.closest("code,[data-type$='-block']")) { return; }
+    var blocks = pastedBlocks(dt.getData("text/plain"), dt.getData("text/html"));
+    if (blocks.length < 2 || blocks[0].tagName !== "UL") { return; }
+    setTimeout(function () {
+      var list = item;
+      while (list && list.parentElement !== root) { list = list.parentElement; }
+      if (!list) { return; }
+      var rest = document.createElement("div");
+      rest.innerHTML = Lute.Sanitize(blocks.slice(1).map(function (block) { return block.outerHTML; }).join(""));
+      var last = rest.lastElementChild;
+      list.after.apply(list, Array.from(rest.childNodes));
+      if (/^(P|H[1-6]|UL|OL|BLOCKQUOTE)$/.test(last.tagName)) {
+        window.getSelection().selectAllChildren(last);
+        window.getSelection().collapseToEnd();
+      } else {
+        caretOnLineAfter(last);
+      }
+      root.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    }, 0);
+  }
+
   function pastedBlocks(text, html) {
     var lute = vditor.vditor.lute;
     return blocksOf(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text));
@@ -3076,7 +3109,7 @@
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
         if (!e.defaultPrevented) { pasteTyped(e, dt); }
-        if (!e.defaultPrevented && state.mode !== "sv") { countPaste(); }
+        if (!e.defaultPrevented && state.mode !== "sv") { keepAfterList(dt); countPaste(); }
       }
       return;
     }
@@ -3106,19 +3139,38 @@
   }
 
   // Typing several lines would lose their line ends in Source mode and add blank lines in the normal view, so those are
-  // pasted. A paste makes a link of a URL put over selected words, so that is typed.
+  // pasted, once the words they replace are gone: Vditor would make a link of an address put over them.
   function pastePlain(text) {
-    var sel = window.getSelection(), at = sel && sel.focusNode, root = editingSurface();
+    var sel = window.getSelection(), root = editingSurface();
     if (!state.editable) { return; }
-    if (!at || !root || !root.contains(at)) { insertAtCursor(text); return; }
-    if (!/[\r\n]/.test(text) || /^https?:\/\/\S+$/.test(text.trim())) {
-      afterEditorSettles(function () { revealCaret(root); }, root);
+    if (!root || !sel || !root.contains(sel.focusNode) || !/[\r\n]/.test(text) || !/\S/.test(text)) {
+      if (root) { afterEditorSettles(function () { revealCaret(root); }, root); }
       insertAtCursor(text);
       return;
     }
+    if (!sel.isCollapsed) { document.execCommand("delete"); }
+    if (state.mode !== "sv") { splitParagraph(root, text); }
+    var at = window.getSelection().focusNode;
     var plain = new DataTransfer();
     plain.setData("text/plain", text);
     (at.nodeType === 1 ? at : at.parentElement).dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: plain }));
+  }
+
+  // Vditor puts several blocks below the paragraph they're pasted into, so the words behind the caret go below them first.
+  function splitParagraph(root, text) {
+    function paragraph() {
+      var at = window.getSelection().focusNode, found = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
+      return found && found.parentElement === root ? found : null;
+    }
+    var line = paragraph(), sel = window.getSelection(), behind = document.createRange();
+    if (!line || isOneParagraph(text, "")) { return; }
+    behind.selectNodeContents(line);
+    behind.setStart(sel.focusNode, sel.focusOffset);
+    if (!/[^\s\u200b]/.test(behind.toString())) { return; }
+    document.execCommand("insertParagraph");
+    var above = paragraph();
+    above = above && above.previousElementSibling;
+    if (above) { sel.selectAllChildren(above); sel.collapseToEnd(); }
   }
 
   function insertAtCursor(text) {
