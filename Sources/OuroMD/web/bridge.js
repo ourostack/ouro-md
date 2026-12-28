@@ -347,15 +347,15 @@
       sel.modify("extend", "backward", "character");
     }
     document.execCommand("insertText", false, letter);
-    if (hasBreak) {
-      sel.modify("move", "forward", "character");
-    } else {
+    if (!hasBreak) {
       side.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+    } else if (!/\uE000\n[ >]*(?:`{3}|~{3})/.test(side.textContent)) {
+      // In front of a closing fence, the caret would stop it closing the code.
+      sel.modify("move", "forward", "character");
     }
     var walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
-      var at = walk.currentNode.data.indexOf(letter);
-      if (at >= 0) { walk.currentNode.deleteData(at, 1); break; }
+      for (var at; (at = walk.currentNode.data.indexOf(letter)) >= 0;) { walk.currentNode.deleteData(at, 1); }
     }
     side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertParagraph" }));
   }
@@ -369,7 +369,8 @@
     document.addEventListener("keydown", function (e) {
       if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) { return; }
       if (!selectionInEditor()) { return; }
-      if (e.key === "Enter" && !e.shiftKey && vditor.vditor.currentMode === "sv" && !window.getSelection().isCollapsed) {
+      if (e.key === "Enter" && !e.shiftKey && vditor.vditor.currentMode === "sv" && !window.getSelection().isCollapsed &&
+          vditor.vditor.sv.element.contains(window.getSelection().anchorNode) && vditor.vditor.sv.element.contains(window.getSelection().focusNode)) {
         e.preventDefault();
         e.stopImmediatePropagation();
         returnOverSelection();
@@ -1458,8 +1459,8 @@
     html = html.replace(/(<span data-type="table">)([\s\S]*?)(?=<span data-type="newline">)/g, function (all, open, rows) {
       return open + escapeSource(rows.replace("<wbr>", SOURCE_CURSOR));
     });
-    // Vditor moves what has these names to the end of the file.
-    html = html.replace(/ data-type="(?:link-ref-defs-block|footnotes-link)"/g, "");
+    // Vditor moves what has the first two names to the end of the file, and its Return repeats the words of the third.
+    html = html.replace(/ data-type="(?:link-ref-defs-block|footnotes-link|link-text)"/g, "");
     var lines = text.replace(/\r\n?/g, "\n").split("\n"), drawn = [];
     html.split(/(<span data-type="newline"(?: class="[^"]*")?><br ?\/><span style="display: none">\n<\/span><\/span>|\n)/).forEach(function (part, i, parts) {
       if (i % 2 === 0) { drawn.push({ html: part, before: i ? parts[i - 1] : "" }); }

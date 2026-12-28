@@ -333,7 +333,9 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
                                         ("- [ ] one\n- [ ] two\n\nend", "two", "- [ ] one\n- [ ] \n- [ ] X\n\nend"),
                                         ("> one\n> two\n\nend", "one", "> \n> X\n> two\n\nend"),
                                         ("```\nabc\n```\n\nend", "abc", "```\nX\n```\n\nend"),
-                                        ("one\ntwo\nthree\n\nend", "two\n", "one\n\nXthree\n\nend")] {
+                                        ("one\ntwo\nthree\n\nend", "two\n", "one\n\nXthree\n\nend"),
+                                        ("```\none\ntwo\n```\n\nend", "two\n", "```\none\nX\n```\n\nend"),
+                                        ("a [txt](http://x) c", "txt", "a [\nX](http://x) c")] {
             model.bridge?.setMarkdown(text + "\n")
             try await Task.sleep(for: .milliseconds(300))
             let now = try await web.callAsyncJavaScript("""
