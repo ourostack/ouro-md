@@ -9,6 +9,8 @@ public enum OuroMDRelease {
     public static let releaseDate = "2026-12-28"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "Tables keep every cell. A bar inside a cell, in code or in what you paste, could push the last words of its row out of the file.",
+        "Text pasted from Google Docs is bold only where the document is, and a pasted heading underlined with === is no longer doubled.",
         "Clicking a heading in the outline puts the cursor there too, so you type where you are looking. In Source mode, both sides move to it.",
         "Clicking outside the text no longer scrolls you back to where you were typing.",
         "A paste over the first word of inline code is saved, and several pasted paragraphs or list items keep the space at their end.",
