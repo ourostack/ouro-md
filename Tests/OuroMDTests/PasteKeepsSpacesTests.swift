@@ -252,4 +252,60 @@ final class PasteKeepsSpacesTests: XCTestCase {
                                 " first ", "<span style=\"white-space: pre-wrap\"> first </span>",
                                 " ", "first", " first", "The line."])
     }
+
+    func testCopyCompletesSelectedFormattingMarkers() async throws {
+        model.bridge?.setMarkdown("Some **loud words** here.\n\nSome *soft words* here.\n\nSome ~~lost words~~ here.\n")
+        try await Task.sleep(for: .seconds(1))
+        let copied = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        page.focus();
+        const copy = (type, start, end, reverse) => {
+          const node = page.querySelector(`[data-type="${type}"]`);
+          const opening = node.firstElementChild.firstChild;
+          const closing = node.lastElementChild.firstChild;
+          if (reverse) getSelection().setBaseAndExtent(closing, end, opening, start);
+          else getSelection().setBaseAndExtent(opening, start, closing, end);
+          const data = new DataTransfer();
+          node.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+          return [data.getData('text/plain'), data.getData('text/html')];
+        };
+        return [
+          copy('strong', 0, 1, false), copy('strong', 1, 2, true),
+          copy('strong', 0, 2, false), copy('em', 0, 1, false),
+          copy('s', 0, 1, false), copy('s', 1, 2, true)
+        ];
+        """, arguments: [:], contentWorld: .page) as? [[String]]
+        let rows = try XCTUnwrap(copied)
+        XCTAssertEqual(rows.map { $0[0] }, ["**loud words**", "**loud words**", "**loud words**",
+                                             "*soft words*", "~~lost words~~", "~~lost words~~"])
+        for (row, tag) in zip(rows, ["strong", "strong", "strong", "em", "del", "del"]) {
+            XCTAssertTrue(row[1].contains("<\(tag)>"), row[1])
+        }
+    }
+
+    func testCopyAcrossFormattedTextKeepsItsFormatting() async throws {
+        model.bridge?.setMarkdown("Some **loud words** here.\n\nSome *soft words* here.\n\nSome ~~lost words~~ here.\n")
+        try await Task.sleep(for: .seconds(1))
+        let copied = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        page.focus();
+        return ['strong', 'em', 's'].map(type => {
+          const node = page.querySelector(`[data-type="${type}"]`);
+          const text = node.children[1].firstChild;
+          const before = node.parentElement.firstChild;
+          const after = node.nextSibling;
+          const copy = (start, from, end, to) => {
+            getSelection().setBaseAndExtent(start, from, end, to);
+            const data = new DataTransfer();
+            node.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+            return data.getData('text/plain');
+          };
+          return [copy(text, 2, after, 6), copy(before, 0, text, 4),
+                  copy(text, 1, text, 4), copy(text, 4, text, 5)];
+        });
+        """, arguments: [:], contentWorld: .page) as? [[String]]
+        XCTAssertEqual(copied, [["**ud words** here.", "Some **loud**", "**oud**", " "],
+                                ["*ft words* here.", "Some *soft*", "*oft*", " "],
+                                ["~~st words~~ here.", "Some ~~lost~~", "~~ost~~", " "]])
+    }
 }

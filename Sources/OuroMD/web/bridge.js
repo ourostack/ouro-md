@@ -1900,8 +1900,40 @@
         var md, plain, edges = ["", ""];
         if (hasSelection) {
           var temp = document.createElement("div");
-          temp.appendChild(sel.getRangeAt(0).cloneContents());
+          var range = sel.getRangeAt(0).cloneRange();
+          var start = range.startContainer, end = range.endContainer;
+          var opening = start.nodeType === Node.TEXT_NODE && start.parentElement;
+          var closing = end.nodeType === Node.TEXT_NODE && end.parentElement;
+          if (opening && opening.matches(".vditor-ir__marker") && opening.parentElement.matches('[data-type="strong"],[data-type="em"],[data-type="s"]') &&
+              opening === opening.parentElement.firstElementChild && range.startOffset < start.length) {
+            range.setStart(start, 0);
+          }
+          if (closing && closing.matches(".vditor-ir__marker") && closing.parentElement.matches('[data-type="strong"],[data-type="em"],[data-type="s"]') &&
+              closing === closing.parentElement.lastElementChild && range.endOffset > 0) {
+            range.setEnd(end, end.length);
+          }
+          temp.appendChild(range.cloneContents());
           md = lute.VditorIRDOM2Md(temp.innerHTML).trim();
+          var prefix = "", suffix = "";
+          var boundary = start.nodeType === Node.ELEMENT_NODE ? start : start.parentElement;
+          while (boundary && boundary !== editorEl) {
+            if (boundary.matches('[data-type="strong"],[data-type="em"],[data-type="s"]') &&
+                boundary.children[1] && boundary.children[1].contains(start) &&
+                range.comparePoint(boundary.firstElementChild, 0) < 0) {
+              prefix = boundary.firstElementChild.textContent + prefix;
+            }
+            boundary = boundary.parentElement;
+          }
+          boundary = end.nodeType === Node.ELEMENT_NODE ? end : end.parentElement;
+          while (boundary && boundary !== editorEl) {
+            if (boundary.matches('[data-type="strong"],[data-type="em"],[data-type="s"]') &&
+                boundary.children[1] && boundary.children[1].contains(end) &&
+                range.comparePoint(boundary.lastElementChild, boundary.lastElementChild.childNodes.length) > 0) {
+              suffix += boundary.lastElementChild.textContent;
+            }
+            boundary = boundary.parentElement;
+          }
+          if (md) { md = prefix + md + suffix; }
           plain = sel.toString();
           // The trim takes the spaces at the ends of the selection too, and they keep two words apart.
           edges = [/^[ \u00a0]*/.exec(plain)[0].length, plain.trim() ? /[ \u00a0]*$/.exec(plain)[0].length : 0]
