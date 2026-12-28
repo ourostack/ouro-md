@@ -2246,12 +2246,33 @@
   function pasteCleaned(e, dt) {
     if (e.ouroCleaned) { return; }
     var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
+    var spaced = false;
+    if (state.mode !== "sv") {
+      Array.from(body.querySelectorAll("b,strong,i,em")).reverse().forEach(function (element) {
+        var first = element.firstChild, last = element.lastChild;
+        var leading = first && first.nodeType === 3 && /^[ \t\r\n]+/.exec(first.data);
+        var trailing = last && last.nodeType === 3 && /[ \t\r\n]+$/.exec(last.data);
+        if (leading) {
+          first.data = first.data.slice(leading[0].length);
+          element.before(document.createTextNode(leading[0]));
+          spaced = true;
+        }
+        if (trailing) {
+          var suffix = first === last ? /[ \t\r\n]+$/.exec(last.data) : trailing;
+          if (suffix) {
+            last.data = last.data.slice(0, -suffix[0].length);
+            element.after(document.createTextNode(suffix[0]));
+            spaced = true;
+          }
+        }
+      });
+    }
     var pictures = Array.from(body.querySelectorAll("img")).filter(function (img) {
       return /^blob:/.test(img.getAttribute("src")) || (img.alt && /\/Emoji$/.test(img.getAttribute("itemtype"))) ||
         /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
     });
     var titled = body.querySelectorAll("span[title]");
-    if (!pictures.length && !titled.length) { return; }
+    if (!pictures.length && !titled.length && !spaced) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });
@@ -2282,6 +2303,12 @@
       e.preventDefault();
       e.stopImmediatePropagation();
       insertAtCursor(inCode ? text.replace(/\s*\n\s*/g, " ") : text);
+      return;
+    }
+    if (!source && /^(TD|TH)$/.test(line.tagName) && !html && !/\t/.test(text) && /[\r\n]/.test(text)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      insertAtCursor(text.replace(/\r\n?/g, "\n"));
       return;
     }
     var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
@@ -2324,8 +2351,8 @@
     }
     if (!dt.files || dt.files.length === 0) {
       if (e.type === "paste") {
-        if (!e.ouroCleaned) { pasteTyped(e, dt); }
-        if (!e.defaultPrevented) { pasteCleaned(e, dt); }
+        if (!e.ouroCleaned) { pasteCleaned(e, dt); }
+        if (!e.defaultPrevented) { pasteTyped(e, dt); }
       }
       return;
     }

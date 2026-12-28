@@ -100,6 +100,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(both, "The **mine** first line.")
         let italic = try await paste(" mine ", html: "<i> mine </i>", in: "Thefirst line.", at: "first")
         XCTAssertEqual(italic, "The *mine* first line.")
+        let nested = try await paste(" mine ", html: "<b><i> mine </i></b>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(nested, "The ***mine*** first line.")
+        let inside = try await paste("before mine after", html: "before<b> mine </b>after",
+                                     in: "Thefirst line.", at: "first")
+        XCTAssertEqual(inside, "Thebefore **mine** afterfirst line.")
     }
 
     func testPastedLinksKeepTheirValidLabels() async throws {
