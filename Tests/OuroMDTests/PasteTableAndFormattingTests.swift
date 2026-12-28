@@ -159,6 +159,15 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
         let web = try await paste("d | e", html: "<table><tr><th>a</th></tr><tr><td><span>d | e</span></td></tr></table>", in: "First.", at: "First.", after: 6)
         XCTAssertTrue(web.contains(#"| d \| e |"#), web)
+        for (cell, kept) in [("<a href=\"https://e.com/?a|b\">x</a>", #"[x](https://e.com/?a\|b)"#),
+                             ("<a href=\"https://e.com\" title=\"p | q\">x</a>", #"[x](https://e.com "p \| q")"#),
+                             ("<img src=\"https://e.com/a.png\" alt=\"p | q\">", #"![p \| q](https://e.com/a.png)"#),
+                             (#"a \| b"#, #"a\\\| b"#), ("<b>k </b>v", "**k** v"),
+                             ("see <a href=\"https://e.com\">x</a> or <code>y</code> now", "see [x](https://e.com) or `y` now")] {
+            let page = "<table><tr><th>a</th><th>b</th></tr><tr><td>\(cell)</td><td>last</td></tr></table>"
+            let copied = try await paste("x", html: page, in: "First.", at: "First.", after: 6)
+            XCTAssertTrue(copied.contains("| \(kept) | last |"), copied)
+        }
         let comment = "<!--[if mso]><table><tr><td><![endif]-->\n\n```\nls | wc\n```\n\nBelow."
         let kept = try await paste("!", in: comment, at: "Below")
         XCTAssertEqual(kept, comment.replacingOccurrences(of: "Below", with: "!Below"), "only a table's own cells count")
@@ -175,6 +184,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let pieces = "<b id=\"docs-internal-guid-1\"><span style=\"font-weight:700\">Note</span><span style=\"font-weight:700;color:red\">worthy</span></b>"
         let joined = try await paste("Noteworthy", html: pieces, in: "First.", at: "First.", after: 6)
         XCTAssertEqual(joined, "First.**Noteworthy**")
+        let beside = "<b id=\"docs-internal-guid-1\"><p><span style=\"font-weight:700\">Note: </span><span>text</span></p><table><tr><td>a</td></tr></table></b>"
+        let spaced = try await paste("Note: text", html: beside, in: "First.", at: "First.", after: 6)
+        XCTAssertTrue(spaced.contains("**Note:** text"), spaced)
     }
 
     /// ourostack/ouro-md#373
