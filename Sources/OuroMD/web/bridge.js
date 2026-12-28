@@ -340,18 +340,19 @@
   function returnOverSelection() {
     var side = vditor.vditor.sv.element, letter = "\uE000";
     if (!state.editable || side.textContent.indexOf(letter) >= 0) { return; }
-    // Words selected with the line break after them already have the break Return would make.
+    // Words selected with the line break after them already have the break Return would make. WebKit's own typing would
+    // take the break before them as well.
     var sel = window.getSelection(), range = sel.getRangeAt(0), hasBreak = /\n$/.test(range.toString());
-    if (hasBreak) {
-      sel.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
-      sel.modify("extend", "backward", "character");
-    }
-    document.execCommand("insertText", false, letter);
+    var typed = document.createTextNode(letter + (hasBreak ? "\n" : ""));
+    vditor.vditor.undo.recordFirstPosition(vditor.vditor, { key: "Enter" });
+    range.deleteContents();
+    range.insertNode(typed);
+    // In front of a closing marker, the caret would stop it closing the block.
+    var closes = hasBreak && /\uE000\n[ >]*(?:`{3}|~{3}|\$\$|---)/.test(side.textContent);
+    sel.collapse(typed, closes ? 1 : typed.length);
+    side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
     if (!hasBreak) {
       side.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
-    } else if (!/\uE000\n[ >]*(?:`{3}|~{3})/.test(side.textContent)) {
-      // In front of a closing fence, the caret would stop it closing the code.
-      sel.modify("move", "forward", "character");
     }
     var walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {

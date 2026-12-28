@@ -335,6 +335,7 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
                                         ("```\nabc\n```\n\nend", "abc", "```\nX\n```\n\nend"),
                                         ("one\ntwo\nthree\n\nend", "two\n", "one\n\nXthree\n\nend"),
                                         ("```\none\ntwo\n```\n\nend", "two\n", "```\none\nX\n```\n\nend"),
+                                        ("one\ntwo\nthree\nfour\n\nend", "two\nthree\n", "one\n\nXfour\n\nend"),
                                         ("a [txt](http://x) c", "txt", "a [\nX](http://x) c")] {
             model.bridge?.setMarkdown(text + "\n")
             try await Task.sleep(for: .milliseconds(300))
