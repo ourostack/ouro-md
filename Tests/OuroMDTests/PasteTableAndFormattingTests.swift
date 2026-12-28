@@ -120,6 +120,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(commands), ["Boat", "Colour", "Swift", "``a`b``<br />``c`d``Green"])
         let letters = try await paste("a ` b\n\nc ` d", in: table, at: "Green")
         XCTAssertTrue(letters.contains("a ` b\n\nc ` d"), letters)
+        let stray = try await paste("the ` key\n\nrun `ls` now", in: table, at: "Green")
+        XCTAssertTrue(stray.contains("the ` key\n\nrun `ls` now"), stray)
     }
 
     func testLinesInATableCellKeepTheirOuterSpacesAndLinkAddresses() async throws {
