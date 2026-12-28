@@ -293,4 +293,36 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         XCTAssertEqual(kept?.first as? String, "Paragraph")
         XCTAssertEqual(kept?.last as? Bool, true, "typing replaces the selected word")
     }
+
+    /// ourostack/ouro-md#335: Return left the selected words in place.
+    func testReturnReplacesTheSelection() async throws {
+        for (from, to, expected) in [("First", "First", ["X line.", "Second line.", "Third line."]),
+                                     ("line.", "line.", ["First", "X", "Second line.", "Third line."]),
+                                     ("Second", "Second", ["First line.", "X line.", "Third line."]),
+                                     ("line.", "Third", ["First", "X line."])] {
+            model.bridge?.setMarkdown("First line.\n\nSecond line.\n\nThird line.\n")
+            try await Task.sleep(for: .milliseconds(300))
+            let now = try await web.evaluateJavaScript("""
+            (() => {
+              const side = document.querySelector('.vditor-sv');
+              const find = words => {
+                const walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+                while (walk.nextNode()) {
+                  const at = walk.currentNode.data.indexOf(words);
+                  if (at >= 0) { return [walk.currentNode, at]; }
+                }
+              };
+              const [start, at] = find('\(from)'), [end, stop] = find('\(to)');
+              side.focus({ preventScroll: true });
+              getSelection().setBaseAndExtent(start, at, end, stop + '\(to)'.length);
+              start.parentElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+              document.execCommand('insertText', false, 'X');
+              return window.__ouroEditor.getValue();
+            })()
+            """) as? String ?? ""
+            // Vditor tidies blank lines and the spaces at a line's edge.
+            let lines = now.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            XCTAssertEqual(lines, expected, "Return over \(from) to \(to)")
+        }
+    }
 }

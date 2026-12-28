@@ -344,6 +344,11 @@
     document.addEventListener("keydown", function (e) {
       if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) { return; }
       if (!selectionInEditor()) { return; }
+      // Source mode's Return puts its line break before selected words and leaves them there, so take them out first.
+      if (e.key === "Enter" && !e.shiftKey && vditor.vditor.currentMode === "sv" && !window.getSelection().isCollapsed) {
+        document.execCommand("delete");
+        return;
+      }
       var selected = selectedText();
       if (selected) {
         var close = WRAP_PAIRS[e.key];
