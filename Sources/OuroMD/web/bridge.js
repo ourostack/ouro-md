@@ -2316,14 +2316,19 @@
     if (lines) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      var words = function (from, to) {
+      // A space just inside bold text's or a link's own marks would show the marks.
+      var marked = node.closest(".vditor-ir__node"), inside = marked && line.contains(marked) ? marked : line;
+      var words = function (after) {
         var part = document.createRange();
-        part.selectNodeContents(line);
-        if (from) { part.setStart(from, range.endOffset); } else { part.setEnd(to, range.startOffset); }
-        return /\S/.test(part.toString());
+        part.selectNodeContents(inside);
+        if (!after) { part.setEnd(range.startContainer, range.startOffset); }
+        else if (inside.contains(range.endContainer)) { part.setStart(range.endContainer, range.endOffset); }
+        part = part.cloneContents();
+        part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
+        return /\S/.test(part.textContent);
       };
-      insertAtCursor((/^ /.test(text) && words(null, range.startContainer) ? " " : "") + lines +
-        (/ [\r\n]*$/.test(text) && words(range.endContainer) ? " " : ""));
+      insertAtCursor((/^ /.test(text) && words(false) ? " " : "") + lines +
+        (/ [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : ""));
       return;
     }
     var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
@@ -2370,8 +2375,8 @@
     if (/`[^`]*\|[^`]*`/.test(plain) || !blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
     // A line end inside bold text or a link would split the row, a bar would start a new column, and typing two spaces
     // together puts a non-breaking one in the file. Lute keeps the backslash of a bar in a link's address.
-    return plain.trim().replace(/\s*\n\s*/g, "<br />").replace(/ {2,}/g, " ")
-      .replace(/\]\([^()\s]*\)/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, "\\|");
+    return plain.trim().replace(/`[^`]*`/g, function (code) { return code.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/ {2,}/g, " ")
+      .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, "\\|");
   }
 
   function onTransfer(e) {

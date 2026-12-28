@@ -109,6 +109,10 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(paragraphs), ["Boat", "Colour", "Swift", "**Grone<br />twoeen**"])
         let link = try await paste("one\ntwo", in: table.replacingOccurrences(of: "Green", with: "[Green](https://e.com)"), at: "Green", after: 5)
         XCTAssertEqual(cells(link), ["Boat", "Colour", "Swift", "[Greenone<br />two](https://e.com)"])
+        let spaced = try await paste("one\ntwo ", in: bold, at: "Green", after: 5)
+        XCTAssertEqual(cells(spaced), ["Boat", "Colour", "Swift", "**Greenone<br />two**"], "a space there would show the stars")
+        let code = try await paste("`foo\nbar`\nbaz", in: table, at: "Green")
+        XCTAssertEqual(cells(code), ["Boat", "Colour", "Swift", "`foo bar`<br />bazGreen"])
     }
 
     func testLinesInATableCellKeepTheirOuterSpacesAndLinkAddresses() async throws {
@@ -116,8 +120,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(behind), ["Boat", "Colour", "Swift", "one<br />two Green"])
         let ahead = try await paste(" one\ntwo", in: table, at: "Swift", after: 5)
         XCTAssertEqual(cells(ahead), ["Boat", "Colour", "Swift one<br />two", "Green"])
-        let link = try await paste("one\ntwo", html: "<p><a href=\"https://e.com/?q=a|b\">one</a></p><p>two</p>", in: table, at: "Green")
-        XCTAssertEqual(cells(link), ["Boat", "Colour", "Swift", "[one](https://e.com/?q=a%7Cb)<br />twoGreen"])
+        let link = try await paste("one\ntwo", html: "<p><a title=\"t\" href=\"https://e.com/?q=(a|b)\">one</a></p><p>two</p>", in: table, at: "Green")
+        XCTAssertEqual(cells(link), ["Boat", "Colour", "Swift", "[one](https://e.com/?q=(a%7Cb) \"t\")<br />twoGreen"])
     }
 
     func testWhatACellCannotHoldGoesBelowTheTable() async throws {
