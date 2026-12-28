@@ -2712,13 +2712,15 @@
   }
 
   // Vditor marks the caret's place inside the last thing pasted, and a table or a rule can't hold the mark. The caret
-  // ends up in front of a table, where typing does nothing, and stays where it was before a rule.
+  // ends up in front of a table, or stays in the words above a rule.
   function caretAfterPastedBlock(root, before) {
     var selection = window.getSelection(), at = selection.focusNode;
     var block = at === root ? root.childNodes[selection.focusOffset] : at;
     if (!block || block.nodeName !== "TABLE") {
-      if (at !== before.node || selection.focusOffset !== before.offset) { return; }
-      block = Array.from(root.querySelectorAll("hr")).filter(function (rule) { return before.blocks.indexOf(rule) < 0; }).pop();
+      var rules = Array.from(root.querySelectorAll("hr"));
+      if (!at || rules.length <= before.rules) { return; }
+      block = rules.filter(function (rule) { return before.blocks.indexOf(rule) < 0; }).pop();
+      if (!block || !(at.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)) { return; }
     }
     if (block && root.contains(block) && before.blocks.indexOf(block) < 0) { caretOnLineAfter(block); }
   }
@@ -2737,15 +2739,17 @@
     if (text === changed) { return; }
     while (at < text.length && text[at] === changed[at]) { at += 1; }
     while (same < text.length && text[text.length - 1 - same] === changed[changed.length - 1 - same]) { same += 1; }
-    // Text that repeats what's beside it, such as a line end, may have gone in at any of these places.
-    var first = Math.min(at, text.length - same);
+    // The caret goes behind words that came back. Text that repeats what's beside it, such as a doubled letter, could
+    // have changed at any place from first to last. A line end most likely belongs to what was pasted after it.
+    var first = text.length - same, last = Math.max(first, at + Math.max(0, text.length - changed.length));
     front.selectNodeContents(root);
     if (sel.focusNode && root.contains(sel.focusNode)) {
       front.setEnd(sel.focusNode, sel.focusOffset);
       var caret = front.toString().length;
-      if (caret >= first && caret <= at) { return; }
+      if (caret >= first && caret <= last) { return; }
     }
-    at = first;
+    at = last;
+    while (at > first && text[at - 1] === "\n") { at -= 1; }
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), node = null, next;
     while ((next = walker.nextNode())) {
       node = next;
@@ -2761,8 +2765,7 @@
     document.addEventListener("paste", function (event) {
       var root = editingSurface();
       if (!root || !root.contains(event.target)) { return; }
-      var selection = window.getSelection();
-      var before = { blocks: Array.from(root.querySelectorAll("table,hr")), node: selection.focusNode, offset: selection.focusOffset };
+      var before = { blocks: Array.from(root.querySelectorAll("table,hr")), rules: root.querySelectorAll("hr").length };
       setTimeout(function () { caretAfterPastedBlock(root, before); }, 0);
       afterEditorSettles(function () { revealCaret(root); }, root);
     }, true);
@@ -3070,6 +3073,8 @@
     while (below.parentElement !== root) { below = below.parentElement; }
     do { below = below.nextElementSibling; } while (below && /^[UO]L$/.test(below.tagName));
     setTimeout(function () {
+      var behind = splitListAtCaret(root);
+      if (behind !== undefined) { below = behind; }
       var rest = document.createElement("div");
       rest.innerHTML = Lute.Sanitize(blocks.slice(1).map(function (block) { return block.outerHTML; }).join(""));
       var last = rest.lastElementChild;
@@ -3084,6 +3089,21 @@
       }
       root.dispatchEvent(new InputEvent("input", { bubbles: true }));
     }, 0);
+  }
+
+  // Ends the list after the caret's item, the last one pasted. Returns what now stands below it.
+  function splitListAtCaret(root) {
+    var at = window.getSelection().focusNode, item = at && root.contains(at) ? at : null;
+    while (item && item.parentElement && item.parentElement.parentElement !== root) { item = item.parentElement; }
+    var list = item && item.parentElement;
+    if (!list || item.nodeName !== "LI" || !/^[UO]L$/.test(list.tagName)) { return undefined; }
+    if (item.nextElementSibling) {
+      var behind = list.cloneNode(false);
+      if (list.tagName === "OL") { behind.start = list.start + Array.from(list.children).indexOf(item) + 1; }
+      while (item.nextSibling) { behind.appendChild(item.nextSibling); }
+      list.after(behind);
+    }
+    return list.nextElementSibling;
   }
 
   function pastedBlocks(text, html) {
@@ -3183,17 +3203,23 @@
     (at.nodeType === 1 ? at : at.parentElement).dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: plain }));
   }
 
-  // Vditor puts several blocks below the paragraph they're pasted into, so the words behind the caret go below them first.
+  // Vditor puts several blocks below the paragraph they're pasted into, so the words behind the caret go below them
+  // first. It puts a single paragraph in among the words there and drops the line ends around it.
   function splitParagraph(root, text) {
+    var sel = window.getSelection(), single = isOneParagraph(text, "");
     function paragraph() {
-      var at = window.getSelection().focusNode, found = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
+      var at = sel.focusNode, found = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
       return found && found.parentElement === root ? found : null;
     }
-    var line = paragraph(), sel = window.getSelection(), behind = document.createRange();
-    if (!line || isOneParagraph(text, "")) { return; }
-    behind.selectNodeContents(line);
-    behind.setStart(sel.focusNode, sel.focusOffset);
-    if (!/[^\s\u200b]/.test(behind.toString())) { return; }
+    function hasWords(ahead) {
+      var line = paragraph(), side = document.createRange();
+      if (!line) { return false; }
+      side.selectNodeContents(line);
+      if (ahead) { side.setEnd(sel.focusNode, sel.focusOffset); } else { side.setStart(sel.focusNode, sel.focusOffset); }
+      return /[^\s\u200b]/.test(side.toString());
+    }
+    if (single && /^[^\S\r\n]*[\r\n]/.test(text) && hasWords(true)) { document.execCommand("insertParagraph"); }
+    if ((single && !/[\r\n]\s*$/.test(text)) || !hasWords(false)) { return; }
     document.execCommand("insertParagraph");
     var above = paragraph();
     above = above && above.previousElementSibling;

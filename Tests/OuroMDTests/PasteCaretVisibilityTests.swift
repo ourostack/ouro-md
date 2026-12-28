@@ -40,18 +40,21 @@ final class PasteCaretVisibilityTests: XCTestCase {
         try await checkPasteAndRedo(mode: "ir", .plainText)
     }
 
-    func testTypingAfterAPastedTableGoesBelowIt() async throws {
-        let (_, web, close) = try await editor(mode: "ir", text: "Before.\n\nAfter.\n")
-        defer { close() }
-        try await select("Before.", in: web, words: false)
-        try pasteboard("| Boat |\n| --- |\n| zebra |")
-        XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
-        try await waitForText(web, present: true)
-        try await Task.sleep(for: .milliseconds(400))
-        _ = try await web.evaluateJavaScript("document.execCommand('insertText', false, 'walrus'); 1")
-        try await Task.sleep(for: .milliseconds(400))
-        let typed = try await value(of: web)
-        XCTAssertTrue(typed.hasSuffix("|\n\nwalrus\n\nAfter.\n"), typed)
+    func testTypingAfterAPastedTableOrRuleGoesBelowIt() async throws {
+        for (pasted, found, end) in [("| Boat |\n| --- |\n| zebra |", "zebra", "|"), ("* * *", "\\n---\\n", "---")] {
+            let (_, web, close) = try await editor(mode: "ir", text: "Before.\n\nAfter.\n")
+            defer { close() }
+            try await select("Before.", in: web, words: false)
+            try pasteboard(pasted)
+            XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
+            try await waitForText(web, found, present: true)
+            try await Task.sleep(for: .milliseconds(400))
+            _ = try await web.evaluateJavaScript("document.execCommand('insertText', false, 'walrus'); 1")
+            try await Task.sleep(for: .milliseconds(400))
+            let typed = try await value(of: web)
+            XCTAssertTrue(typed.hasPrefix("Before.\n"), typed)
+            XCTAssertTrue(typed.hasSuffix("\(end)\n\nwalrus\n\nAfter.\n"), typed)
+        }
     }
 
     func testPasteAsPlainTextKeepsItsLinesAndTheirPlace() async throws {
@@ -69,29 +72,61 @@ final class PasteCaretVisibilityTests: XCTestCase {
         }
     }
 
+    func testPasteAsPlainTextKeepsTheLineEndsAroundIt() async throws {
+        let (model, web, close) = try await editor(mode: "ir", text: "leftright\n\nAfter.\n")
+        defer { close() }
+        try await select("left", in: web, words: false)
+        try pasteboard("\n\nzebra\n\n")
+        model.pasteAsPlainText()
+        try await waitForText(web, present: true)
+        let text = try await value(of: web)
+        XCTAssertEqual(text, "left\n\nzebra\n\nright\n\nAfter.\n")
+    }
+
     func testAnAddressPastedAsPlainTextOverWordsReplacesThem() async throws {
         for mode in ["ir", "sv"] {
-            let (model, web, close) = try await editor(mode: mode, text: "Before.\n\nAfter.\n")
+            let (model, web, close) = try await editor(mode: mode, text: "Before.\n\nBoat harbour\n\nAfter.\n")
             defer { close() }
-            try await select("After.", in: web, words: true)
+            try await select("Boat ", in: web, words: true)
             try pasteboard("www.example.com/zebra\n")
             model.pasteAsPlainText()
             try await waitForText(web, present: true)
             let text = try await value(of: web)
-            XCTAssertEqual(text.trimmingCharacters(in: .newlines), "Before.\n\nwww.example.com/zebra", mode)
+            let lineEnd = mode == "ir" ? "\n\n" : "\n"
+            XCTAssertEqual(text.trimmingCharacters(in: .newlines),
+                           "Before.\n\nwww.example.com/zebra\(lineEnd)harbour\n\nAfter.", mode)
         }
     }
 
-    func testTextAfterAListPastedIntoAListIsKept() async throws {
-        let (_, web, close) = try await editor(mode: "ir", text: "* first\n* second\n")
-        defer { close() }
-        try await select("second", in: web, words: false)
-        try pasteboard("* third\n* fourth\n\nzebra")
-        XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
-        try await waitForText(web, present: true)
-        let text = try await value(of: web)
-        XCTAssertTrue(text.contains("fourth"), text)
-        XCTAssertTrue(text.hasSuffix("\n\nzebra\n"), text)
+    func testTextAfterAListPastedIntoAListStaysBehindIt() async throws {
+        for item in ["first", "second"] {
+            let (_, web, close) = try await editor(mode: "ir", text: "* first\n* second\n")
+            defer { close() }
+            try await select(item, in: web, words: false)
+            try pasteboard("* third\n* fourth\n\nzebra")
+            XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
+            try await waitForText(web, present: true)
+            let words = try await value(of: web).split { !$0.isLetter }.map(String.init)
+            XCTAssertEqual(words, item == "first" ? ["first", "third", "fourth", "zebra", "second"]
+                                                  : ["first", "second", "third", "fourth", "zebra"])
+        }
+    }
+
+    func testUndoingADeletionLeavesTheCursorBehindWhatCameBack() async throws {
+        for mode in ["ir", "sv"] {
+            let (_, web, close) = try await editor(mode: mode, text: "Boat harbour\n")
+            defer { close() }
+            try await Task.sleep(for: .seconds(1.2))
+            try await select("Boat", in: web, words: false)
+            for script in ["document.execCommand('insertText', false, 'zebra')", "document.execCommand('delete')", "window.ouro.undo()"] {
+                _ = try await web.evaluateJavaScript("\(script); 1")
+                try await Task.sleep(for: .seconds(1.2))
+            }
+            _ = try await web.evaluateJavaScript("document.execCommand('insertText', false, 'walrus'); 1")
+            try await Task.sleep(for: .milliseconds(400))
+            let typed = try await value(of: web).trimmingCharacters(in: .newlines)
+            XCTAssertEqual(typed, "Boatzebrawalrus harbour", mode)
+        }
     }
 
     func testUndoReturnsToWhereThePasteWas() async throws {
@@ -142,7 +177,8 @@ final class PasteCaretVisibilityTests: XCTestCase {
     }
 
     private func value(of web: WKWebView) async throws -> String {
-        try XCTUnwrap(try await web.evaluateJavaScript("window.ouro.getValue()") as? String)
+        let text = try await web.evaluateJavaScript("window.ouro.getValue()") as? String
+        return try XCTUnwrap(text)
     }
 
     /// Selects the text, or puts the cursor right after it.
@@ -231,10 +267,10 @@ final class PasteCaretVisibilityTests: XCTestCase {
         try await assertVisible(web, mode: mode, action: "redo")
     }
 
-    private func waitForText(_ web: WKWebView, present: Bool) async throws {
+    private func waitForText(_ web: WKWebView, _ text: String = "zebra", present: Bool) async throws {
         var found = !present
         for _ in 0..<100 {
-            found = try await web.evaluateJavaScript("window.__ouroEditor.getValue().includes('zebra')") as? Bool ?? false
+            found = try await web.evaluateJavaScript("window.__ouroEditor.getValue().includes('\(text)')") as? Bool ?? false
             if found == present { break }
             try await Task.sleep(for: .milliseconds(50))
         }
