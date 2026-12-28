@@ -3054,14 +3054,17 @@
     if (!item || near.closest("code,[data-type$='-block']")) { return; }
     var blocks = pastedBlocks(dt.getData("text/plain"), dt.getData("text/html"));
     if (blocks.length < 2 || blocks[0].tagName !== "UL") { return; }
+    // Vditor writes the list anew as it pastes, along with any list right after it, so go by what stands below.
+    var below = item;
+    while (below.parentElement !== root) { below = below.parentElement; }
+    do { below = below.nextElementSibling; } while (below && /^[UO]L$/.test(below.tagName));
     setTimeout(function () {
-      var list = item;
-      while (list && list.parentElement !== root) { list = list.parentElement; }
-      if (!list) { return; }
       var rest = document.createElement("div");
       rest.innerHTML = Lute.Sanitize(blocks.slice(1).map(function (block) { return block.outerHTML; }).join(""));
       var last = rest.lastElementChild;
-      list.after.apply(list, Array.from(rest.childNodes));
+      Array.from(rest.childNodes).forEach(function (node) {
+        root.insertBefore(node, below && below.parentElement === root ? below : null);
+      });
       if (/^(P|H[1-6]|UL|OL|BLOCKQUOTE)$/.test(last.tagName)) {
         window.getSelection().selectAllChildren(last);
         window.getSelection().collapseToEnd();
