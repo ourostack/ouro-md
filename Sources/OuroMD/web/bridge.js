@@ -1826,6 +1826,7 @@
     el.__ouroImg = true;
     el.addEventListener("paste", onTransfer, true);
     el.addEventListener("drop", onTransfer, true);
+    el.addEventListener("input", plainSpaceBeforeWord, true);
     // Mute the text selection when focus leaves the editor for the sidebar /
     // app chrome (the window-inactive case is handled in CSS via :window-inactive).
     // relatedTarget inside #editor means focus only moved between blocks — ignore.
@@ -2725,7 +2726,7 @@
     var clean = new DataTransfer();
     // Without <body>, Vditor loses the line end some apps start with, which it knows copied code by.
     clean.setData("text/html", "<body>" + body.innerHTML);
-    clean.setData("text/plain", dt.getData("text/plain"));
+    clean.setData("text/plain", spaced ? dt.getData("text/plain").replace(/\u00a0/g, " ") : dt.getData("text/plain"));
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     paste.ouroCleaned = true;
     e.target.dispatchEvent(paste);
@@ -2797,10 +2798,11 @@
     }
     if (edges[2]) {
       setTimeout(function () {
-        insertAtCursor(edges[2]);
+        var cell = !source && caretCell();
+        insertAtCursor(cell ? " " : edges[2]);
+        cell = cell && caretCell();
+        if (!cell) { return; }
         // At the very end of a cell a plain space would be dropped, and the next word typed would join on.
-        var cell = sel.anchorNode && sel.anchorNode.nodeType === 3 && sel.anchorNode.parentElement.closest("td,th");
-        if (!cell || source) { return; }
         var rest = document.createRange();
         rest.selectNodeContents(cell);
         rest.setStart(sel.anchorNode, sel.anchorOffset);
@@ -2811,13 +2813,24 @@
     }
   }
 
-  // At the edge of formatted text or of a table cell WebKit types a non-breaking space, which would stay in the file.
-  function breakableSpaces() {
-    var sel = window.getSelection(), at = sel.anchorNode, end = sel.anchorOffset;
-    if (!at || at.nodeType !== 3 || !/\u00a0+$/.test(at.data.slice(0, end))) { return false; }
-    at.data = at.data.slice(0, end).replace(/\u00a0+$/, function (s) { return " ".repeat(s.length); }) + at.data.slice(end);
+  function caretCell() {
+    var at = window.getSelection().anchorNode;
+    return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
+  }
+
+  // In a table cell WebKit types a non-breaking space beside formatted text or at the cell's end, which would stay in
+  // the file. This makes the ones in front of `typed`, the text just before the caret, plain.
+  function breakableSpaces(typed) {
+    var sel = window.getSelection(), at = sel.anchorNode, end = sel.anchorOffset, from = end - (typed || "").length;
+    if (!at || at.nodeType !== 3 || from < 0 || at.data.slice(from, end) !== (typed || "") || !/\u00a0+$/.test(at.data.slice(0, from))) { return false; }
+    at.data = at.data.slice(0, from).replace(/\u00a0+$/, function (s) { return " ".repeat(s.length); }) + at.data.slice(from);
     sel.collapse(at, end);
     return true;
+  }
+
+  // Runs before Vditor reads the page. Until a word follows, the space has to stay non-breaking, or Vditor drops it.
+  function plainSpaceBeforeWord(e) {
+    if (state.mode !== "sv" && !e.isComposing && e.inputType === "insertText" && /^\S/.test(e.data || "") && caretCell()) { breakableSpaces(e.data); }
   }
 
   // Vditor stops halfway through a paste over words that end in inline code: it's on the page, but never reported.
@@ -2858,7 +2871,8 @@
       var body = new DOMParser().parseFromString(html, "text/html").body;
       if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
           (/<p class="p1">/.test(html) && /^[^\S\n]/m.test(plain))) { return null; }
-      plain = lute.HTML2Md(html).trim();
+      // Lute drops a space or tab that has a tag to itself.
+      plain = lute.HTML2Md(html.replace(/<span[^>]*>[ \t]+<\/span>/g, " ")).trim();
       if (!/\n/.test(plain)) { return null; }
     }
     // Lute drops the rest of a row after a bar in code, escaped or not.
