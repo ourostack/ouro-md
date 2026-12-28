@@ -1365,25 +1365,40 @@
         return row.replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + CELL_BAR; });
       });
       if (held === text) { return read.apply(this, arguments); }
-      var cell = 0;
-      return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<(?:"[^"]*"|[^">])*>|\ufdd0/g, function (part) {
-        if (/^<t[dh][ >]/.test(part)) { cell += 1; } else if (/^<\/t[dh]>/.test(part)) { cell -= 1; }
-        return part.replace(/\ufdd0/g, cell > 0 ? "|" : "\\|");
+      var cell = false;
+      return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|\ufdd0/g, function (part) {
+        cell = inCell(part, cell);
+        return part.replace(/\ufdd0/g, cell ? "|" : "\\|");
       });
     };
     engine.SpinVditorIRDOM = function (html) { return redraw.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
     engine.VditorIRDOM2Md = function (html) { return write.call(this, holdBars(html)).replace(/\ufdd0/g, "\\|"); };
   }
 
-  function holdBars(html) {
+  // Lute writes a pasted table's bars as they are when they're in a span.
+  function keepPastedBars(engine) {
+    var show = engine.HTML2VditorIRDOM, write = engine.HTML2Md;
+    engine.HTML2VditorIRDOM = function (html) { return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
+    engine.HTML2Md = function (html) { return write.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|"); };
+  }
+
+  // Whether what comes after this tag is in a table cell. The document's own HTML can open a cell and never close it,
+  // so the next block ends it too. A pasted cell can hold blocks.
+  function inCell(tag, before, pasted) {
+    if (/^<t[dh][ >]/.test(tag)) { return true; }
+    return before && !(pasted ? /^<\/t[dh]>/ : /^<(?:\/t[dh]|\/?table|li)[ >]|^<[^!][^>]* data-block=/).test(tag);
+  }
+
+  function holdBars(html, pasted) {
     if (!/<t[dh][ >]/.test(html)) { return html; }
-    var cell = 0, slashes = "";
-    return html.replace(/<(?:"[^"]*"|[^">])*>|[^<]+/g, function (part) {
+    var cell = false, slashes = "";
+    return html.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[^<]+/g, function (part) {
       if (part[0] === "<") {
-        if (/^<t[dh][ >]/.test(part)) { cell += 1; slashes = ""; } else if (/^<\/t[dh]>/.test(part)) { cell -= 1; }
+        if (/^<t[dh][ >]/.test(part)) { slashes = ""; }
+        cell = inCell(part, cell, pasted);
         return part;
       }
-      if (cell > 0) {
+      if (cell) {
         part = part.replace(/(\\*)\|/g, function (all, own, at) {
           return ((at ? "" : slashes) + own).length % 2 ? all : own + CELL_BAR;
         });
@@ -1660,6 +1675,7 @@
       after: function () {
         ready = true;
         keepPicturesOutOf(window.Lute);
+        keepPastedBars(vditor.vditor.lute);
         if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
         if (state.mode === "sv") { vditor.setValue(state.value, true); }   // Vditor put the text in before this
@@ -2526,13 +2542,15 @@
     // Google Docs puts everything it copies in one <b> that isn't bold, and marks real bold and italic by style alone.
     var docs = body.querySelector("b[id^='docs-internal-guid']");
     if (docs) {
-      docs.querySelectorAll("span").forEach(function (span) {
-        if (span.closest("h1,h2,h3,h4,h5,h6")) { return; }
-        [[/^(bold|[6-9]00)$/.test(span.style.fontWeight), "b"], [span.style.fontStyle === "italic", "i"]].forEach(function (style) {
-          if (!style[0] || !span.textContent.trim()) { return; }
-          var mark = document.createElement(style[1]);
-          mark.append.apply(mark, span.childNodes);
-          span.append(mark);
+      // Spans side by side share their marks: Markdown doesn't read **one****two** as bold.
+      [["b", function (span) { return /^(bold|[6-9]00)$/.test(span.style.fontWeight) && !span.closest("h1,h2,h3,h4,h5,h6"); }],
+       ["i", function (span) { return span.style.fontStyle === "italic"; }]].forEach(function (style) {
+        docs.querySelectorAll("span").forEach(function (span) {
+          if (span.closest(style[0] + ":not([id^='docs-internal-guid'])") || !style[1](span)) { return; }
+          var mark = document.createElement(style[0]);
+          span.before(mark);
+          while (span && span.nodeName === "SPAN" && style[1](span)) { mark.append(span); span = mark.nextSibling; }
+          if (!mark.textContent.trim()) { mark.replaceWith.apply(mark, mark.childNodes); }
         });
       });
       docs.replaceWith.apply(docs, docs.childNodes);
@@ -2586,16 +2604,23 @@
   function pasteHeadings(e, dt) {
     var text = dt.getData("text/plain");
     if (state.mode === "sv" || dt.getData("text/html") || !/^[ >]*(=+|-+)[ \t]*$/m.test(text)) { return; }
+    var at = window.getSelection().anchorNode, near = at && (at.nodeType === 1 ? at : at.parentElement);
+    if (near && near.closest("code,[data-type$='-block'],[data-type='yaml-front-matter']")) { return; }
     var lute = vditor.vditor.lute, page = new DOMParser().parseFromString(lute.Md2VditorIRDOM(text), "text/html").body;
     var headings = page.querySelectorAll("h1[data-marker='='],h2[data-marker='-']");
     if (!headings.length) { return; }
     headings.forEach(function (heading) {
       var marks = heading.tagName === "H1" ? "# " : "## ", mark = heading.querySelector("[data-type='heading-marker']");
-      mark.textContent = marks;
-      heading.prepend(mark);
+      mark.remove();
+      heading.querySelectorAll("br").forEach(function (line) { line.replaceWith(" "); });
       heading.setAttribute("data-marker", "#");
       var walk = document.createTreeWalker(heading, NodeFilter.SHOW_TEXT);
       while (walk.nextNode()) { walk.currentNode.data = walk.currentNode.data.replace(/\s*\n\s*/g, " "); }
+      // At the end of a heading that starts with one, a # would be left out.
+      var end = heading.lastChild;
+      if (end && end.nodeType === 3) { end.data = end.data.replace(/(^|\s)(#+\s*)$/, "$1\\$2"); }
+      mark.textContent = marks;
+      heading.prepend(mark);
     });
     e.preventDefault();
     e.stopImmediatePropagation();
