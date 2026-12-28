@@ -89,24 +89,43 @@
   // Typing scrolls only far enough to show the cursor, and a blank line can follow the one it's on.
   function typingSideShowsEnd(side) { return endBelow(side, side) < 40; }
 
+  // Where the preview was last put to show its end, or null when it isn't following the end.
+  var previewEndShownAt = null;
+
+  // A picture has no height until it loads, then pushes the end down. A preview scrolled since then stays put.
+  function previewIsWhereItsEndWasShown(preview) {
+    return previewEndShownAt !== null && Math.abs(preview.scrollTop - previewEndShownAt) < 2;
+  }
+
   function showPreviewEnd() {
     var preview = document.querySelector("#editor .vditor-preview");
-    var below = preview ? endBelow(preview, preview.querySelector(".vditor-reset")) : 0;
-    if (below > 0) { preview.scrollTop += below + 24; }
+    if (!preview) { return; }
+    var below = endBelow(preview, preview.querySelector(".vditor-reset"));
+    if (below > 0) {
+      preview.scrollTop += below + 24;
+      previewEndShownAt = preview.scrollTop;
+    }
   }
 
   // Vditor places the preview in proportion as the typing side scrolls, which can leave out the end.
   function keepPreviewEndInView() {
-    var side = document.querySelector("#editor .vditor-sv");
+    var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
+    previewEndShownAt = null;
     if (!side) { return; }
     side.addEventListener("scroll", function () {
       if (state.mode === "sv" && typingSideShowsEnd(side)) { showPreviewEnd(); }
     });
+    if (preview) {
+      preview.addEventListener("load", function () {
+        if (state.mode === "sv" && previewIsWhereItsEndWasShown(preview)) { showPreviewEnd(); }
+      }, true);
+    }
   }
 
   function cursorIsAtTheEnd(side) {
     var selection = window.getSelection();
-    if (!selection.rangeCount || !side.contains(selection.focusNode)) { return false; }
+    // Replacing the text, as another program's change does, leaves the cursor on the side itself, at a place that may be gone.
+    if (!selection.rangeCount || selection.focusNode === side || !side.contains(selection.focusNode)) { return false; }
     var rest = document.createRange();
     rest.selectNodeContents(side);
     rest.setStart(selection.focusNode, selection.focusOffset);
@@ -282,10 +301,11 @@
   function followPreviewEnd(html) {
     var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
     var drawn = preview && preview.querySelector(".vditor-reset");
-    if (state.mode === "sv" && side && drawn && drawn.lastElementChild && endBelow(preview, drawn) < 2 &&
-        typingSideShowsEnd(side) && cursorIsAtTheEnd(side)) {
+    var atEnd = drawn && drawn.lastElementChild && (endBelow(preview, drawn) < 2 || previewIsWhereItsEndWasShown(preview));
+    previewEndShownAt = null;
+    if (state.mode === "sv" && side && atEnd && typingSideShowsEnd(side) && cursorIsAtTheEnd(side)) {
       // postRender changes the height of what was drawn; the timer runs after it.
-      setTimeout(showPreviewEnd, 0);
+      setTimeout(function () { showPreviewEnd(); previewEndShownAt = preview.scrollTop; }, 0);
     }
     return html;
   }
