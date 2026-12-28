@@ -3284,9 +3284,9 @@
     if (before && hasWords(true)) { document.execCommand("insertParagraph"); }
     if (!after || !hasWords(false)) { return; }
     if (!hasWords(true)) {
-      var empty = document.createElement("p");
+      var words = splittableAt(root, sel.focusNode), empty = words.cloneNode(false);
       empty.appendChild(document.createElement("br"));
-      splittableAt(root, sel.focusNode).before(empty);
+      words.before(empty);
       sel.collapse(empty, 0);
       setTimeout(function () {
         if (!empty.isConnected || /[^\s\u200b]/.test(empty.textContent) || empty.querySelector("img") || empty.contains(sel.focusNode)) { return; }
