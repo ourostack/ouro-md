@@ -2733,14 +2733,19 @@
 
   // Vditor puts the caret where it was after the edit before, or as the document opened. Put it where the text changed.
   function caretAtChange(root, changed) {
-    var text = root.textContent, at = 0, sel = window.getSelection(), front = document.createRange();
+    var text = root.textContent, at = 0, same = 0, sel = window.getSelection(), front = document.createRange();
     if (text === changed) { return; }
     while (at < text.length && text[at] === changed[at]) { at += 1; }
+    while (same < text.length && text[text.length - 1 - same] === changed[changed.length - 1 - same]) { same += 1; }
+    // Text that repeats what's beside it, such as a line end, may have gone in at any of these places.
+    var first = Math.min(at, text.length - same);
     front.selectNodeContents(root);
     if (sel.focusNode && root.contains(sel.focusNode)) {
       front.setEnd(sel.focusNode, sel.focusOffset);
-      if (front.toString().length === at) { return; }
+      var caret = front.toString().length;
+      if (caret >= first && caret <= at) { return; }
     }
+    at = first;
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), node = null, next;
     while ((next = walker.nextNode())) {
       node = next;
