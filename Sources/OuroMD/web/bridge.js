@@ -1518,6 +1518,81 @@
     attempt();
   }
 
+  // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,
+  // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways.
+  var CELL_BAR = "\ufdd0";
+
+  function keepBarsInCells(engine) {
+    var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
+    engine.Md2VditorIRDOM = function (text) {
+      var held = text.replace(/^[ >]*\|.*\\\|.*$/gm, function (row) {
+        return row.replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + CELL_BAR; });
+      });
+      if (held === text) { return read.apply(this, arguments); }
+      var cell = false;
+      return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|\ufdd0/g, function (part) {
+        cell = inCell(part, cell);
+        return part.replace(/\ufdd0/g, cell ? "|" : "\\|");
+      });
+    };
+    engine.SpinVditorIRDOM = function (html) { return redraw.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
+    engine.VditorIRDOM2Md = function (html) { return write.call(this, holdBars(html)).replace(/\ufdd0/g, "\\|"); };
+  }
+
+  // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
+  var CELL_SPACE = "\ufdd1";
+
+  // Lute writes a pasted table's bars as they are when they're in a span.
+  function keepPastedBars(engine) {
+    var show = engine.HTML2VditorIRDOM, write = engine.HTML2Md;
+    engine.HTML2VditorIRDOM = function (html) { return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " "); };
+    engine.HTML2Md = function (html) {
+      // Lute takes that letter for part of a word, and adds invisible spaces to bold beside it.
+      return write.call(this, holdBars(html, true)).replace(/((?:\ufdd1|\| *)[*~]+)\u200b/g, "$1").replace(/\u200b(?=[*~]+(?:\ufdd1| *\|))/g, "")
+        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ");
+    };
+  }
+
+  // Whether what comes after this tag is in a table cell. The document's own HTML can open a cell and never close it,
+  // so the next block ends it too. A pasted cell can hold blocks.
+  function inCell(tag, before, pasted) {
+    if (/^<t[dh][ >]/.test(tag)) { return true; }
+    return before && !(pasted ? /^<\/t[dh]>/ : /^<(?:\/t[dh]|\/?table|li)[ >]|^<[^!][^>]* data-block=/).test(tag);
+  }
+
+  function holdBars(html, pasted) {
+    if (!/<t[dh][ >]/.test(html)) { return html; }
+    var cell = false, code = false, pre = false, slashes = "", tag = "";
+    var inline = /^<(?!\/?(?:address|article|aside|blockquote|br|center|d[dlt]|div|figcaption|figure|footer|h[1-6r]|header|li|main|nav|[ou]l|p|pre|section|t[dhr]|table|tbody|tfoot|thead)\b)/;
+    return html.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[^<]+/g, function (part, at) {
+      if (part[0] === "<") {
+        tag = part;
+        if (/^<t[dh][ >]/.test(part)) { slashes = ""; }
+        cell = inCell(part, cell, pasted);
+        if (/^<\/?code[ >]/.test(part)) { code = part[1] !== "/"; }
+        if (/^<\/?pre[ >]/.test(part)) { pre = part[1] !== "/"; }
+        // A pasted link's address and title and a picture's description end up in the row too.
+        return cell && pasted ? part.replace(/\|/g, CELL_BAR) : part;
+      }
+      // Lute keeps a pasted <pre> as it is, and makes a table that is only there for line numbers into a code block.
+      if (pasted && pre) { return part; }
+      var length = part.length;
+      if (cell) {
+        part = part.replace(/(\\*)\|/g, function (all, own, at) {
+          // A pasted backslash is one of the words, except that code in a cell can't have one in front of a bar.
+          return (!pasted || code) && ((at ? "" : slashes) + own).length % 2 ? all : own + CELL_BAR;
+        });
+      }
+      if (cell && pasted && !code) {
+        if (inline.test(tag)) { part = part.replace(/^(?:[ \n\t\u00a0]|&nbsp;)+/, CELL_SPACE); }
+        if (inline.test(html.slice(at + length, at + length + 12))) { part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)+$/, CELL_SPACE); }
+      }
+      var end = /\\*$/.exec(part)[0];
+      slashes = end.length === part.length ? slashes + end : end;
+      return part;
+    });
+  }
+
   // Lute colours Source mode's text, and leaves some of it out: HTML in a table, a line break's two spaces, most of a
   // code block's first line. What it returns becomes the file, so put each line back as it was given.
   function keepSourceText(engine) {
@@ -1784,7 +1859,8 @@
       after: function () {
         ready = true;
         keepPicturesOutOf(window.Lute);
-        if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); }
+        keepPastedBars(vditor.vditor.lute);
+        if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
         if (state.mode === "sv") { vditor.setValue(state.value, true); }   // Vditor put the text in before this
         applyHeaderFlowPadding();
@@ -2680,14 +2756,31 @@
 
   // Rich text copied from chat, mail and web pages: emoji sent as pictures become
   // characters, a blob: picture (it exists only in the app it came from) becomes
-  // its description, a span's hover title goes, and spaces at the edges of emphasis
+  // its description, a span's hover title goes, Google Docs' bold wrapper goes, and spaces at the edges of emphasis
   // move outside it so Lute doesn't put them inside Markdown's emphasis markers.
   function pasteCleaned(e, dt) {
     if (e.ouroCleaned) { return; }
     var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
     var spaced = false;
-    if (state.mode !== "sv" && !body.querySelector("table")) {
+    // Google Docs puts everything it copies in one <b> that isn't bold, and marks real bold and italic by style alone.
+    var docs = body.querySelector("b[id^='docs-internal-guid']");
+    if (docs) {
+      // Spans side by side share their marks: Markdown doesn't read **one****two** as bold.
+      [["b", function (span) { return /^(bold|[6-9]00)$/.test(span.style.fontWeight) && !span.closest("h1,h2,h3,h4,h5,h6"); }],
+       ["i", function (span) { return span.style.fontStyle === "italic"; }]].forEach(function (style) {
+        docs.querySelectorAll("span").forEach(function (span) {
+          if (span.closest(style[0] + ":not([id^='docs-internal-guid'])") || !style[1](span)) { return; }
+          var mark = document.createElement(style[0]);
+          span.before(mark);
+          while (span && span.nodeName === "SPAN" && style[1](span)) { mark.append(span); span = mark.nextSibling; }
+          if (!mark.textContent.trim()) { mark.replaceWith.apply(mark, mark.childNodes); }
+        });
+      });
+      docs.replaceWith.apply(docs, docs.childNodes);
+    }
+    if (state.mode !== "sv" || body.querySelector("table")) {
       Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
+        if (element.querySelector("table") || (state.mode === "sv" && !element.closest("td,th"))) { return; }
         function edge(node, side) {
           while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
             node = node[side];
@@ -2717,7 +2810,7 @@
         /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
     });
     var titled = body.querySelectorAll("span[title]");
-    if (!pictures.length && !titled.length && !spaced) { return; }
+    if (!pictures.length && !titled.length && !spaced && !docs) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });
@@ -2729,6 +2822,35 @@
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     paste.ouroCleaned = true;
     e.target.dispatchEvent(paste);
+  }
+
+  // Vditor writes a pasted heading's words twice when they're underlined with === or ---, so give it one with #.
+  function pasteHeadings(e, dt) {
+    var text = dt.getData("text/plain");
+    if (state.mode === "sv" || dt.getData("text/html") || !/^[ >]*(=+|-+)[ \t]*$/m.test(text)) { return; }
+    var at = window.getSelection().anchorNode, near = at && (at.nodeType === 1 ? at : at.parentElement);
+    if (near && near.closest("code,[data-type$='-block'],[data-type='yaml-front-matter']")) { return; }
+    var lute = vditor.vditor.lute, page = new DOMParser().parseFromString(lute.Md2VditorIRDOM(text), "text/html").body;
+    var headings = page.querySelectorAll("h1[data-marker='='],h2[data-marker='-']");
+    if (!headings.length) { return; }
+    headings.forEach(function (heading) {
+      var marks = heading.tagName === "H1" ? "# " : "## ", mark = heading.querySelector("[data-type='heading-marker']");
+      mark.remove();
+      heading.querySelectorAll("br").forEach(function (line) { line.replaceWith(" "); });
+      heading.setAttribute("data-marker", "#");
+      var walk = document.createTreeWalker(heading, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) { walk.currentNode.data = walk.currentNode.data.replace(/\s*\n\s*/g, " "); }
+      // At the end of a heading that starts with one, a # would be left out.
+      var end = heading.lastChild;
+      if (end && end.nodeType === 3) { end.data = end.data.replace(/(^|\s)(#+\s*)$/, "$1\\$2"); }
+      mark.textContent = marks;
+      heading.prepend(mark);
+    });
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var clean = new DataTransfer();
+    clean.setData("text/plain", lute.VditorIRDOM2Md(page.innerHTML).replace(/\n+$/, "") + / *$/.exec(text)[0]);
+    e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean }));
   }
 
   // Vditor reads pasted text as a paragraph of its own, and Markdown drops the spaces at a paragraph's ends. Inside a
@@ -2844,8 +2966,7 @@
       plain = lute.HTML2Md(html).trim();
       if (!/\n/.test(plain)) { return null; }
     }
-    // Lute drops the rest of a row after a bar in code, escaped or not.
-    if (/`[^`]*\|[^`]*`/.test(plain) || !blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
+    if (!blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
     // Code ends at as many backticks as it began with, in the same paragraph. On one line, one that isn't code could pair with the next.
     var code = /(`+)(?!`)(?:(?!\n[^\S\n]*\n)[\s\S])*?[^`]\1(?!`)|`+/g;
     if (/\\`/.test(plain) || (plain.match(code) || []).some(function (run) { return /^`+$/.test(run); })) { return null; }
@@ -2872,6 +2993,7 @@
     if (!dt.files || dt.files.length === 0) {
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
+        if (!e.defaultPrevented) { pasteHeadings(e, dt); }
         if (!e.defaultPrevented) { pasteTyped(e, dt); }
         if (!e.defaultPrevented && state.mode !== "sv") { countPaste(); }
       }
