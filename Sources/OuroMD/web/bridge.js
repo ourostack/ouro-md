@@ -2686,7 +2686,7 @@
     if (e.ouroCleaned) { return; }
     var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
     var spaced = false;
-    if (state.mode !== "sv" && !body.querySelector("table")) {
+    if (!body.querySelector("table")) {
       Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
         function edge(node, side) {
           while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
@@ -2793,14 +2793,31 @@
     side.setEnd(range.startContainer, range.startOffset);
     if (edges[1] && (source || side.toString().trim())) {
       insertAtCursor(edges[1]);
-      // At the end of a table cell WebKit types a non-breaking space, and the paste would leave it in the file.
-      var at = sel.anchorNode, end = sel.anchorOffset;
-      if (at && at.nodeType === 3 && /\u00a0+$/.test(at.data.slice(0, end))) {
-        at.data = at.data.slice(0, end).replace(/\u00a0+$/, function (s) { return " ".repeat(s.length); }) + at.data.slice(end);
-        sel.collapse(at, end);
-      }
+      breakableSpaces();
     }
-    if (edges[2]) { setTimeout(function () { insertAtCursor(edges[2]); }, 0); }
+    if (edges[2]) {
+      setTimeout(function () {
+        insertAtCursor(edges[2]);
+        // At the very end of a cell a plain space would be dropped, and the next word typed would join on.
+        var cell = sel.anchorNode && sel.anchorNode.nodeType === 3 && sel.anchorNode.parentElement.closest("td,th");
+        if (!cell || source) { return; }
+        var rest = document.createRange();
+        rest.selectNodeContents(cell);
+        rest.setStart(sel.anchorNode, sel.anchorOffset);
+        if (rest.toString().trim() && breakableSpaces()) {
+          vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        }
+      }, 0);
+    }
+  }
+
+  // At the edge of formatted text or of a table cell WebKit types a non-breaking space, which would stay in the file.
+  function breakableSpaces() {
+    var sel = window.getSelection(), at = sel.anchorNode, end = sel.anchorOffset;
+    if (!at || at.nodeType !== 3 || !/\u00a0+$/.test(at.data.slice(0, end))) { return false; }
+    at.data = at.data.slice(0, end).replace(/\u00a0+$/, function (s) { return " ".repeat(s.length); }) + at.data.slice(end);
+    sel.collapse(at, end);
+    return true;
   }
 
   // Vditor stops halfway through a paste over words that end in inline code: it's on the page, but never reported.
@@ -2836,7 +2853,7 @@
   // hold, such as a list, code or rows from a spreadsheet, which Vditor puts below the table.
   function linesForCell(text, html) {
     var lute = vditor.vditor.lute, plain = text.replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, "");
-    if (!/\n/.test(plain) || /\t/.test(plain)) { return null; }
+    if (!/\n/.test(plain)) { return null; }
     if (html) {
       var body = new DOMParser().parseFromString(html, "text/html").body;
       if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
@@ -2850,8 +2867,9 @@
     var code = /(`+)(?!`)(?:(?!\n[^\S\n]*\n)[\s\S])*?[^`]\1(?!`)|`+/g;
     if (/\\`/.test(plain) || (plain.match(code) || []).some(function (run) { return /^`+$/.test(run); })) { return null; }
     // A line end inside bold text or a link would split the row, a bar would start a new column, and typing two spaces
-    // together puts a non-breaking one in the file. Lute keeps the backslash of a bar in a link's address.
-    return plain.trim().replace(code, function (run) { return run.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/ {2,}/g, " ")
+    // together puts a non-breaking one in the file. A tab can't make a column there, so it's a space between two words.
+    // Lute keeps the backslash of a bar in a link's address.
+    return plain.trim().replace(code, function (run) { return run.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/[ \t]+/g, " ")
       .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, "\\|");
   }
 
