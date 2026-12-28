@@ -1541,10 +1541,14 @@
   // Lute takes a "---" that opens the text for front matter even when nothing closes it, and so takes in all the text.
   // One space in front keeps it a rule. Lute drops the space again.
   function withOpeningRule(text) {
-    var before = /^(?:[ \t]*\r?\n)*(?=---(?!-))/.exec(text);
+    var before = /^(?:[ \t]*(?:\r\n?|\n))*(?=---(?!-))/.exec(text);
     if (!before) { return text; }
-    var rest = text.slice(before[0].length);
-    return /\n---[ \t\u2038]*\r?(?:\n|$)/.test(rest) ? text : before[0] + " " + rest;
+    var lines = text.slice(before[0].length).split(/\r\n?|\n/);
+    // No line of front matter starts with a code fence, so a "---" in a code block closes nothing.
+    for (var i = 1; i < lines.length && !/^(?:```|~~~)/.test(lines[i]); i++) {
+      if (/^---[ \t\u2038]*$/.test(lines[i])) { return text; }
+    }
+    return before[0] + " " + text.slice(before[0].length);
   }
 
   function keepOpeningRules(engine) {
@@ -1552,6 +1556,11 @@
       var read = engine[name];
       engine[name] = function (text) { return read.call(this, withOpeningRule(text)); };
     });
+    // Editing a link's address draws the whole page again, by way of its Markdown. There, "***" is only ever a rule.
+    var redraw = engine.SpinVditorIRDOM;
+    engine.SpinVditorIRDOM = function (html) {
+      return redraw.call(this, html.replace(/^\s*<hr\b[^>]*>/, '<p data-block="0">***</p>'));
+    };
   }
 
   // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,

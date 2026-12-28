@@ -102,6 +102,27 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    /// The editor draws the whole page again when a link's address is edited.
+    func testAnOpeningRuleStaysOneWhenALinksAddressIsEdited() async throws {
+        let markdown = "---\n\n```text\n---\n```\n\nBoat harbour here\n\n[id]: https://example.com/a"
+        _ = try await paste("x", in: markdown, at: "harbour")
+        let edited = try await web.callAsyncJavaScript("""
+        const walk = document.createTreeWalker(document.querySelector('.vditor-ir .vditor-reset'), NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) {
+          const at = walk.currentNode.data.indexOf('example.com/a');
+          if (at < 0) continue;
+          getSelection().collapse(walk.currentNode, at + 'example.com/a'.length);
+          document.execCommand('insertText', false, 'b');
+          await new Promise(done => setTimeout(done, 1200));
+          return window.ouro.getValue();
+        }
+        return null;
+        """, contentWorld: .page) as? String
+        let text = try XCTUnwrap(edited)
+        XCTAssertTrue(text.hasPrefix("---\n\n```text\n---\n```\n\nBoat xharbour here\n"), text)
+        XCTAssertTrue(text.contains("[id]: https://example.com/ab"), text)
+    }
+
     func testPropertiesAtTheTopStayProperties() async throws {
         let edited = try await paste("x", in: "---\ntitle: Boat\n---\n\nHarbour here", at: "Harbour")
         XCTAssertEqual(edited, "---\ntitle: Boat\n---\nxHarbour here")
