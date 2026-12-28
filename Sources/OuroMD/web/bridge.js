@@ -1882,7 +1882,9 @@
         keepPastedBars(vditor.vditor.lute);
         if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
-        if (state.mode === "sv") { vditor.setValue(state.value, true); }   // Vditor put the text in before this
+        if (state.mode === "sv" || /^[ >]*\|.*\\\|.*$/m.test(state.value)) {
+          vditor.setValue(state.value, true);   // Vditor read the text before these guards were in place
+        }
         applyHeaderFlowPadding();
         keepPreviewEndInView();
         attachImageHandlers();
