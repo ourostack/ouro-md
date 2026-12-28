@@ -196,10 +196,16 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
 
     /// ourostack/ouro-md#376: with the cursor at the end, the preview wasn't redrawn at all.
     func testAnotherProgramsLineReachesThePreviewWithTheCursorAtTheEnd() async throws {
-        // Below a blank line the cursor is on the typing side itself, which is what went wrong.
-        model.bridge?.setMarkdown(text + "\n")
-        try await Task.sleep(for: .milliseconds(500))
         try await putCursorAtTheEnd()
+        // Below a blank line Cmd-Down leaves the cursor on the typing side itself, which is what went wrong.
+        let places = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), selection = getSelection();
+          selection.collapse(side, side.childNodes.length);
+          return selection.focusNode === side ? selection.focusOffset : 0;
+        })()
+        """) as? Int ?? 0
+        XCTAssertGreaterThan(places, 1, "the cursor is on the typing side itself, past where the new text's one piece ends")
         model.bridge?.reloadMarkdown(text + "\nLantern by another program.\n")
         var shown: [Double] = []
         for _ in 0..<60 where shown.first ?? 0 == 0 {
