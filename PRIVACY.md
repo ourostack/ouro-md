@@ -14,12 +14,19 @@ If you opt in, Ouro MD sends:
 - Document save/open/rename/reload success or failure events with coarse codes
   such as `manual`, `autosave`, `write_failed`, `editor_not_ready`,
   `collision`, or `keep_edits`.
+- Welcome document shown, and links from one document to another opened or failed.
+- Files that another app changed, deleted or restored while they were open, and
+  how a conflict was resolved.
+- Edits from another app or an assistant, such as Shortcuts or Siri, applied or
+  refused.
+- Print completed, cancelled or failed events.
+- Document controls that could not be prepared.
 - Folder open events.
 - Writing Tools session start and end events (never the text being rewritten).
-- Export success/failure events with the export format.
+- Export success, cancel or failure events with the export format.
 - Editor web-view crash recovery events.
-- App version, bundle id, macOS version, architecture, and an anonymous install
-  id stored in local preferences.
+- The time of each event, app version, bundle id, macOS version, architecture, and
+  an anonymous install id stored in local preferences.
 
 Representative dogfood events include `ouro_md_app_launched`,
 `ouro_md_update_check_completed`, `ouro_md_document_opened`,
