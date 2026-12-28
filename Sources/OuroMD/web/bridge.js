@@ -1822,7 +1822,13 @@
   // Vditor has no live mode switch; recreate while preserving content.
   function rebuild() {
     if (vditor) {
-      try { state.value = state.given = currentText(); } catch (e) { /* ignore */ }
+      try {
+        var text = currentText();
+        // Undone edits may have been saved in the normal view's version meanwhile, so have the file written again.
+        var saved = text === state.given && text !== state.value;
+        state.value = state.given = text;
+        if (saved) { setDirty(true); }
+      } catch (e) { /* ignore */ }
       try { vditor.destroy(); } catch (e) { /* ignore */ }
       vditor = null;
     }
@@ -1842,6 +1848,8 @@
     el.addEventListener("paste", onTransfer, true);
     el.addEventListener("drop", onTransfer, true);
     el.addEventListener("input", plainSpaceBeforeWord, true);
+    el.addEventListener("mousedown", caretMoved, true);
+    el.addEventListener("keydown", caretMoved, true);
     // Mute the text selection when focus leaves the editor for the sidebar /
     // app chrome (the window-inactive case is handled in CSS via :window-inactive).
     // relatedTarget inside #editor means focus only moved between blocks — ignore.
@@ -2848,10 +2856,13 @@
   // Runs before Vditor reads the page. Until a word follows, the space has to stay non-breaking, or Vditor drops it.
   // One typed on purpose, with Option-Space, stays.
   function plainSpaceBeforeWord(e) {
-    if (state.mode === "sv" || e.isComposing) { return; }
+    if (state.mode === "sv" || /^(insert|delete)Composition/.test(e.inputType)) { return; }
     var word = /^insert(Text|FromComposition)$/.test(e.inputType) && e.data || "";
     if (afterPlainSpace && /^\S/.test(word) && caretCell()) { breakableSpaces(word); }
     afterPlainSpace = word === " ";
+  }
+  function caretMoved(e) {
+    if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) { afterPlainSpace = false; }
   }
 
   // Vditor stops halfway through a paste over words that end in inline code: it's on the page, but never reported.
