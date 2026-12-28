@@ -4,6 +4,7 @@ import WebKit
 import XCTest
 @testable import OuroMD
 
+/// ourostack/ouro-md#359 and #361
 @MainActor
 final class PasteTableAndFormattingTests: XCTestCase {
     private var file: URL!
@@ -87,6 +88,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(three), ["Boat", "Colour", "Swift", "one<br />two<br />three"])
         let end = try await paste("one\ntwo", in: table, at: "Swift", after: 5)
         XCTAssertEqual(cells(end), ["Boat", "Colour", "Swiftone<br />two", "Green"])
+        let copied = try await paste("one\ntwo\n", html: "<p>one</p><p>two</p>", in: table, at: "Green")
+        XCTAssertEqual(cells(copied), ["Boat", "Colour", "Swift", "one<br />twoGreen"], "copied from a web page, with a line end after it")
     }
 
     func testSpreadsheetPastesKeepTheirExistingBehavior() async throws {
@@ -106,6 +109,10 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(both, "The **mine** first line.")
         let italic = try await paste(" mine ", html: "<i> mine </i>", in: "Thefirst line.", at: "first")
         XCTAssertEqual(italic, "The *mine* first line.")
+        let struck = try await paste("mine ", html: "<s>mine </s>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(struck, "The~~mine~~ first line.")
+        let unbroken = try await paste("mine ", html: "<b>mine&nbsp;</b>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(unbroken, "The**mine** first line.")
         let nested = try await paste(" mine ", html: "<b><i> mine </i></b>", in: "Thefirst line.", at: "first")
         XCTAssertEqual(nested, "The ***mine*** first line.")
         let wrapped = try await paste(" mine ", html: "<b><span> mine </span></b>", in: "Thefirst line.", at: "first")

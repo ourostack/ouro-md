@@ -2248,23 +2248,23 @@
     var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
     var spaced = false;
     if (state.mode !== "sv" && !body.querySelector("table")) {
-      Array.from(body.querySelectorAll("b,strong,i,em")).reverse().forEach(function (element) {
+      Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
         function edge(node, side) {
-          while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM)$/.test(node.tagName)) {
+          while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
             node = node[side];
           }
           return node;
         }
         var first = edge(element.firstChild, "firstChild"), last = edge(element.lastChild, "lastChild");
-        var leading = first && first.nodeType === 3 && /^[ \t\r\n]+/.exec(first.data);
-        var trailing = last && last.nodeType === 3 && /[ \t\r\n]+$/.exec(last.data);
+        var leading = first && first.nodeType === 3 && /^\s+/.exec(first.data);
+        var trailing = last && last.nodeType === 3 && /\s+$/.exec(last.data);
         if (leading) {
           first.data = first.data.slice(leading[0].length);
           element.before(document.createTextNode(leading[0]));
           spaced = true;
         }
         if (trailing) {
-          var suffix = first === last ? /[ \t\r\n]+$/.exec(last.data) : trailing;
+          var suffix = first === last ? /\s+$/.exec(last.data) : trailing;
           if (suffix) {
             last.data = last.data.slice(0, -suffix[0].length);
             element.after(document.createTextNode(suffix[0]));
@@ -2311,10 +2311,11 @@
       insertAtCursor(inCode ? text.replace(/\s*\n\s*/g, " ") : text);
       return;
     }
-    if (!source && /^(TD|TH)$/.test(line.tagName) && !html && !/\t/.test(text) && /[\r\n]/.test(text)) {
+    // Lines pasted into a table cell stay in it. Cells copied from a spreadsheet make rows of their own.
+    if (!source && /^(TD|TH)$/.test(line.tagName) && !/<table/i.test(html) && !/\t/.test(text) && /[\r\n]/.test(text.trim())) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      insertAtCursor(text.replace(/\r\n?/g, "\n"));
+      insertAtCursor(text.replace(/\r\n?/g, "\n").replace(/^\n+|\n+$/g, ""));
       return;
     }
     var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
