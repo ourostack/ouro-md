@@ -2731,8 +2731,8 @@
     window.getSelection().collapse(line.firstChild, 1);
   }
 
-  // Vditor notes where the caret was before the first edit only for a key press, so after undoing a first paste it goes
-  // to the top. The first text that differs is where the edit was.
+  // For the document as it was opened, Vditor remembers the caret from just after opening, so undoing a first paste would
+  // take it there. The first text that differs is where the edit was.
   function caretAtFirstDifference(root, changed) {
     var text = root.textContent, at = 0, walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), node = null, next;
     while (at < text.length && text[at] === changed[at]) { at += 1; }
@@ -3639,7 +3639,7 @@
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
         var root = editingSurface(), changed = root.textContent;
         vditor.vditor.undo.undo(vditor.vditor);
-        if (undoState.lastText.indexOf("<wbr>") < 0) { caretAtFirstDifference(root, changed); }
+        if (undoState.undoStack.length < 2) { caretAtFirstDifference(root, changed); }
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
         setDirty(true);

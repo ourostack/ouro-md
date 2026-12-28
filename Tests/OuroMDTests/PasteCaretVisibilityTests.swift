@@ -94,6 +94,48 @@ final class PasteCaretVisibilityTests: XCTestCase {
         XCTAssertTrue(text.hasSuffix("\n\nzebra\n"), text)
     }
 
+    func testUndoingAFirstPasteReturnsToWhereItWas() async throws {
+        for mode in ["ir", "sv"] {
+            let text = (1...40).map { "Paragraph \($0)." }.joined(separator: "\n\n") + "\n"
+            let (_, web, close) = try await editor(mode: mode, text: text)
+            defer { close() }
+            // Vditor notes the opened document, and the cursor in it, 0.8 seconds after opening.
+            _ = try await web.evaluateJavaScript("""
+            (() => {
+              const inner = window.__ouroEditor.vditor, root = inner[inner.currentMode].element;
+              root.focus(); getSelection().collapse(root, 0);
+              return 1;
+            })()
+            """)
+            try await Task.sleep(for: .seconds(1.2))
+            try await select("Paragraph 40.", in: web, words: false)
+            try pasteboard("\n\nharbour\n\nzebra")
+            XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
+            try await waitForText(web, present: true)
+            try await Task.sleep(for: .seconds(1.2))
+            _ = try await web.evaluateJavaScript("""
+            (() => {
+              const inner = window.__ouroEditor.vditor;
+              document.scrollingElement.scrollTop = 0; inner[inner.currentMode].element.scrollTop = 0;
+              window.ouro.undo();
+              return 1;
+            })()
+            """)
+            try await waitForText(web, present: false)
+            var top = -1.0
+            for _ in 0..<40 where !(52...620).contains(top) {
+                try await Task.sleep(for: .milliseconds(50))
+                top = try await web.evaluateJavaScript("getSelection().getRangeAt(0).getBoundingClientRect().top") as? Double ?? -1
+            }
+            XCTAssertTrue((52...620).contains(top), "\(mode): the window shows the cursor: \(top)")
+            _ = try await web.evaluateJavaScript("document.execCommand('insertText', false, 'walrus'); 1")
+            try await Task.sleep(for: .milliseconds(400))
+            let typed = try await value(of: web).trimmingCharacters(in: .newlines)
+            XCTAssertTrue(typed.hasSuffix("Paragraph 40.walrus"), "\(mode): \(typed.suffix(60))")
+            XCTAssertTrue(typed.hasPrefix("Paragraph 1.\n"), "\(mode): \(typed.prefix(40))")
+        }
+    }
+
     private func pasteboard(_ text: String) throws {
         NSPasteboard.general.clearContents()
         XCTAssertTrue(NSPasteboard.general.setString(text, forType: .string))
