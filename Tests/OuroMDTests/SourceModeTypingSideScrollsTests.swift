@@ -196,16 +196,14 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
 
     /// ourostack/ouro-md#376: with the cursor at the end, the preview wasn't redrawn at all.
     func testAnotherProgramsLineReachesThePreviewWithTheCursorAtTheEnd() async throws {
-        // Coming from the normal view, the typing side holds a piece for each paragraph. Replacing the text leaves one.
-        model.setMode("ir")
-        try await Task.sleep(for: .milliseconds(500))
-        model.setMode("sv")
+        try await putCursorAtTheEnd()
+        // Typing splits the typing side into a piece for each paragraph. Replacing the text leaves one.
+        NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "Harbor")
         for _ in 0..<100 {
-            if try await web.evaluateJavaScript("(document.querySelector('.vditor-sv')?.childNodes.length ?? 0) > 50") as? Bool == true { break }
+            if try await web.evaluateJavaScript("document.querySelector('.vditor-sv').childNodes.length > 50") as? Bool == true { break }
             try await Task.sleep(for: .milliseconds(50))
         }
         try await Task.sleep(for: .milliseconds(300))
-        try await putCursorAtTheEnd()
         // Below a blank line Cmd-Down leaves the cursor on the typing side itself, which is what went wrong.
         let places = try await web.evaluateJavaScript("""
         (() => {
