@@ -569,4 +569,59 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             XCTAssertEqual(now, expected, "\(command) over \(words.debugDescription)")
         }
     }
+
+    /// ourostack/ouro-md#387: the line end must also survive Delete after an earlier edit.
+    func testDeletingFirstWordAfterEditingKeepsParagraphBreak() async throws {
+        let text = "Title.\n\nFirst line.\n\nMore below.\n\nLast words\n"
+        model.bridge?.setMarkdown(text)
+        var value = ""
+        for _ in 0..<100 {
+            value = try await web.evaluateJavaScript("window.__ouroEditor.getValue()") as? String ?? ""
+            if value.trimmingCharacters(in: .newlines) == text.trimmingCharacters(in: .newlines) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(value.trimmingCharacters(in: .newlines), text.trimmingCharacters(in: .newlines))
+        XCTAssertTrue(window.makeFirstResponder(web))
+        let atEnd = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const at = walk.currentNode.data.indexOf('Last words');
+            if (at >= 0) { side.focus(); getSelection().collapse(walk.currentNode, at + 'Last words'.length); return true; }
+          }
+          return false;
+        })()
+        """) as? Bool
+        XCTAssertEqual(atEnd, true)
+        NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "X")
+        for _ in 0..<100 {
+            value = try await web.evaluateJavaScript("window.__ouroEditor.getValue()") as? String ?? ""
+            if value.contains("Last wordsX") { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(value.contains("Last wordsX"), value)
+
+        let selected = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const at = walk.currentNode.data.indexOf('First');
+            if (at >= 0) { getSelection().setBaseAndExtent(walk.currentNode, at, walk.currentNode, at + 5); return true; }
+          }
+          return false;
+        })()
+        """) as? Bool
+        XCTAssertEqual(selected, true)
+        let delete = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: window.windowNumber, context: nil,
+                                                    characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}",
+                                                    isARepeat: false, keyCode: 51))
+        window.sendEvent(delete)
+        for _ in 0..<100 {
+            value = try await web.evaluateJavaScript("window.__ouroEditor.getValue()") as? String ?? ""
+            if !value.contains("First") { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(value.trimmingCharacters(in: .newlines), "Title.\n\n line.\n\nMore below.\n\nLast wordsX")
+    }
 }
