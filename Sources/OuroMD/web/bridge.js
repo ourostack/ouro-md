@@ -154,7 +154,9 @@
     if (e.target.isContentEditable) { countEdit(); }
   }
 
+  var edits = 0;
   function countEdit() {
+    edits += 1;
     typedSinceRead = true;
     if (!dirty) { postTyping(); }
   }
@@ -2539,7 +2541,10 @@
     var line = node && node.closest(source ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");
     // The editor itself is a <pre>, so only a code block inside the line counts, such as one in a list.
     if (!line || !line.contains(range.endContainer) || (!source && line.contains(node.closest("pre")))) { return; }
-    var inCode = !source && line.contains(node.closest("code"));
+    // Selected from its first letter, code starts in the hidden backtick in front of it.
+    var end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+    var code = node.closest("code") || (node.closest(".vditor-ir__marker") && end.closest("code"));
+    var inCode = !source && !!code && line.contains(code) && (code.contains(node) || code.parentElement === node.parentElement);
     if (inCode || /^ +$/.test(text)) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -2565,9 +2570,21 @@
         (/ [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : ""));
       return;
     }
+    // Several blocks go below the line, where only the space behind them counts.
+    if (!source && !isOneParagraph(text, html)) {
+      var behind = / +$/.exec(text);
+      if (behind && endsInWords(text, html)) {
+        setTimeout(function () {
+          // Vditor makes a code block, spaces and all, of what an editor such as Xcode copies as paragraphs.
+          var caret = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+          if (caret && !caret.closest('[data-type="code-block"]')) { insertAtCursor(behind[0]); }
+        }, 0);
+      }
+      return;
+    }
     var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
     // Source mode keeps plain text as it is.
-    if (!edges || !(edges[1] || edges[2]) || (source ? !html : !isOneParagraph(text, html))) { return; }
+    if (!edges || !(edges[1] || edges[2]) || (source && !html)) { return; }
     var side = document.createRange();
     side.selectNodeContents(line);
     side.setEnd(range.startContainer, range.startOffset);
@@ -2583,10 +2600,29 @@
     if (edges[2]) { setTimeout(function () { insertAtCursor(edges[2]); }, 0); }
   }
 
+  // Vditor stops halfway through a paste over words that end in inline code: it's on the page, but never reported.
+  function countPaste() {
+    var page = vditor.vditor.ir.element, before = page.textContent, seen = edits;
+    setTimeout(function () {
+      if (edits === seen && page.textContent !== before) { page.dispatchEvent(new InputEvent("input", { bubbles: true })); }
+    }, 0);
+  }
+
   function isOneParagraph(text, html) {
-    var lute = vditor.vditor.lute;
-    var blocks = blocksOf(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text));
+    var blocks = pastedBlocks(text, html);
     return blocks.length === 1 && blocks[0].tagName === "P";
+  }
+
+  // Whether the last thing pasted is a paragraph, a heading or a list item, which a space behind it belongs to.
+  function endsInWords(text, html) {
+    var last = pastedBlocks(text, html).pop();
+    while (last && /^(UL|OL|LI|BLOCKQUOTE)$/.test(last.tagName) && last.lastElementChild && /^(UL|OL|LI|BLOCKQUOTE|P)$/.test(last.lastElementChild.tagName)) { last = last.lastElementChild; }
+    return !!last && /^(P|LI|H[1-6])$/.test(last.tagName);
+  }
+
+  function pastedBlocks(text, html) {
+    var lute = vditor.vditor.lute;
+    return blocksOf(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text));
   }
 
   function blocksOf(html) {
@@ -2634,6 +2670,7 @@
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteTyped(e, dt); }
+        if (!e.defaultPrevented && state.mode !== "sv") { countPaste(); }
       }
       return;
     }
