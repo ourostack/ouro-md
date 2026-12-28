@@ -2941,6 +2941,25 @@
   }
 
   // Vditor writes a pasted heading's words twice when they're underlined with === or ---, so give it one with #.
+  // Vditor reads what's pasted as a document of its own, where a first line of --- starts front matter. Only a
+  // document's own first lines can be that, so anywhere else the rule is written as ***.
+  function pasteRule(e, dt) {
+    var html = dt.getData("text/html"), text = html ? vditor.vditor.lute.HTML2Md(html) : dt.getData("text/plain");
+    var rule = /^((?:\s*\n)? {0,3})---(?=[^\S\n]*\n\s*\S)/, sel = window.getSelection(), root = editingSurface();
+    if (state.mode === "sv" || !rule.test(text) || !sel.rangeCount || !root.contains(sel.focusNode)) { return; }
+    var range = sel.getRangeAt(0), at = range.startContainer, near = at.nodeType === 1 ? at : at.parentElement;
+    if (near.closest("code,[data-type$='-block'],[data-type='yaml-front-matter']")) { return; }
+    var ahead = document.createRange();
+    ahead.selectNodeContents(root);
+    ahead.setEnd(at, range.startOffset);
+    if (!/[^\s\u200b]/.test(ahead.toString()) && /^\s*---[^\S\n]*\n(?:[\s\S]*\n)?---[^\S\n]*(?:\n|$)/.test(text)) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var clean = new DataTransfer();
+    clean.setData("text/plain", text.replace(rule, "$1***"));
+    e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean }));
+  }
+
   function pasteHeadings(e, dt) {
     var text = dt.getData("text/plain");
     if (state.mode === "sv" || dt.getData("text/html") || !/^[ >]*(=+|-+)[ \t]*$/m.test(text)) { return; }
@@ -3160,9 +3179,10 @@
     if (!dt.files || dt.files.length === 0) {
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
+        if (!e.defaultPrevented) { pasteRule(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
         if (!e.defaultPrevented) { pasteTyped(e, dt); }
-        if (!e.defaultPrevented && state.mode !== "sv") { keepAfterList(dt); countPaste(); }
+        if (!e.defaultPrevented && state.mode !== "sv") { makeRoom(dt); keepAfterList(dt); countPaste(); }
       }
       return;
     }
@@ -3202,17 +3222,25 @@
       return;
     }
     if (!sel.isCollapsed) { document.execCommand("delete"); }
-    if (state.mode !== "sv") { splitParagraph(root, text); }
+    if (state.mode !== "sv") { splitParagraph(root, text, ""); }
     var at = window.getSelection().focusNode;
     var plain = new DataTransfer();
     plain.setData("text/plain", text);
     (at.nodeType === 1 ? at : at.parentElement).dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: plain }));
   }
 
+  function makeRoom(dt) {
+    var text = dt.getData("text/plain"), html = dt.getData("text/html"), sel = window.getSelection(), root = editingSurface();
+    var at = sel.rangeCount && sel.getRangeAt(0).startContainer, line = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
+    if (!state.editable || !line || line.parentElement !== root || !(text || html) || isOneParagraph(text, html)) { return; }
+    if (!sel.isCollapsed) { document.execCommand("delete"); }
+    splitParagraph(root, text, html);
+  }
+
   // Vditor puts several blocks below the paragraph they're pasted into, so the words behind the caret go below them
   // first. It puts a single paragraph in among the words there and drops the line ends around it.
-  function splitParagraph(root, text) {
-    var sel = window.getSelection(), single = isOneParagraph(text, "");
+  function splitParagraph(root, text, html) {
+    var sel = window.getSelection(), single = isOneParagraph(text, html);
     function paragraph() {
       var at = sel.focusNode, found = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
       return found && found.parentElement === root ? found : null;
