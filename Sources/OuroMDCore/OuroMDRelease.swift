@@ -9,6 +9,7 @@ public enum OuroMDRelease {
     public static let releaseDate = "2026-12-28"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "In Source mode, the preview shows what another app adds to the file while your cursor is at the end, and the line you type below a new picture.",
         "Clicking a heading in the outline puts the cursor there too, so you type where you are looking. In Source mode, both sides move to it.",
         "Clicking outside the text no longer scrolls you back to where you were typing.",
         "A paste over the first word of inline code is saved, and several pasted paragraphs or list items keep the space at their end.",

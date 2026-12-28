@@ -196,6 +196,9 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
 
     /// ourostack/ouro-md#376: with the cursor at the end, the preview wasn't redrawn at all.
     func testAnotherProgramsLineReachesThePreviewWithTheCursorAtTheEnd() async throws {
+        // Below a blank line the cursor is on the typing side itself, which is what went wrong.
+        model.bridge?.setMarkdown(text + "\n")
+        try await Task.sleep(for: .milliseconds(500))
         try await putCursorAtTheEnd()
         model.bridge?.reloadMarkdown(text + "\nLantern by another program.\n")
         var shown: [Double] = []
@@ -209,12 +212,21 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
     /// ourostack/ouro-md#350: a picture gets its height only once it has loaded, after the preview was put at its end.
     func testThePreviewShowsWhatYouTypeBelowAPicture() async throws {
         try await putCursorAtTheEnd()
-        let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 20, pixelsHigh: 400, bitsPerSample: 8, samplesPerPixel: 4,
-                                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-        let picture = try XCTUnwrap(image.representation(using: .png, properties: [:])).base64EncodedString()
-        NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "![boat](data:image/png;base64,\(picture)) Lantern")
+        func picture(_ height: Int) throws -> String {
+            let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 20, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            return "data:image/png;base64," + (try XCTUnwrap(image.representation(using: .png, properties: [:])).base64EncodedString())
+        }
+        NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "![boat](\(try picture(1))) Lantern")
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(50))
+            if try await lineInPreview("Lantern").first ?? 0 > 0 { break }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        // Stands in for a picture that takes a while: its height arrives after the preview was redrawn.
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-preview img').src = '\(try picture(400))'; 1")
         for _ in 0..<100 {
-            if try await web.evaluateJavaScript("[...document.querySelectorAll('.vditor-preview img')].some(i => i.offsetHeight > 300)") as? Bool == true { break }
+            if try await web.evaluateJavaScript("document.querySelector('.vditor-preview img').offsetHeight > 300") as? Bool == true { break }
             try await Task.sleep(for: .milliseconds(50))
         }
         try await Task.sleep(for: .milliseconds(300))
