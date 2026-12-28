@@ -123,6 +123,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertTrue(text.contains("[id]: https://example.com/ab"), text)
     }
 
+    func testTwoRulesDoNotBecomeProperties() async throws {
+        let edited = try await paste("x", in: "***\n\nBoat harbour here\n\n***\n\nAfter", at: "harbour")
+        XCTAssertEqual(edited, "***\n\nBoat xharbour here\n\n---\n\nAfter")
+    }
+
     func testPropertiesAtTheTopStayProperties() async throws {
         // Properties can hold a code block, or a name that starts like one.
         for more in ["", "~~~notes: Calm\n", "steps: |\n  ```js\n  go\n  ```\n"] {

@@ -1544,16 +1544,12 @@
     var before = /^(?:[ \t]*(?:\r\n?|\n))*(?=---(?!-))/.exec(text);
     if (!before) { return text; }
     var lines = text.slice(before[0].length).split(/\r\n?|\n/);
-    // A "---" in a code block closes nothing. Properties can hold a code block too, but only an indented one.
-    for (var i = 1, fence = ""; i < lines.length; i++) {
-      if (/^---\s*\u2038?\s*$/.test(lines[i])) {
-        if (fence) { break; }
-        return text;
-      }
-      var mark = /^( {0,3})(`{3,}(?=[^`]*$)|~{3,}(?=[^:]*$))(.*)$/.exec(lines[i]);
-      if (!mark) { continue; }
-      if (!mark[1]) { break; }
-      if (!fence) { fence = mark[2]; } else if (mark[2].indexOf(fence) === 0 && !mark[3].trim()) { fence = ""; }
+    // A "---" in a code block closes nothing. A property's own lines of text can show a code block, always indented.
+    for (var i = 1, inProperty = false; i < lines.length; i++) {
+      if (/^---\s*\u2038?\s*$/.test(lines[i])) { return text; }
+      if (/^\S.*:\s+[|>][-+\d]*\s*$/.test(lines[i])) { inProperty = true; }
+      var fence = /^( {0,3})(?:```[^`]*$|~~~(?!\S*:(?:\s|$)))/.exec(lines[i]);
+      if (fence && !(fence[1] && inProperty)) { break; }
     }
     return before[0] + " " + text.slice(before[0].length);
   }
@@ -1567,6 +1563,12 @@
     var redraw = engine.SpinVditorIRDOM;
     engine.SpinVditorIRDOM = function (html) {
       return redraw.call(this, html.replace(/^\s*<hr\b[^>]*>/, '<p data-block="0">***</p>'));
+    };
+    // Lute writes every rule as "---", so a second one further down would make properties of the text between them.
+    var write = engine.VditorIRDOM2Md;
+    engine.VditorIRDOM2Md = function (html) {
+      var text = write.call(this, html);
+      return /^\s*<hr\b/.test(html) && withOpeningRule(text) === text ? text.replace(/^(\s*)---/, "$1***") : text;
     };
   }
 
