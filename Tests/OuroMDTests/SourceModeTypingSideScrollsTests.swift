@@ -469,7 +469,7 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
     func testDeletingAtALinesStartKeepsTheLineEndAboveIt() async throws {
         let text = "# Title\n\nFirst line.\n\nSecond one.\n"
         for (words, command, expected) in [("First", "delete", "# Title\n\n line.\n\nSecond one."),
-                                           ("First", "forwardDelete", "# Title\n\n line.\n\nSecond one."),
+                                           ("Second", "insertText", "# Title\n\nFirst line.\n\n  one."),
                                            ("Second", "delete", "# Title\n\nFirst line.\n\n one."),
                                            ("First line.\n\nSecond", "delete", "# Title\n\n one."),
                                            ("", "delete", "# Title\n\nFirst line.\nSecond one.")] {
@@ -491,7 +491,7 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             } else {
               getSelection().collapse(...find('Second'));
             }
-            document.execCommand(command);
+            document.execCommand(command, false, ' ');
             return window.__ouroEditor.getValue().trimEnd();
             """, arguments: ["words": words, "command": command], contentWorld: .page) as? String
             XCTAssertEqual(now, expected, "\(command) over \(words.debugDescription)")
