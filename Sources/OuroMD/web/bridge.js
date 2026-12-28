@@ -1866,6 +1866,7 @@
         applyHeaderFlowPadding();
         keepPreviewEndInView();
         attachImageHandlers();
+        installPasteCaretReveal();
         installEditorQOL();
         installWritingToolsGuard();
         countEditsVditorMakes();
@@ -2606,8 +2607,9 @@
 
   // Calls back once the editor's DOM has been quiet briefly, so Vditor has
   // finished inserting and re-rendering.
-  function afterEditorSettles(callback) {
-    var root = changeRoot(), done = false, quiet = null, cap = null, observer = null;
+  function afterEditorSettles(callback, root) {
+    root = root || changeRoot();
+    var done = false, quiet = null, cap = null, observer = null;
     var finish = function () {
       if (done) { return; }
       done = true;
@@ -2622,6 +2624,35 @@
     }
     cap = setTimeout(finish, 1500);
     kick();
+  }
+
+  function editingSurface() {
+    var inner = vditor && vditor.vditor;
+    return inner && inner[inner.currentMode] && inner[inner.currentMode].element;
+  }
+
+  // Vditor inserts and restores text itself, so WebKit does not scroll to the resulting caret as it does for typing.
+  function revealCaret(root) {
+    var selection = window.getSelection();
+    if (!root || root !== editingSurface() || !root.contains(document.activeElement) ||
+        !selection || !selection.isCollapsed || !selection.rangeCount || !root.contains(selection.focusNode)) { return; }
+    var caret = selection.getRangeAt(0).getBoundingClientRect();
+    if (!caret.height) { return; }
+    var scroller = pageScroller(), bounds = state.mode === "sv" ? scroller.getBoundingClientRect() : null;
+    var top = Math.max(editorViewportTop(), bounds ? bounds.top : 0);
+    var bottom = Math.min(window.innerHeight, bounds ? bounds.bottom : window.innerHeight);
+    var delta = caret.top < top ? caret.top - top - 8 : caret.bottom > bottom - 24 ? caret.bottom - bottom + 24 : 0;
+    if (delta) { scroller.scrollBy({ top: delta, behavior: "auto" }); }
+  }
+
+  function installPasteCaretReveal() {
+    if (document.__ouroPasteCaretReveal) { return; }
+    document.__ouroPasteCaretReveal = true;
+    document.addEventListener("paste", function (event) {
+      var root = editingSurface();
+      if (!root || !root.contains(event.target)) { return; }
+      afterEditorSettles(function () { revealCaret(root); }, root);
+    }, true);
   }
 
   function installPasteHighlight() {
@@ -3454,6 +3485,8 @@
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.redoStack || undoState.redoStack.length === 0) { return; }
         vditor.vditor.undo.redo(vditor.vditor);
+        var root = editingSurface();
+        afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
         setDirty(true);
         postCount(state.value);
