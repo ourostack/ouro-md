@@ -124,8 +124,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     func testPropertiesAtTheTopStayProperties() async throws {
-        let edited = try await paste("x", in: "---\ntitle: Boat\n---\n\nHarbour here", at: "Harbour")
-        XCTAssertEqual(edited, "---\ntitle: Boat\n---\nxHarbour here")
+        // Properties can hold a code block, or a name that starts like one.
+        for more in ["", "~~~notes: Calm\n", "steps: |\n  ```js\n  go\n  ```\n"] {
+            let edited = try await paste("x", in: "---\ntitle: Boat\n\(more)---\n\nHarbour here", at: "Harbour")
+            XCTAssertEqual(edited, "---\ntitle: Boat\n\(more)---\nxHarbour here")
+        }
     }
 
     private let table = "| Boat | Colour |\n| --- | --- |\n| Swift | Green |"
