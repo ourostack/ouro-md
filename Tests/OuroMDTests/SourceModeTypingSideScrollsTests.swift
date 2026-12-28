@@ -536,4 +536,37 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             XCTAssertEqual(now, expected, "Return over \(words) in \(text)")
         }
     }
+
+    /// ourostack/ouro-md#387: deleting a paragraph's first word took the line end above it too, so the paragraph joined that one.
+    func testDeletingAtALinesStartKeepsTheLineEndAboveIt() async throws {
+        let text = "# Title\n\nFirst line.\n\nSecond one.\n"
+        for (words, command, expected) in [("First", "delete", "# Title\n\n line.\n\nSecond one."),
+                                           ("Second", "insertText", "# Title\n\nFirst line.\n\n  one."),
+                                           ("Second", "delete", "# Title\n\nFirst line.\n\n one."),
+                                           ("First line.\n\nSecond", "delete", "# Title\n\n one."),
+                                           ("", "delete", "# Title\n\nFirst line.\nSecond one.")] {
+            model.bridge?.setMarkdown(text)
+            try await Task.sleep(for: .milliseconds(300))
+            let now = try await web.callAsyncJavaScript("""
+            const side = document.querySelector('.vditor-sv');
+            const find = word => {
+              const walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+              while (walk.nextNode()) {
+                const at = walk.currentNode.data.indexOf(word);
+                if (at >= 0) { return [walk.currentNode, at]; }
+              }
+            };
+            side.focus({ preventScroll: true });
+            if (words) {
+              const last = words.split('\\n').pop(), [end, stop] = find(last);
+              getSelection().setBaseAndExtent(...find(words.split('\\n')[0]), end, stop + last.length);
+            } else {
+              getSelection().collapse(...find('Second'));
+            }
+            document.execCommand(command, false, ' ');
+            return window.__ouroEditor.getValue().trimEnd();
+            """, arguments: ["words": words, "command": command], contentWorld: .page) as? String
+            XCTAssertEqual(now, expected, "\(command) over \(words.debugDescription)")
+        }
+    }
 }
