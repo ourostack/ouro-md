@@ -52,7 +52,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
                        replacingDocument: Bool = true) async throws -> String {
         if replacingDocument { model.bridge?.setMarkdown(markdown + "\n") }
         let result = try await web.callAsyncJavaScript("""
-        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const page = document.querySelector(window.__ouroEditor.vditor.currentMode === 'sv' ? '.vditor-sv' : '.vditor-ir .vditor-reset');
         const pause = ms => new Promise(done => setTimeout(done, ms));
         let node;
         for (let i = 0; i < 100 && !node; i++) {
@@ -273,12 +273,59 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertTrue(code.contains("```\nlet x = 1\nlet y = 2\n```"), code)
     }
 
-    func testSpreadsheetPastesKeepTheirExistingBehavior() async throws {
-        let tsv = try await paste("one\ttwo\nthree\tfour", in: table, at: "Green")
-        XCTAssertEqual(cells(tsv), ["Boat", "Colour", "Swift", "one\ttwo", "three\tfourGreen"])
+    /// This used to expect the split row that ourostack/ouro-md#359 reports.
+    func testLinesWithTabsStayInTheTableCell() async throws {
+        let kept = ["Boat", "Colour", "Swift", "one two<br />three fourGreen"]
+        let plain = try await paste("one\ttwo\nthree\tfour", in: table, at: "Green")
+        XCTAssertEqual(cells(plain), kept)
+        let tab = "<span class=\"Apple-tab-span\">\t</span>"
+        let web = try await paste("one\ttwo\nthree\tfour", html: "<p>one\(tab)two</p><p>three\(tab)four</p>", in: table, at: "Green")
+        XCTAssertEqual(cells(web), kept)
+        let textEdit = try await paste("one two\u{2028}three four", in: table, at: "Green")
+        XCTAssertEqual(cells(textEdit), kept)
+    }
+
+    func testSpreadsheetCellsPasteAsATable() async throws {
         let html = "<table><tr><td>one</td><td>two</td></tr><tr><td>three</td><td>four</td></tr></table>"
         let rich = try await paste("one\ttwo\nthree\tfour", html: html, in: table, at: "Green")
         XCTAssertEqual(cells(rich), ["Boat", "Colour", "Swift", "Green", "one", "two", "three", "four"])
+    }
+
+    /// ourostack/ouro-md#361: WebKit types a non-breaking space beside formatted text in a table cell.
+    func testASpaceBesideBoldTextInATableCellIsAPlainOne() async throws {
+        let pasted = try await paste("mine ", html: "<b>mine </b>", in: table, at: "Green")
+        XCTAssertEqual(cells(pasted), ["Boat", "Colour", "Swift", "**mine** Green"])
+        try await type("x")
+        let next = try await saved()
+        XCTAssertEqual(cells(next), ["Boat", "Colour", "Swift", "**mine** xGreen"])
+        _ = try await paste("mine ", html: "<b>mine </b>", in: table, at: "Swift", after: 5)
+        try await type("x")
+        let end = try await saved()
+        XCTAssertEqual(cells(end), ["Boat", "Colour", "Swift **mine** x", "Green"])
+    }
+
+    private func type(_ text: String) async throws {
+        _ = try await web.callAsyncJavaScript("document.execCommand('insertText', false, text)", arguments: ["text": text], contentWorld: .page)
+    }
+
+    private func saved() async throws -> String {
+        try await Task.sleep(for: .milliseconds(200))
+        return try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+    }
+
+    /// ourostack/ouro-md#361
+    func testPastedBoldTextInSourceModeKeepsSpacesOutsideItsMarkers() async throws {
+        model.setMode("sv")
+        for _ in 0..<200 {
+            let ready = try await web.evaluateJavaScript("window.__ouroEditor?.vditor?.currentMode === 'sv' && !!document.querySelector('.vditor-sv')?.textContent.includes('Ready.')") as? Bool
+            if ready == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        for (plain, html, line) in [("mine ", "<b>mine </b>", "The**mine** first line."), (" mine", "<i> mine</i>", "The *mine*first line."),
+                                    ("mine words", "<b>mine </b>words", "The**mine** wordsfirst line.")] {
+            let pasted = try await paste(plain, html: html, in: "Thefirst line.", at: "first")
+            XCTAssertEqual(pasted, line)
+        }
     }
 
     func testPastedEmphasisKeepsSpacesOutsideItsMarkers() async throws {
