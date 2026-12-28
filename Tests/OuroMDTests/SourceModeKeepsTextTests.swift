@@ -170,6 +170,22 @@ final class SourceModeKeepsTextTests: XCTestCase {
         try await show("sv")
         let typed = try await value()
         XCTAssertTrue(typed.contains("End.X"), typed)
+
+        // Each time Vditor draws a table it drops the space in front of bold text, and reports the text that way.
+        try await show("ir")
+        model.bridge?.setMarkdown("| A |\n| --- |\n| see the **bold** x |\n")
+        try await Task.sleep(for: .milliseconds(500))
+        _ = try await web.callAsyncJavaScript("""
+        const cell = document.querySelector('.vditor-ir td').lastChild;
+        document.querySelector('.vditor-ir .vditor-reset').focus();
+        getSelection().collapse(cell, cell.data.length);
+        document.execCommand('insertText', false, 'y');
+        await new Promise(done => setTimeout(done, 1500));
+        window.ouro.getValue();
+        """, arguments: [:], contentWorld: .page)
+        try await show("sv")
+        let cell = try await value()
+        XCTAssertTrue(cell.contains("| see the **bold** xy |"), cell)
     }
 
     func testTypingKeepsEverythingElseInTheFile() async throws {

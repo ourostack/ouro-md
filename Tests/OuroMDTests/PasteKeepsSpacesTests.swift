@@ -252,26 +252,4 @@ final class PasteKeepsSpacesTests: XCTestCase {
                                 " first ", "<span style=\"white-space: pre-wrap\"> first </span>",
                                 " ", "first", " first", "The line."])
     }
-
-    /// The hidden stars around bold text can be half inside a selection made with the keys.
-    func testCopyingPartOfBoldTextKeepsItsStarsInPairs() async throws {
-        model.bridge?.setMarkdown("Some **loud words** here.\n")
-        let copied = try await web.callAsyncJavaScript("""
-        let strong;
-        for (let i = 0; i < 100 && !(strong = document.querySelector('.vditor-ir strong')); i++) await new Promise(done => setTimeout(done, 20));
-        const words = strong.firstChild, open = strong.previousSibling.firstChild, close = strong.nextSibling.firstChild;
-        const before = strong.parentElement.previousSibling, after = strong.parentElement.nextSibling;
-        strong.closest('.vditor-reset').focus();
-        const copy = (from, at, to, end) => {
-          getSelection().setBaseAndExtent(from, at, to, end);
-          const data = new DataTransfer();
-          strong.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
-          return data.getData('text/plain');
-        };
-        return [copy(open, 0, close, 1), copy(open, 1, close, 2), copy(before, 0, words, 5), copy(words, 4, after, 5),
-                copy(before, 0, open, 1), copy(before, 0, after, 6), copy(words, 0, words, 4)];
-        """, arguments: [:], contentWorld: .page) as? [String]
-        XCTAssertEqual(copied, ["**loud words**", "**loud words**", "Some **loud** ", " **words** here", "Some ",
-                                "Some **loud words** here.", "loud"])
-    }
 }

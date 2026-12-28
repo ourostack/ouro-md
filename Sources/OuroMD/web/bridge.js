@@ -21,7 +21,7 @@
   var resetTableScrollPending = false;
   var resetTablesSeen = (typeof WeakSet === "function") ? new WeakSet() : null;
   var initialTheme = window.__ouroInitialTheme || {};
-  var state = { mode: "ir", value: "", outline: false, editable: true, uiTheme: initialTheme.uiMode || "classic", focus: false, typewriter: false, codeTheme: initialTheme.codeTheme || "github" };
+  var state = { mode: "ir", value: "", given: "", outline: false, editable: true, uiTheme: initialTheme.uiMode || "classic", focus: false, typewriter: false, codeTheme: initialTheme.codeTheme || "github" };
   var changeMarks = window.OuroChangeMarks.create({
     root: function () { return ready ? changeRoot() : null; },
     viewportTop: editorViewportTop,
@@ -1806,22 +1806,23 @@
 
   // The normal view writes the document its own way: without the spaces in front of a line, a reference's title and more.
   // While that's still what the text it was given comes to, nothing has been edited, so keep the text it was given.
+  // `state.value` won't do: typing puts the normal view's own version there.
   function currentText() {
     var inner = vditor.vditor;
     if (inner.currentMode !== "ir") { return vditor.getValue(); }
     restoreTableCellSpaces();
     var now = vditor.getValue();
-    if (now === state.value) { return now; }
+    if (now === state.given) { return now; }
     // A parsed page loads no pictures.
-    var given = new DOMParser().parseFromString(inner.lute.Md2VditorIRDOM(state.value), "text/html").body;
+    var given = new DOMParser().parseFromString(inner.lute.Md2VditorIRDOM(state.given), "text/html").body;
     restoreTableCellSpaces(false, given);
-    return inner.lute.VditorIRDOM2Md(given.innerHTML) === now ? state.value : now;
+    return inner.lute.VditorIRDOM2Md(given.innerHTML) === now ? state.given : now;
   }
 
   // Vditor has no live mode switch; recreate while preserving content.
   function rebuild() {
     if (vditor) {
-      try { state.value = currentText(); } catch (e) { /* ignore */ }
+      try { state.value = state.given = currentText(); } catch (e) { /* ignore */ }
       try { vditor.destroy(); } catch (e) { /* ignore */ }
       vditor = null;
     }
@@ -1898,36 +1899,6 @@
   // (Md2HTML) so no IR editor markup leaks in. Explicit modes fall back to the
   // whole document when there is no selection (matching the old menu's intent).
   var pendingCopyMode = null;
-
-  // The stars around bold text are in the page but hidden, so a selection can hold one of two, or only the pair at one
-  // end. The other app would then get `**loud words*`.
-  var MARKED = '[data-type="strong"],[data-type="em"],[data-type="s"]';
-  function wholeMarkers(copied) {
-    Array.from(copied.querySelectorAll(MARKED)).reverse().forEach(function (node) {
-      var words = node.querySelector("strong,em,s"), type = node.getAttribute("data-type");
-      var marks = Array.from(node.children).filter(function (child) { return child.classList.contains("vditor-ir__marker"); });
-      var texts = marks.map(function (mark) { return mark.textContent; });
-      if (marks.length === 2 && texts[0] && texts[0] === texts[1] && (type !== "strong" || texts[0].length === 2)) { return; }
-      if (!words || !words.textContent.trim()) { node.replaceWith(words ? words.textContent : ""); return; }
-      var sign = texts.join("")[0] || (type === "s" ? "~" : "*");
-      var full = sign.repeat(type === "strong" ? 2 : type === "em" ? 1 : Math.max.apply(null, texts.map(function (text) { return text.length; }).concat(1)));
-      marks.forEach(function (mark) { mark.remove(); });
-      words.normalize();
-      ["before", "after"].forEach(function (side) {
-        // Markdown doesn't read a star next to a space as bold.
-        var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
-        while (side === "after" && walk.nextNode()) { edge = walk.currentNode; }
-        var space = (side === "before" ? /^\s*/ : /\s*$/).exec(edge.data)[0];
-        edge.data = side === "before" ? edge.data.slice(space.length) : edge.data.slice(0, edge.data.length - space.length);
-        node[side](space);
-        var mark = document.createElement("span");
-        mark.className = "vditor-ir__marker vditor-ir__marker--bi";
-        mark.textContent = full;
-        words[side](mark);
-      });
-    });
-  }
-
   function attachCopyEnrichment() {
     if (document.__ouroCopy) { return; }
     document.__ouroCopy = true;
@@ -1945,14 +1916,7 @@
         var md, plain, edges = ["", ""];
         if (hasSelection) {
           var temp = document.createElement("div");
-          var range = sel.getRangeAt(0), around = range.commonAncestorContainer;
-          temp.appendChild(range.cloneContents());
-          if (around.nodeType === 1 && around.matches(MARKED)) {
-            var shell = around.cloneNode(false);
-            shell.append.apply(shell, Array.from(temp.childNodes));
-            temp.appendChild(shell);
-          }
-          wholeMarkers(temp);
+          temp.appendChild(sel.getRangeAt(0).cloneContents());
           md = lute.VditorIRDOM2Md(temp.innerHTML).trim();
           plain = sel.toString();
           // The trim takes the spaces at the ends of the selection too, and they keep two words apart.
@@ -2827,12 +2791,13 @@
     }
     // Several blocks go below the line, where only the space behind them counts.
     if (!source && !isOneParagraph(text, html)) {
-      var behind = / +$/.exec(text);
+      var behind = /([ \u00a0]+)[\r\n]*$/.exec(text);
       if (behind && endsInWords(text, html)) {
         setTimeout(function () {
           // Vditor makes a code block, spaces and all, of what an editor such as Xcode copies as paragraphs.
           var caret = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
-          if (caret && !caret.closest('[data-type="code-block"]')) { insertAtCursor(behind[0]); }
+          if (!caret || caret.closest('[data-type="code-block"]')) { return; }
+          if (sel.anchorNode.nodeType !== 3 || !/\s$/.test(sel.anchorNode.data.slice(0, sel.anchorOffset))) { insertAtCursor(behind[1]); }
         }, 0);
       }
       return;
@@ -2864,6 +2829,7 @@
     }
   }
 
+  var afterPlainSpace = false;
   function caretCell() {
     var at = window.getSelection().anchorNode;
     return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
@@ -2880,8 +2846,12 @@
   }
 
   // Runs before Vditor reads the page. Until a word follows, the space has to stay non-breaking, or Vditor drops it.
+  // One typed on purpose, with Option-Space, stays.
   function plainSpaceBeforeWord(e) {
-    if (state.mode !== "sv" && !e.isComposing && e.inputType === "insertText" && /^\S/.test(e.data || "") && caretCell()) { breakableSpaces(e.data); }
+    if (state.mode === "sv" || e.isComposing) { return; }
+    var word = /^insert(Text|FromComposition)$/.test(e.inputType) && e.data || "";
+    if (afterPlainSpace && /^\S/.test(word) && caretCell()) { breakableSpaces(word); }
+    afterPlainSpace = word === " ";
   }
 
   // Vditor stops halfway through a paste over words that end in inline code: it's on the page, but never reported.
@@ -3215,7 +3185,7 @@
   window.ouro = {
     setValue: function (md) {
       changeMarks.reset();
-      state.value = (md == null) ? "" : md;
+      state.value = state.given = (md == null) ? "" : md;
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
       if (vditor && ready) { vditor.setValue(state.value, true); }
@@ -3236,7 +3206,7 @@
       var scroller = pageScroller();
       var prevY = scroller ? scroller.scrollTop : window.scrollY;
       var cueTicket = changeMarks.begin((md == null) ? "" : md);
-      state.value = (md == null) ? "" : md;
+      state.value = state.given = (md == null) ? "" : md;
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
       if (vditor && ready) { vditor.setValue(state.value, true); }
@@ -3259,7 +3229,7 @@
       // undoable step, keep the reader's place, and mark the document edited so
       // autosave persists it.
       var next = (md == null) ? "" : md;
-      if (!vditor || !ready) { state.value = next; setDirty(true); postCount(next); return; }
+      if (!vditor || !ready) { state.value = state.given = next; setDirty(true); postCount(next); return; }
       var beforeText = "";
       try { beforeText = changeText(changeRoot()); } catch (e) { beforeText = ""; }
       var scroller = pageScroller();
@@ -3279,7 +3249,7 @@
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; }
         if (undo && typeof undo.addToUndoStack === "function") { undo.addToUndoStack(inner); }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
-      state.value = next;
+      state.value = state.given = next;
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
       queueTableScrollReset();
