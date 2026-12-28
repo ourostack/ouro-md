@@ -335,6 +335,31 @@
     return false;
   }
 
+  // Source mode's Return leaves selected words in place, and on an emptied list item or quote it ends the list. So put
+  // one letter over the words, press Return behind it, then take the letter out.
+  function returnOverSelection() {
+    var side = vditor.vditor.sv.element, letter = "\uE000";
+    if (!state.editable || side.textContent.indexOf(letter) >= 0) { return; }
+    // Words selected with the line break after them already have the break Return would make.
+    var sel = window.getSelection(), range = sel.getRangeAt(0), hasBreak = /\n$/.test(range.toString());
+    if (hasBreak) {
+      sel.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+      sel.modify("extend", "backward", "character");
+    }
+    document.execCommand("insertText", false, letter);
+    if (hasBreak) {
+      sel.modify("move", "forward", "character");
+    } else {
+      side.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+    }
+    var walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      var at = walk.currentNode.data.indexOf(letter);
+      if (at >= 0) { walk.currentNode.deleteData(at, 1); break; }
+    }
+    side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertParagraph" }));
+  }
+
   function installEditorQOL() {
     if (qolInstalled) { return; }
     qolInstalled = true;
@@ -344,9 +369,10 @@
     document.addEventListener("keydown", function (e) {
       if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) { return; }
       if (!selectionInEditor()) { return; }
-      // Source mode's Return puts its line break before selected words and leaves them there, so take them out first.
       if (e.key === "Enter" && !e.shiftKey && vditor.vditor.currentMode === "sv" && !window.getSelection().isCollapsed) {
-        document.execCommand("delete");
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        returnOverSelection();
         return;
       }
       var selected = selectedText();
