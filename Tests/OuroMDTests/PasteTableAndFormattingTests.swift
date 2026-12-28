@@ -115,6 +115,13 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(code), ["Boat", "Colour", "Swift", "`foo bar`<br />bazGreen"])
     }
 
+    func testBackticksInPastedLinesDoNotJoinThem() async throws {
+        let commands = try await paste("a`b\n\nc`d", html: "<p><code>a`b</code></p><p><code>c`d</code></p>", in: table, at: "Green")
+        XCTAssertEqual(cells(commands), ["Boat", "Colour", "Swift", "``a`b``<br />``c`d``Green"])
+        let letters = try await paste("a ` b\n\nc ` d", in: table, at: "Green")
+        XCTAssertTrue(letters.contains("a ` b\n\nc ` d"), letters)
+    }
+
     func testLinesInATableCellKeepTheirOuterSpacesAndLinkAddresses() async throws {
         let behind = try await paste("one\ntwo ", html: "<p>one</p><p>two </p>", in: table, at: "Green")
         XCTAssertEqual(cells(behind), ["Boat", "Colour", "Swift", "one<br />two Green"])

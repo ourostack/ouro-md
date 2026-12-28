@@ -2368,14 +2368,17 @@
       var body = new DOMParser().parseFromString(html, "text/html").body;
       if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
           (/<p class="p1">/.test(html) && /^[^\S\n]/m.test(plain))) { return null; }
-      plain = lute.HTML2Md(html).trim().replace(/\n\s*\n/g, "\n");
+      plain = lute.HTML2Md(html).trim();
       if (!/\n/.test(plain)) { return null; }
     }
     // Lute drops the rest of a row after a bar in code, escaped or not.
     if (/`[^`]*\|[^`]*`/.test(plain) || !blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
+    // Code ends at as many backticks as it began with, in the same paragraph. On one line, two that aren't code would become it.
+    var code = /(`+)(?!`)(?:(?!\n[^\S\n]*\n)[\s\S])*?[^`]\1(?!`)|`+/g, loose = (plain.match(code) || []).filter(function (run) { return /^`+$/.test(run); });
+    if (/\\`/.test(plain) || loose.length > 1) { return null; }
     // A line end inside bold text or a link would split the row, a bar would start a new column, and typing two spaces
     // together puts a non-breaking one in the file. Lute keeps the backslash of a bar in a link's address.
-    return plain.trim().replace(/`[^`]*`/g, function (code) { return code.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/ {2,}/g, " ")
+    return plain.trim().replace(code, function (run) { return run.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/ {2,}/g, " ")
       .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, "\\|");
   }
 
