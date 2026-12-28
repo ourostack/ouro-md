@@ -150,6 +150,102 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         XCTAssertEqual(now.page, 0)
     }
 
+    /// ourostack/ouro-md#350: the preview moved before the new line was drawn in it, so it fell further behind with each line.
+    func testThePreviewShowsWhatYouTypeAtTheEnd() async throws {
+        try await typeAtTheEnd()
+    }
+
+    func testThePreviewShowsWhatYouTypeAtTheEndInTypewriterMode() async throws {
+        model.bridge?.setTypewriter(true)
+        try await wait("the text again") { $0.length > 3 * $0.height && $0.preview.length > 3 * $0.height }
+        try await typeAtTheEnd()
+    }
+
+    private func typeAtTheEnd() async throws {
+        XCTAssertTrue(window.makeFirstResponder(web))
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 1e6); 1")
+        try await wait("the end") { $0.top > 700 && $0.preview.top > 700 }
+        for word in ["Lantern", "Harbour", "Zebra", "Anchor", "Compass", "Rudder"] {
+            _ = try await web.evaluateJavaScript("""
+            (() => {
+              const side = document.querySelector('.vditor-sv');
+              side.focus({ preventScroll: true });
+              getSelection().selectAllChildren(side); getSelection().collapseToEnd();
+              for (let i = 0; i < 2; i++) {
+                getSelection().anchorNode.parentElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+              }
+              return 1;
+            })()
+            """)
+            // Only typing that comes through the app brings the caret into view, as a person's does.
+            NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "## \(word)")
+            var shown: [Double] = []
+            for _ in 0..<100 where shown.first ?? 0 == 0 {
+                try await Task.sleep(for: .milliseconds(50))
+                shown = try await lineInPreview(word)
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            shown = try await lineInPreview(word)
+            XCTAssertGreaterThan(shown.first ?? 0, 0, "the preview has \(word): \(shown)")
+            XCTAssertGreaterThanOrEqual(shown.last ?? -1, 0, "\(word) is on screen in the preview: \(shown)")
+        }
+    }
+
+    /// The height of a line in the preview, and how far its bottom is above the preview's.
+    private func lineInPreview(_ word: String) async throws -> [Double] {
+        try await web.evaluateJavaScript("""
+        (() => {
+          const preview = document.querySelector('.vditor-preview'), range = document.createRange();
+          const walk = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) if (walk.currentNode.data.includes('\(word)')) range.selectNodeContents(walk.currentNode);
+          const line = range.getBoundingClientRect();
+          return [line.height, preview.getBoundingClientRect().bottom - line.bottom];
+        })()
+        """) as? [Double] ?? []
+    }
+
+    /// Line breaks take little room where you type and a line each in the preview, so all the text shows on one side only.
+    func testATallPreviewOfAShortTextStaysAtTheTop() async throws {
+        func lines(_ count: Int) -> String { (1...count).map { "\($0)<br>" }.joined() + "end\n" }
+        func settled(_ what: String, _ count: Int) async throws -> Place {
+            var now: [Int] = []
+            for _ in 0..<100 where now.first != count {
+                try await Task.sleep(for: .milliseconds(50))
+                now = try await web.evaluateJavaScript("""
+                (() => {
+                  const side = document.querySelector('.vditor-sv'), last = side.lastElementChild;
+                  const fits = last && last.getBoundingClientRect().bottom < side.getBoundingClientRect().bottom;
+                  return [document.querySelectorAll('.vditor-preview br').length, fits ? 1 : 0];
+                })()
+                """) as? [Int] ?? []
+            }
+            XCTAssertEqual(now, [count, 1], "\(what): the preview is drawn and the text fits")
+            try await Task.sleep(for: .milliseconds(300))
+            return try await place()
+        }
+        model.bridge?.setMarkdown(lines(4))
+        let short = try await settled("a short document", 4)
+        XCTAssertLessThanOrEqual(short.preview.length, short.height + 1, "its preview fits too")
+        model.bridge?.reloadMarkdown(lines(60))
+        let rewritten = try await settled("another program's rewrite", 60)
+        XCTAssertGreaterThan(rewritten.preview.length, rewritten.height + 100)
+        XCTAssertEqual(rewritten.preview.top, 0, "another program's rewrite")
+        model.bridge?.setTypewriter(true)
+        let opened = try await settled("opening it again", 60)
+        XCTAssertEqual(opened.preview.top, 0, "opening it again")
+    }
+
+    func testARedrawLeavesAPreviewYouScrolledUpWhereItIs() async throws {
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-sv').scrollTo(0, 1e6); 1")
+        try await wait("the end") { $0.top > 700 && $0.preview.top > 700 }
+        _ = try await web.evaluateJavaScript("document.querySelector('.vditor-preview').scrollTop -= 300; 1")
+        let before = try await place()
+        _ = try await web.evaluateJavaScript("window.__ouroEditor.vditor.preview.render(window.__ouroEditor.vditor); 1")
+        try await Task.sleep(for: .milliseconds(400))
+        let after = try await place()
+        XCTAssertEqual(after.preview.top, before.preview.top, accuracy: 2)
+    }
+
     /// ourostack/ouro-md#331
     func testTheOutlineMovesBothSides() async throws {
         let filler = (1...30).map { "Paragraph \($0)." }.joined(separator: "\n\n")
