@@ -2288,6 +2288,15 @@
     } catch (e) { /* leave the run as-is if the range can't be surrounded */ }
   }
 
+  // A line end in Source mode is a <br> with a hidden newline, which Vditor reads. Deleting from the very start of a line,
+  // WebKit takes the hidden one before it too, and the line would join the one above. A line end that was deleted has no <br>.
+  function keepLineEnds(e) {
+    if (state.mode !== "sv" || !/^delete/.test(e.inputType)) { return; }
+    document.querySelectorAll(".vditor-sv [data-type='newline'] > br:only-child").forEach(function (line) {
+      line.parentElement.outerHTML = SOURCE_NEWLINE;
+    });
+  }
+
   // Capture-phase guard on the editor root: while Writing Tools is editing,
   // keep its input events from reaching Vditor, whose handler would re-render
   // the block under WebKit's tracked ranges.
@@ -2298,7 +2307,8 @@
     var guard = function (e) { if (writingToolsActive) { e.stopImmediatePropagation(); } };
     el.addEventListener("beforeinput", guard, true);
     el.addEventListener("input", guard, true);
-    // After the guard, which stops the events it holds back from reaching this.
+    // After the guard, which stops the events it holds back from reaching these.
+    el.addEventListener("input", keepLineEnds, true);
     el.addEventListener("input", noteTyping, true);
   }
 
