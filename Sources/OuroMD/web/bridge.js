@@ -1383,7 +1383,9 @@
     var show = engine.HTML2VditorIRDOM, write = engine.HTML2Md;
     engine.HTML2VditorIRDOM = function (html) { return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " "); };
     engine.HTML2Md = function (html) {
-      return write.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ");
+      // Lute takes that letter for part of a word, and adds invisible spaces to bold beside it.
+      return write.call(this, holdBars(html, true)).replace(/((?:\ufdd1|\| *)[*~]+)\u200b/g, "$1").replace(/\u200b(?=[*~]+(?:\ufdd1| *\|))/g, "")
+        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ");
     };
   }
 
@@ -1396,17 +1398,20 @@
 
   function holdBars(html, pasted) {
     if (!/<t[dh][ >]/.test(html)) { return html; }
-    var cell = false, code = false, slashes = "", tag = "";
-    var beside = /^<\/?(?:a|abbr|b|code|del|em|font|i|img|kbd|mark|s|small|span|strike|strong|sub|sup|u)[ >]/;
+    var cell = false, code = false, pre = false, slashes = "", tag = "";
+    var inline = /^<(?!\/?(?:address|article|aside|blockquote|br|center|d[dlt]|div|figcaption|figure|footer|h[1-6r]|header|li|main|nav|[ou]l|p|pre|section|t[dhr]|table|tbody|tfoot|thead)\b)/;
     return html.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[^<]+/g, function (part, at) {
       if (part[0] === "<") {
         tag = part;
         if (/^<t[dh][ >]/.test(part)) { slashes = ""; }
         cell = inCell(part, cell, pasted);
         if (/^<\/?code[ >]/.test(part)) { code = part[1] !== "/"; }
+        if (/^<\/?pre[ >]/.test(part)) { pre = part[1] !== "/"; }
         // A pasted link's address and title and a picture's description end up in the row too.
         return cell && pasted ? part.replace(/\|/g, CELL_BAR) : part;
       }
+      // Lute keeps a pasted <pre> as it is, and makes a table that is only there for line numbers into a code block.
+      if (pasted && pre) { return part; }
       var length = part.length;
       if (cell) {
         part = part.replace(/(\\*)\|/g, function (all, own, at) {
@@ -1415,8 +1420,8 @@
         });
       }
       if (cell && pasted && !code) {
-        if (beside.test(tag)) { part = part.replace(/^[ \n\t]+/, CELL_SPACE); }
-        if (beside.test(html.slice(at + length, at + length + 12))) { part = part.replace(/[ \n\t]+$/, CELL_SPACE); }
+        if (inline.test(tag)) { part = part.replace(/^(?:[ \n\t\u00a0]|&nbsp;)+/, CELL_SPACE); }
+        if (inline.test(html.slice(at + length, at + length + 12))) { part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)+$/, CELL_SPACE); }
       }
       var end = /\\*$/.exec(part)[0];
       slashes = end.length === part.length ? slashes + end : end;
@@ -2570,9 +2575,9 @@
       });
       docs.replaceWith.apply(docs, docs.childNodes);
     }
-    if (state.mode !== "sv") {
+    if (state.mode !== "sv" || body.querySelector("table")) {
       Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
-        if (element.querySelector("table")) { return; }
+        if (element.querySelector("table") || (state.mode === "sv" && !element.closest("td,th"))) { return; }
         function edge(node, side) {
           while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
             node = node[side];

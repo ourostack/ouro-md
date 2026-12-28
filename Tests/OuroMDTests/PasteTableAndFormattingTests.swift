@@ -163,11 +163,15 @@ final class PasteTableAndFormattingTests: XCTestCase {
                              ("<a href=\"https://e.com\" title=\"p | q\">x</a>", #"[x](https://e.com "p \| q")"#),
                              ("<img src=\"https://e.com/a.png\" alt=\"p | q\">", #"![p \| q](https://e.com/a.png)"#),
                              (#"a \| b"#, #"a\\\| b"#), ("<b>k </b>v", "**k** v"),
-                             ("see <a href=\"https://e.com\">x</a> or <code>y</code> now", "see [x](https://e.com) or `y` now")] {
+                             ("see <a href=\"https://e.com\">x</a> or <code>y</code> now", "see [x](https://e.com) or `y` now"),
+                             ("<b>a&nbsp;</b>v <ins>w</ins> x", "**a** v w x")] {
             let page = "<table><tr><th>a</th><th>b</th></tr><tr><td>\(cell)</td><td>last</td></tr></table>"
             let copied = try await paste("x", html: page, in: "First.", at: "First.", after: 6)
             XCTAssertTrue(copied.contains("| \(kept) | last |"), copied)
         }
+        let numbered = "<table><tr><td><pre>1\n2</pre></td><td><pre><span>def</span> <span>f</span>(a|b):\n    <span>return</span> 1\n</pre></td></tr></table>"
+        let listing = try await paste("x", html: numbered, in: "First.", at: "First.", after: 6)
+        XCTAssertTrue(listing.contains("def f(a|b):\n    return 1\n"), listing)
         let comment = "<!--[if mso]><table><tr><td><![endif]-->\n\n```\nls | wc\n```\n\nBelow."
         let kept = try await paste("!", in: comment, at: "Below")
         XCTAssertEqual(kept, comment.replacingOccurrences(of: "Below", with: "!Below"), "only a table's own cells count")
