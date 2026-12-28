@@ -105,6 +105,23 @@ final class PasteCaretVisibilityTests: XCTestCase {
         }
     }
 
+    func testParagraphsPastedAtAQuotesStartGoAboveItsWords() async throws {
+        let (_, web, close) = try await editor(mode: "ir", text: "> Boat\n\nAfter.\n")
+        defer { close() }
+        _ = try await web.evaluateJavaScript("""
+        (() => {
+          const root = window.__ouroEditor.vditor.ir.element;
+          root.focus(); getSelection().collapse(root.querySelector('blockquote p').firstChild, 0);
+          return 1;
+        })()
+        """)
+        try pasteboard("one\n\nzebra")
+        XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
+        try await waitForText(web, present: true)
+        let pasted = try await value(of: web)
+        XCTAssertEqual(pasted, "> one\n>\n> zebra\n>\n> Boat\n\nAfter.\n")
+    }
+
     func testPastingOnlyALineEndKeepsTheSelectedWords() async throws {
         let (_, web, close) = try await editor(mode: "ir", text: "leftBoatright\n\nAfter.\n")
         defer { close() }
