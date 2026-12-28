@@ -2674,12 +2674,27 @@
     if (delta) { scroller.scrollBy({ top: delta, behavior: "auto" }); }
   }
 
+  // Vditor marks the caret's place inside the last thing pasted. HTML allows no such mark in a table, so it, and the
+  // caret, end up in front of one, where typing does nothing.
+  function caretAfterPastedTable(root, before) {
+    var selection = window.getSelection(), at = selection.focusNode;
+    var table = at === root ? root.childNodes[selection.focusOffset] : at;
+    if (!table || table.nodeName !== "TABLE" || !root.contains(table) || before.indexOf(table) >= 0) { return; }
+    var line = document.createElement("p");
+    line.setAttribute("data-block", "0");
+    line.textContent = "\u200b";
+    table.after(line);
+    selection.collapse(line.firstChild, 1);
+  }
+
   function installPasteCaretReveal() {
     if (document.__ouroPasteCaretReveal) { return; }
     document.__ouroPasteCaretReveal = true;
     document.addEventListener("paste", function (event) {
       var root = editingSurface();
       if (!root || !root.contains(event.target)) { return; }
+      var tables = Array.from(root.querySelectorAll("table"));
+      setTimeout(function () { caretAfterPastedTable(root, tables); }, 0);
       afterEditorSettles(function () { revealCaret(root); }, root);
     }, true);
   }
@@ -3009,7 +3024,7 @@
     var dt = e.clipboardData || e.dataTransfer;
     if (!dt) { return; }
     // Smart link: pasting a URL over a selection wraps it as a Markdown link.
-    if (e.type === "paste" && dt.getData && !e.ouroPlain) {
+    if (e.type === "paste" && dt.getData) {
       var text = dt.getData("text/plain");
       var sel = window.getSelection();
       if (text && /^https?:\/\/\S+$/.test(text.trim()) && sel && sel.toString().length > 0) {
@@ -3053,15 +3068,20 @@
     document.execCommand("insertText", false, prefix + selected + suffix);
   }
 
-  // Typing the text instead would lose its line ends in Source mode and add blank lines in the other views.
+  // Typing several lines would lose their line ends in Source mode and add blank lines in the normal view, so those are
+  // pasted. A paste makes a link of a URL put over selected words, so that is typed.
   function pastePlain(text) {
     var sel = window.getSelection(), at = sel && sel.focusNode, root = editingSurface();
-    if (!state.editable || !at || !root || !root.contains(at)) { return; }
+    if (!state.editable) { return; }
+    if (!at || !root || !root.contains(at)) { insertAtCursor(text); return; }
+    if (!/[\r\n]/.test(text) || /^https?:\/\/\S+$/.test(text.trim())) {
+      afterEditorSettles(function () { revealCaret(root); }, root);
+      insertAtCursor(text);
+      return;
+    }
     var plain = new DataTransfer();
     plain.setData("text/plain", text);
-    var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: plain });
-    paste.ouroPlain = true;
-    (at.nodeType === 1 ? at : at.parentElement).dispatchEvent(paste);
+    (at.nodeType === 1 ? at : at.parentElement).dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: plain }));
   }
 
   function insertAtCursor(text) {
