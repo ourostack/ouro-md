@@ -2641,13 +2641,32 @@
     return inner && inner[inner.currentMode] && inner[inner.currentMode].element;
   }
 
+  // WebKit gives a caret beside an element, or in an empty one, no size. It's drawn where that element begins or the one before it ends.
+  function caretRect(selection) {
+    var rect = selection.getRangeAt(0).getBoundingClientRect(), node = selection.focusNode, at = selection.focusOffset;
+    if (rect.height) { return rect; }
+    var next = node.nodeType === 1 && node.childNodes[at], back = !next;
+    var beside = next || (node.nodeType === 1 && node.childNodes[at - 1]) || node;
+    while (beside && beside !== editingSurface()) {
+      var range = document.createRange();
+      range.selectNode(beside);
+      var rects = Array.from(range.getClientRects()).filter(function (one) { return one.height; });
+      if (rects.length) {
+        var edge = rects[back ? rects.length - 1 : 0], height = Math.min(edge.height, 24);
+        return back ? new DOMRect(edge.left, edge.bottom - height, 0, height) : new DOMRect(edge.left, edge.top, 0, height);
+      }
+      if (beside.previousSibling) { beside = beside.previousSibling; back = true; } else { beside = beside.parentNode; }
+    }
+    return null;
+  }
+
   // Vditor inserts and restores text itself, so WebKit does not scroll to the resulting caret as it does for typing.
   function revealCaret(root) {
     var selection = window.getSelection();
     if (!root || root !== editingSurface() || !root.contains(document.activeElement) ||
         !selection || !selection.isCollapsed || !selection.rangeCount || !root.contains(selection.focusNode)) { return; }
-    var caret = selection.getRangeAt(0).getBoundingClientRect();
-    if (!caret.height) { return; }
+    var caret = caretRect(selection);
+    if (!caret) { return; }
     var scroller = pageScroller(), bounds = state.mode === "sv" ? scroller.getBoundingClientRect() : null;
     var top = Math.max(editorViewportTop(), bounds ? bounds.top : 0);
     var bottom = Math.min(window.innerHeight, bounds ? bounds.bottom : window.innerHeight);
@@ -2990,7 +3009,7 @@
     var dt = e.clipboardData || e.dataTransfer;
     if (!dt) { return; }
     // Smart link: pasting a URL over a selection wraps it as a Markdown link.
-    if (e.type === "paste" && dt.getData) {
+    if (e.type === "paste" && dt.getData && !e.ouroPlain) {
       var text = dt.getData("text/plain");
       var sel = window.getSelection();
       if (text && /^https?:\/\/\S+$/.test(text.trim()) && sel && sel.toString().length > 0) {
@@ -3032,6 +3051,17 @@
     var sel = window.getSelection();
     var selected = sel ? sel.toString() : "";
     document.execCommand("insertText", false, prefix + selected + suffix);
+  }
+
+  // Typing the text instead would lose its line ends in Source mode and add blank lines in the other views.
+  function pastePlain(text) {
+    var sel = window.getSelection(), at = sel && sel.focusNode, root = editingSurface();
+    if (!state.editable || !at || !root || !root.contains(at)) { return; }
+    var plain = new DataTransfer();
+    plain.setData("text/plain", text);
+    var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: plain });
+    paste.ouroPlain = true;
+    (at.nodeType === 1 ? at : at.parentElement).dispatchEvent(paste);
   }
 
   function insertAtCursor(text) {
@@ -3503,7 +3533,7 @@
       } catch (e) { /* ignore */ }
     },
     focus: function () { if (vditor) { try { vditor.focus(); } catch (e) { /* ignore */ } } },
-    insertText: function (text) { if (text) { insertAtCursor(text); } },
+    insertText: function (text) { if (text) { pastePlain(text); } },
     // Explicit Edit ▸ Copy as ▸ {markdown, plain, html}. Sets the mode for the
     // unified copy handler above, then fires a synthetic copy so that handler
     // writes the requested flavor to the clipboard.
