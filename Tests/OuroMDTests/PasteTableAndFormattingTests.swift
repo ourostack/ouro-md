@@ -68,7 +68,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         if (html) data.setData('text/html', html);
         node.parentElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
         await pause(300);
-        return window.__ouroEditor.getValue();
+        return window.ouro.getValue();
         """, arguments: ["plain": plain, "html": html ?? NSNull(), "target": target,
                            "after": after, "selecting": selecting], contentWorld: .page)
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
