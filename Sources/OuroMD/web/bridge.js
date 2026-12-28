@@ -98,32 +98,41 @@
   }
 
   // The first code in a window gets its styles after it's drawn, which makes it taller and pushes the end down too.
-  var lastCode = null, lastCodeGrowth = new ResizeObserver(function () {
+  var lastCode = null, lastCodeShownAt = 0, lastCodeGrowth = new ResizeObserver(function () {
     var preview = document.querySelector("#editor .vditor-preview");
-    if (state.mode === "sv" && preview && previewIsWhereItsEndWasShown(preview)) { showPreviewEnd(); }
+    if (state.mode === "sv" && preview && lastCode && Math.abs(lastCode.scrollTop - lastCodeShownAt) < 2 &&
+        previewIsWhereItsEndWasShown(preview)) { showPreviewEnd(); }
   });
 
-  function showPreviewEnd() {
-    var preview = document.querySelector("#editor .vditor-preview");
-    if (!preview) { return; }
-    var below = endBelow(preview, preview.querySelector(".vditor-reset"));
-    if (below > 0) {
-      preview.scrollTop += below + 24;
-      previewEndShownAt = preview.scrollTop;
-    }
-    var code = preview.querySelector(".vditor-reset > pre:last-child > code");
-    // Vditor makes code taller than the window scroll inside its own box.
-    if (code) { code.scrollTop = code.scrollHeight; }
+  function followGrowthOf(code) {
     if (code === lastCode) { return; }
     lastCodeGrowth.disconnect();
     lastCode = code;
     if (code) { lastCodeGrowth.observe(code, { box: "border-box" }); }
   }
 
+  function showPreviewEnd() {
+    var preview = document.querySelector("#editor .vditor-preview");
+    if (!preview) { return; }
+    var drawn = preview.querySelector(".vditor-reset"), below = endBelow(preview, drawn);
+    if (below > 0) { preview.scrollTop += below + 24; }
+    previewEndShownAt = preview.scrollTop;
+    // Vditor makes code taller than the window scroll inside its own box, in a quote or a list too.
+    var last = drawn && drawn.lastElementChild;
+    while (last && last.tagName !== "PRE") { last = last.lastElementChild; }
+    var code = last && last.querySelector("code");
+    if (code) {
+      code.scrollTop = code.scrollHeight;
+      lastCodeShownAt = code.scrollTop;
+    }
+    followGrowthOf(code || null);
+  }
+
   // Vditor places the preview in proportion as the typing side scrolls, which can leave out the end.
   function keepPreviewEndInView() {
     var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
     previewEndShownAt = null;
+    followGrowthOf(null);
     if (!side) { return; }
     side.addEventListener("scroll", function () {
       if (state.mode === "sv" && typingSideShowsEnd(side)) { showPreviewEnd(); }

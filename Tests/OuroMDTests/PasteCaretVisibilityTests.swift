@@ -242,7 +242,8 @@ final class PasteCaretVisibilityTests: XCTestCase {
         })()
         """)
         try await Task.sleep(for: .milliseconds(400))
-        let harbours = (1...30).map { "Harbour \($0)" }
+        // Code taller than the window scrolls inside its own box in the preview.
+        let harbours = (1...(pasted == .code ? 90 : 30)).map { "Harbour \($0)" }
         let paste = switch pasted {
         case .lines: "\n\n" + (harbours + ["zebra"]).joined(separator: "\n\n")
         case .table: "\n\n| Boat | Place |\n| --- | --- |\n" + (harbours + ["zebra"]).map { "| Boat | \($0) |" }.joined(separator: "\n")
@@ -257,14 +258,14 @@ final class PasteCaretVisibilityTests: XCTestCase {
         }
         try await waitForText(web, present: true)
         try await Task.sleep(for: .seconds(1.6))
-        try await assertVisible(web, mode: mode, action: "paste")
+        try await assertVisible(web, mode: mode, action: "paste", inTallCode: pasted == .code)
 
         _ = try await web.evaluateJavaScript("window.ouro.undo(); 1")
         try await waitForText(web, present: false)
         _ = try await web.evaluateJavaScript("window.ouro.redo(); 1")
         try await waitForText(web, present: true)
         try await Task.sleep(for: .seconds(1.6))
-        try await assertVisible(web, mode: mode, action: "redo")
+        try await assertVisible(web, mode: mode, action: "redo", inTallCode: pasted == .code)
     }
 
     private func waitForText(_ web: WKWebView, _ text: String = "zebra", present: Bool) async throws {
@@ -277,7 +278,7 @@ final class PasteCaretVisibilityTests: XCTestCase {
         XCTAssertEqual(found, present)
     }
 
-    private func assertVisible(_ web: WKWebView, mode: String, action: String) async throws {
+    private func assertVisible(_ web: WKWebView, mode: String, action: String, inTallCode: Bool = false) async throws {
         let script = """
         (() => {
           const inner = window.__ouroEditor.vditor, root = inner[inner.currentMode].element;
@@ -312,6 +313,7 @@ final class PasteCaretVisibilityTests: XCTestCase {
               caret.top >= Math.max(header, bounds.top) - 1 && caret.bottom <= Math.min(innerHeight, bounds.bottom) + 1,
             atEnd: !!sel.focusNode && root.contains(sel.focusNode) && !/[^\\s\\u200b`]/.test(rest.toString()),
             preview: !!rect && rect.height > 0 && rect.top >= shown.top && rect.bottom <= shown.bottom + 1 &&
+              (\(inTallCode) ? !!code && box.scrollHeight > box.clientHeight + 1 : true) &&
               (!code || (rect.top >= code.top - 1 && rect.bottom <= code.bottom + 1))
           };
         })()
