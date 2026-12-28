@@ -84,6 +84,39 @@ final class PasteKeepsSpacesTests: XCTestCase {
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
     }
 
+    private func editFormatted(_ markdown: String, type: String, selected: String, action: String,
+                               replacement: String = "") async throws -> String {
+        model.bridge?.setMarkdown(markdown + "\n")
+        let result = try await web.callAsyncJavaScript("""
+        const pause = ms => new Promise(done => setTimeout(done, ms));
+        let wrapper;
+        for (let i = 0; i < 100 && !(wrapper = document.querySelector(`[data-type="${type}"]`)); i++) await pause(20);
+        if (!wrapper) return 'formatted text not found';
+        const words = wrapper.querySelector('strong,em,s'), text = words && words.firstChild;
+        if (!text) return 'formatted text has no text node';
+        const page = wrapper.closest('.vditor-reset');
+        page.focus();
+        if (selected === 'closing marker') {
+          const markers = wrapper.querySelectorAll('.vditor-ir__marker'), marker = markers[markers.length - 1].firstChild;
+          getSelection().setBaseAndExtent(marker, 0, marker, marker.length);
+        } else {
+          const at = text.data.indexOf(selected);
+          if (at < 0) return 'selection text not found';
+          getSelection().setBaseAndExtent(text, at, text, at + selected.length);
+        }
+        if (action === 'cut') {
+          wrapper.dispatchEvent(new ClipboardEvent('cut', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }));
+        } else if (action === 'type') {
+          document.execCommand('insertText', false, replacement);
+        } else {
+          document.execCommand('delete');
+        }
+        await pause(100);
+        return window.__ouroEditor.getValue().trim();
+        """, arguments: ["markdown": markdown, "type": type, "selected": selected, "action": action, "replacement": replacement], contentWorld: .page)
+        return try XCTUnwrap(result as? String)
+    }
+
     func testASpaceInFrontKeepsTheWordsApart() async throws {
         let end = try await paste(" pasted", after: "first line.")
         XCTAssertEqual(end, "The first line. pasted|")
@@ -110,6 +143,45 @@ final class PasteKeepsSpacesTests: XCTestCase {
     func testPastingOverWordsReplacesThem() async throws {
         let replaced = try await paste(" second ", after: "The", through: " first ")
         XCTAssertEqual(replaced, "The second |line.")
+    }
+
+    func testDeletingWholeFormattedSelectionsRemovesTheirMarkers() async throws {
+        for (type, markdown, marker) in [
+            ("strong", "Some **loud words** here.", "**"),
+            ("em", "Some *loud words* here.", "*"),
+            ("s", "Some ~~loud words~~ here.", "~~")
+        ] {
+            let edited = try await editFormatted(markdown, type: type, selected: "loud words", action: "delete")
+            XCTAssertFalse(edited.contains(marker), "\(type): \(edited)")
+            XCTAssertTrue(edited.contains("Some"), "\(type): \(edited)")
+            XCTAssertTrue(edited.contains("here."), "\(type): \(edited)")
+        }
+    }
+
+    func testDeletingPartOfFormattedSelectionKeepsTheRemainingWordsFormatted() async throws {
+        let edited = try await editFormatted("Some **loud words** here.", type: "strong", selected: "loud", action: "delete")
+        XCTAssertTrue(edited.contains("**words**"), edited)
+        XCTAssertFalse(edited.contains("loud"), edited)
+    }
+
+    func testTypingOverWholeFormattedSelectionKeepsTheReplacementFormatted() async throws {
+        let edited = try await editFormatted("Some **loud words** here.", type: "strong", selected: "loud words",
+                                             action: "type", replacement: "X")
+        XCTAssertTrue(edited.contains("**X**"), edited)
+        XCTAssertFalse(edited.contains("loud"), edited)
+    }
+
+    func testCuttingWholeFormattedSelectionRemovesItsMarkers() async throws {
+        let edited = try await editFormatted("Some **loud words** here.", type: "strong", selected: "loud words", action: "cut")
+        XCTAssertFalse(edited.contains("**"), edited)
+        XCTAssertTrue(edited.contains("Some"), edited)
+        XCTAssertTrue(edited.contains("here."), edited)
+    }
+
+    func testDeletingOnlyAHiddenFormattingMarkerLeavesThePairIntact() async throws {
+        let original = "Some **loud words** here."
+        let edited = try await editFormatted(original, type: "strong", selected: "closing marker", action: "delete")
+        XCTAssertEqual(edited, original)
     }
 
     func testOneUndoTakesTheWholePasteBack() async throws {

@@ -1847,6 +1847,7 @@
         }
       },
       input: function (value) {
+        if (state.mode === "sv" && ready) { value = vditor.getValue(); }
         state.value = value;
         invalidateReferenceLinkCache();
         cancelAnchorRequests();
@@ -1860,7 +1861,10 @@
         ready = true;
         keepPicturesOutOf(window.Lute);
         keepPastedBars(vditor.vditor.lute);
-        if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); }
+        if (state.mode === "sv") {
+          vditor.getValue = function () { return (this.vditor.sv.element.textContent + "\n").replace(/\n\n$/, "\n"); };
+          keepSourceText(vditor.vditor.lute);
+        } else { keepBarsInCells(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
         if (state.mode === "sv") { vditor.setValue(state.value, true); }   // Vditor put the text in before this
         applyHeaderFlowPadding();
@@ -2058,8 +2062,90 @@
     document.addEventListener("copy", copy, true);
     document.addEventListener("cut", function (e) {
       copy(e);
-      if (e.defaultPrevented) { document.execCommand("delete"); }
+      var selection = selectWholeMarkers();
+      if (selection === "cancel") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (e.defaultPrevented) {
+        if (!window.getSelection().isCollapsed) { document.execCommand("delete"); }
+      }
     }, true);
+    var replacing = false;
+    document.addEventListener("beforeinput", function (e) {
+      var typed = e.inputType === "insertText" && e.data;
+      if (replacing || !(typed || /^delete(?!By(Drag|Composition))/.test(e.inputType))) { return; }
+      var selection = selectWholeMarkers(typed);
+      if (!selection) { return; }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (selection === "cancel") { return; }
+      replacing = true;
+      try {
+        if (typed) { document.execCommand("insertText", false, typed); }
+        else if (!window.getSelection().isCollapsed) { document.execCommand("delete"); }
+      } finally { replacing = false; }
+    }, true);
+  }
+
+  // The rendered editor hides formatting markers, so a selection can remove only one side of them.
+  var PAIRED = '[data-type="strong"],[data-type="em"],[data-type="s"]';
+  function selectWholeMarkers(typed) {
+    var sel = window.getSelection(), changed = false, cancel = false;
+    var page = ready && vditor && state.mode === "ir" && vditor.vditor.ir.element;
+    if (!page || !sel.rangeCount || sel.isCollapsed || !page.contains(sel.getRangeAt(0).commonAncestorContainer)) { return false; }
+    var range = sel.getRangeAt(0).cloneRange();
+    Array.from(page.querySelectorAll(PAIRED)).reverse().forEach(function (node) {
+      if (!range.intersectsNode(node)) { return; }
+      var words = Array.from(node.children).find(function (child) { return child.matches("strong,em,s"); });
+      if (!words) { return; }
+      var picked = document.createRange(), ahead = document.createRange(), behind = document.createRange();
+      [picked, ahead, behind].forEach(function (part) { part.selectNodeContents(words); });
+      var from = ahead.comparePoint(range.startContainer, range.startOffset), to = behind.comparePoint(range.endContainer, range.endOffset);
+      if (from < 0) { ahead.collapse(true); } else if (from === 0) { ahead.setEnd(range.startContainer, range.startOffset); }
+      if (to > 0) { behind.collapse(false); } else if (to === 0) { behind.setStart(range.endContainer, range.endOffset); }
+      picked.setStart(ahead.endContainer, ahead.endOffset);
+      picked.setEnd(behind.startContainer, behind.startOffset);
+      var hasText = function (part) { return /[^\s\u200b]/.test(part.toString()); };
+      var atStart = !hasText(ahead), atEnd = !hasText(behind);
+      var startsIn = node.contains(range.startContainer), endsIn = node.contains(range.endContainer);
+      if (atStart === atEnd && !atStart) { return; }
+      if (!hasText(picked)) {
+        if (startsIn || endsIn) { cancel = true; }
+        return;
+      }
+      if (typed && startsIn && endsIn && atStart && atEnd) {
+        range.setStart(words, 0);
+        range.setEnd(words, words.childNodes.length);
+        changed = true;
+        return;
+      }
+      if (atStart && atEnd) {
+        if (startsIn) { range.setStartBefore(node); }
+        if (endsIn) { range.setEndAfter(node); }
+        changed = changed || startsIn || endsIn;
+        return;
+      }
+      var out = picked.extractContents(), first = out.firstChild, last = out.lastChild, space = "";
+      words.normalize();
+      var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
+      while (atEnd && walk.nextNode()) { edge = walk.currentNode; }
+      if (edge) {
+        space = (atStart ? /^\s*/ : /\s*$/).exec(edge.data)[0];
+        edge.data = atStart ? edge.data.slice(space.length) : edge.data.slice(0, edge.data.length - space.length);
+      }
+      if (atStart) { node.before(out, space); } else { node.after(space, out); }
+      if (startsIn || atEnd) { range.setStartBefore(first); }
+      if (endsIn || atStart) { range.setEndAfter(last); }
+      changed = true;
+    });
+    if (cancel) { return "cancel"; }
+    if (changed) {
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    return changed;
   }
 
   var docBase = "";
