@@ -301,13 +301,18 @@ final class PasteCaretVisibilityTests: XCTestCase {
           let last;
           if (walk) while (walk.nextNode()) if (walk.currentNode.data.includes('zebra')) last = walk.currentNode;
           const line = document.createRange();
-          if (last) line.selectNodeContents(last);
+          if (last) {
+            const at = last.data.lastIndexOf('zebra');
+            line.setStart(last, at); line.setEnd(last, at + 5);
+          }
           const rect = last && line.getBoundingClientRect(), shown = preview && preview.getBoundingClientRect();
+          const box = last && last.parentElement.closest('pre > code'), code = box && box.getBoundingClientRect();
           return {
             caret: !!caret && caret.height > 0 && sel.isCollapsed && root.contains(sel.focusNode) &&
               caret.top >= Math.max(header, bounds.top) - 1 && caret.bottom <= Math.min(innerHeight, bounds.bottom) + 1,
             atEnd: !!sel.focusNode && root.contains(sel.focusNode) && !/[^\\s\\u200b`]/.test(rest.toString()),
-            preview: !!rect && rect.height > 0 && rect.top >= shown.top && rect.bottom <= shown.bottom + 1
+            preview: !!rect && rect.height > 0 && rect.top >= shown.top && rect.bottom <= shown.bottom + 1 &&
+              (!code || (rect.top >= code.top - 1 && rect.bottom <= code.bottom + 1))
           };
         })()
         """
