@@ -1548,7 +1548,7 @@
     for (var i = 1, inProperty = false; i < lines.length; i++) {
       if (/^---\s*\u2038?\s*$/.test(lines[i])) { return text; }
       if (/^\S.*:\s+[|>][-+\d]*\s*$/.test(lines[i])) { inProperty = true; }
-      var fence = /^( {0,3})(?:```[^`]*$|~~~(?!\S*:(?:\s|$)))/.exec(lines[i]);
+      var fence = /^( {0,3})(?:`{3,}[^`]*$|~{3,}(?!\S*:(?:\s|$)))/.exec(lines[i]);
       if (fence && !(fence[1] && inProperty)) { break; }
     }
     return before[0] + " " + text.slice(before[0].length);
@@ -1562,13 +1562,13 @@
     // Editing a link's address draws the whole page again, by way of its Markdown. There, "***" is only ever a rule.
     var redraw = engine.SpinVditorIRDOM;
     engine.SpinVditorIRDOM = function (html) {
-      return redraw.call(this, html.replace(/^\s*<hr\b[^>]*>/, '<p data-block="0">***</p>'));
+      return redraw.call(this, html.replace(/^((?:\s*<p\b[^>]*>(?:\s|\u200b|<wbr>|<br\s*\/?>)*<\/p>)*\s*)<hr\b[^>]*>/, '$1<p data-block="0">***</p>'));
     };
     // Lute writes every rule as "---", so a second one further down would make properties of the text between them.
     var write = engine.VditorIRDOM2Md;
     engine.VditorIRDOM2Md = function (html) {
       var text = write.call(this, html);
-      return /^\s*<hr\b/.test(html) && withOpeningRule(text) === text ? text.replace(/^(\s*)---/, "$1***") : text;
+      return !/data-type="yaml-front-matter"/.test(html) && withOpeningRule(text) === text ? text.replace(/^(\s*)---/, "$1***") : text;
     };
   }
 
