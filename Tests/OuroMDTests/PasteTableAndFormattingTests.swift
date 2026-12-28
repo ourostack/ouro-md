@@ -1,0 +1,189 @@
+import AppKit
+import SwiftUI
+import WebKit
+import XCTest
+@testable import OuroMD
+
+/// ourostack/ouro-md#359 and #361
+@MainActor
+final class PasteTableAndFormattingTests: XCTestCase {
+    private var file: URL!
+    private var model: AppModel!
+    private var window: NSWindow!
+    private var web: WKWebView!
+
+    override func setUp() async throws {
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("paste-\(UUID().uuidString).md")
+        try "Ready.\n".write(to: file, atomically: true, encoding: .utf8)
+        model = AppModel()
+        model.autoSaveEnabled = false
+        model.setMode("ir")
+        let host = NSHostingView(rootView: EditorWebView(model: model))
+        window = NonActivatingHeadlessHostWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                                                 styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderFront(nil)
+        func editor(in view: NSView) -> WKWebView? {
+            (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(model.isReady)
+        web = try XCTUnwrap(editor(in: host))
+        model.loadInitialFile(file.path)
+        for _ in 0..<200 {
+            let text = try await web.evaluateJavaScript("document.querySelector('.vditor-ir .vditor-reset')?.textContent ?? ''") as? String
+            if text?.contains("Ready.") == true { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Timed out waiting for the initial document")
+    }
+
+    override func tearDown() async throws {
+        model.teardown()
+        window.close()
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    private func paste(_ plain: String, html: String? = nil, in markdown: String,
+                       at target: String, after: Int = 0, selecting: Int = 0) async throws -> String {
+        model.bridge?.setMarkdown(markdown + "\n")
+        let result = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const pause = ms => new Promise(done => setTimeout(done, ms));
+        let node;
+        for (let i = 0; i < 100 && !node; i++) {
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) if (walk.currentNode.data.includes(target)) { node = walk.currentNode; break; }
+          if (!node) await pause(20);
+        }
+        if (!node) throw new Error('Paste target not found: ' + target);
+        page.focus();
+        const offset = node.data.indexOf(target) + after;
+        getSelection().setBaseAndExtent(node, offset, node, offset + selecting);
+        const data = new DataTransfer();
+        data.setData('text/plain', plain);
+        if (html) data.setData('text/html', html);
+        node.parentElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        await pause(300);
+        return window.__ouroEditor.getValue();
+        """, arguments: ["plain": plain, "html": html ?? NSNull(), "target": target,
+                           "after": after, "selecting": selecting], contentWorld: .page)
+        return (result as? String ?? "").trimmingCharacters(in: .newlines)
+    }
+
+    private let table = "| Boat | Colour |\n| --- | --- |\n| Swift | Green |"
+
+    private func cells(_ markdown: String) -> [String] {
+        markdown.split(whereSeparator: { "|\n".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("-") }
+    }
+
+    func testMultilineTextStaysInTheTableCell() async throws {
+        let two = try await paste("one\ntwo", in: table, at: "Green")
+        XCTAssertEqual(cells(two), ["Boat", "Colour", "Swift", "one<br />twoGreen"])
+        let three = try await paste("one\r\ntwo\r\nthree", in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(three), ["Boat", "Colour", "Swift", "one<br />two<br />three"])
+        let end = try await paste("one\ntwo", in: table, at: "Swift", after: 5)
+        XCTAssertEqual(cells(end), ["Boat", "Colour", "Swiftone<br />two", "Green"])
+        let copied = try await paste("one\ntwo\n", html: "<p>one</p><p>two</p>", in: table, at: "Green")
+        XCTAssertEqual(cells(copied), ["Boat", "Colour", "Swift", "one<br />twoGreen"], "copied from a web page, with a line end after it")
+    }
+
+    func testLinesInATableCellKeepTheirFormattingAndBars() async throws {
+        let rich = try await paste("one\n\ntwo", html: "<p><a href=\"https://e.com\">one</a></p><p><img src=\"https://e.com/a.png\" alt=\"cat\"></p><p><b>two</b></p>",
+                                   in: table, at: "Green")
+        XCTAssertEqual(cells(rich), ["Boat", "Colour", "Swift", "[one](https://e.com)<br />![cat](https://e.com/a.png)<br />**two**Green"])
+        // Lute drops the space in front of an escaped bar.
+        let bars = try await paste("a | b\nc", in: table, at: "Swift", after: 5)
+        XCTAssertTrue(bars.contains("| Swifta\\| b<br />c | Green "), bars)
+        let indented = try await paste("if x:\n    go", in: table, at: "Green")
+        XCTAssertEqual(cells(indented), ["Boat", "Colour", "Swift", "if x:<br />goGreen"])
+    }
+
+    func testLinesPastedIntoFormattedTextStayInItsCell() async throws {
+        let bold = table.replacingOccurrences(of: "Green", with: "**Green**")
+        let paragraphs = try await paste("one\n\ntwo", html: "<p>one</p><p>two</p>", in: bold, at: "Green", after: 2)
+        XCTAssertEqual(cells(paragraphs), ["Boat", "Colour", "Swift", "**Grone<br />twoeen**"])
+        let link = try await paste("one\ntwo", in: table.replacingOccurrences(of: "Green", with: "[Green](https://e.com)"), at: "Green", after: 5)
+        XCTAssertEqual(cells(link), ["Boat", "Colour", "Swift", "[Greenone<br />two](https://e.com)"])
+        let spaced = try await paste("one\ntwo ", in: bold, at: "Green", after: 5)
+        XCTAssertEqual(cells(spaced), ["Boat", "Colour", "Swift", "**Greenone<br />two**"], "a space there would show the stars")
+        let code = try await paste("`foo\nbar`\nbaz", in: table, at: "Green")
+        XCTAssertEqual(cells(code), ["Boat", "Colour", "Swift", "`foo bar`<br />bazGreen"])
+    }
+
+    func testBackticksInPastedLinesDoNotJoinThem() async throws {
+        let commands = try await paste("a`b\n\nc`d", html: "<p><code>a`b</code></p><p><code>c`d</code></p>", in: table, at: "Green")
+        XCTAssertEqual(cells(commands), ["Boat", "Colour", "Swift", "``a`b``<br />``c`d``Green"])
+        let letters = try await paste("a ` b\n\nc ` d", in: table, at: "Green")
+        XCTAssertTrue(letters.contains("a ` b\n\nc ` d"), letters)
+        let stray = try await paste("the ` key\n\nrun `ls` now", in: table, at: "Green")
+        XCTAssertTrue(stray.contains("the ` key\n\nrun `ls` now"), stray)
+    }
+
+    func testLinesInATableCellKeepTheirOuterSpacesAndLinkAddresses() async throws {
+        let behind = try await paste("one\ntwo ", html: "<p>one</p><p>two </p>", in: table, at: "Green")
+        XCTAssertEqual(cells(behind), ["Boat", "Colour", "Swift", "one<br />two Green"])
+        let ahead = try await paste(" one\ntwo", in: table, at: "Swift", after: 5)
+        XCTAssertEqual(cells(ahead), ["Boat", "Colour", "Swift one<br />two", "Green"])
+        let link = try await paste("one\ntwo", html: "<p><a title=\"t\" href=\"https://e.com/?q=(a|b)\">one</a></p><p>two</p>", in: table, at: "Green")
+        XCTAssertEqual(cells(link), ["Boat", "Colour", "Swift", "[one](https://e.com/?q=(a%7Cb) \"t\")<br />twoGreen"])
+    }
+
+    func testWhatACellCannotHoldGoesBelowTheTable() async throws {
+        let kept = ["Boat", "Colour", "Swift", "Green"]
+        let grid = try await paste("| a | b |\n| --- | --- |\n| 1 | 2 |", in: table, at: "Green")
+        XCTAssertEqual(cells(grid), kept + ["a", "b", "1", "2"])
+        let code = try await paste("```\nlet a = 1\nlet b = 2\n```", in: table, at: "Green")
+        XCTAssertEqual(cells(code), kept + ["```", "let a = 1", "let b = 2", "```"])
+        let list = try await paste("one\ntwo", html: "<ul><li>one</li><li><b>two</b></li></ul>", in: table, at: "Green")
+        XCTAssertEqual(cells(list), kept + ["* one", "* **two**"])
+        let span = try await paste("one x|y\ntwo", html: "<p>one <code>x|y</code></p><p>two</p>", in: table, at: "Green")
+        XCTAssertTrue(span.contains("Green") && span.contains("one `x|y`") && span.contains("two"), span)
+    }
+
+    func testCopiedCodeWithABoldWordStaysCode() async throws {
+        let code = try await paste("let x = 1\nlet y = 2", html: "<html><body>\n<p class=\"p1\"><b>let </b>x = 1</p>\n<p class=\"p1\"><b>let </b>y = 2</p></body></html>",
+                                   in: "Thefirst line.", at: "first")
+        XCTAssertTrue(code.contains("```\nlet x = 1\nlet y = 2\n```"), code)
+    }
+
+    func testSpreadsheetPastesKeepTheirExistingBehavior() async throws {
+        let tsv = try await paste("one\ttwo\nthree\tfour", in: table, at: "Green")
+        XCTAssertEqual(cells(tsv), ["Boat", "Colour", "Swift", "one\ttwo", "three\tfourGreen"])
+        let html = "<table><tr><td>one</td><td>two</td></tr><tr><td>three</td><td>four</td></tr></table>"
+        let rich = try await paste("one\ttwo\nthree\tfour", html: html, in: table, at: "Green")
+        XCTAssertEqual(cells(rich), ["Boat", "Colour", "Swift", "Green", "one", "two", "three", "four"])
+    }
+
+    func testPastedEmphasisKeepsSpacesOutsideItsMarkers() async throws {
+        let trailing = try await paste("mine ", html: "<b>mine </b>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(trailing, "The**mine** first line.")
+        let leading = try await paste(" mine", html: "<b> mine</b>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(leading, "The **mine**first line.")
+        let both = try await paste(" mine ", html: "<b> mine </b>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(both, "The **mine** first line.")
+        let italic = try await paste(" mine ", html: "<i> mine </i>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(italic, "The *mine* first line.")
+        let struck = try await paste("mine ", html: "<s>mine </s>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(struck, "The~~mine~~ first line.")
+        let unbroken = try await paste("mine ", html: "<b>mine&nbsp;</b>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(unbroken, "The**mine** first line.")
+        let nested = try await paste(" mine ", html: "<b><i> mine </i></b>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(nested, "The ***mine*** first line.")
+        let wrapped = try await paste(" mine ", html: "<b><span> mine </span></b>", in: "Thefirst line.", at: "first")
+        XCTAssertEqual(wrapped, "The **mine** first line.")
+        let inside = try await paste("before mine after", html: "before<b> mine </b>after",
+                                     in: "Thefirst line.", at: "first")
+        XCTAssertEqual(inside, "Thebefore **mine** afterfirst line.")
+    }
+
+    func testPastedLinksKeepTheirValidLabels() async throws {
+        let link = try await paste(" mine ", html: "<a href=\"https://example.com\"> mine </a>",
+                                   in: "Thefirst line.", at: "first")
+        XCTAssertEqual(link, "The [ mine ](https://example.com) first line.")
+    }
+}

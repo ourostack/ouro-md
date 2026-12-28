@@ -2241,23 +2241,51 @@
 
   // Rich text copied from chat, mail and web pages: emoji sent as pictures become
   // characters, a blob: picture (it exists only in the app it came from) becomes
-  // its description, and a span's hover title goes, because Lute writes it into
-  // the file as an inline memo.
+  // its description, a span's hover title goes, and spaces at the edges of emphasis
+  // move outside it so Lute doesn't put them inside Markdown's emphasis markers.
   function pasteCleaned(e, dt) {
     if (e.ouroCleaned) { return; }
     var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
+    var spaced = false;
+    if (state.mode !== "sv" && !body.querySelector("table")) {
+      Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
+        function edge(node, side) {
+          while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
+            node = node[side];
+          }
+          return node;
+        }
+        var first = edge(element.firstChild, "firstChild"), last = edge(element.lastChild, "lastChild");
+        var leading = first && first.nodeType === 3 && /^\s+/.exec(first.data);
+        var trailing = last && last.nodeType === 3 && /\s+$/.exec(last.data);
+        if (leading) {
+          first.data = first.data.slice(leading[0].length);
+          element.before(document.createTextNode(leading[0]));
+          spaced = true;
+        }
+        if (trailing) {
+          var suffix = first === last ? /\s+$/.exec(last.data) : trailing;
+          if (suffix) {
+            last.data = last.data.slice(0, -suffix[0].length);
+            element.after(document.createTextNode(suffix[0]));
+            spaced = true;
+          }
+        }
+      });
+    }
     var pictures = Array.from(body.querySelectorAll("img")).filter(function (img) {
       return /^blob:/.test(img.getAttribute("src")) || (img.alt && /\/Emoji$/.test(img.getAttribute("itemtype"))) ||
         /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
     });
     var titled = body.querySelectorAll("span[title]");
-    if (!pictures.length && !titled.length) { return; }
+    if (!pictures.length && !titled.length && !spaced) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });
     titled.forEach(function (span) { span.removeAttribute("title"); });
     var clean = new DataTransfer();
-    clean.setData("text/html", body.innerHTML);
+    // Without <body>, Vditor loses the line end some apps start with, which it knows copied code by.
+    clean.setData("text/html", "<body>" + body.innerHTML);
     clean.setData("text/plain", dt.getData("text/plain"));
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     paste.ouroCleaned = true;
@@ -2284,6 +2312,25 @@
       insertAtCursor(inCode ? text.replace(/\s*\n\s*/g, " ") : text);
       return;
     }
+    var lines = !source && /^(TD|TH)$/.test(line.tagName) && linesForCell(text, html);
+    if (lines) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      // A space just inside bold text's or a link's own marks would show the marks.
+      var marked = node.closest(".vditor-ir__node"), inside = marked && line.contains(marked) ? marked : line;
+      var words = function (after) {
+        var part = document.createRange();
+        part.selectNodeContents(inside);
+        if (!after) { part.setEnd(range.startContainer, range.startOffset); }
+        else if (inside.contains(range.endContainer)) { part.setStart(range.endContainer, range.endOffset); }
+        part = part.cloneContents();
+        part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
+        return /\S/.test(part.textContent);
+      };
+      insertAtCursor((/^ /.test(text) && words(false) ? " " : "") + lines +
+        (/ [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : ""));
+      return;
+    }
     var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
     // Source mode keeps plain text as it is.
     if (!edges || !(edges[1] || edges[2]) || (source ? !html : !isOneParagraph(text, html))) { return; }
@@ -2304,8 +2351,35 @@
 
   function isOneParagraph(text, html) {
     var lute = vditor.vditor.lute;
-    var page = new DOMParser().parseFromString(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text), "text/html").body;
-    return page.children.length === 1 && page.firstElementChild.tagName === "P";
+    var blocks = blocksOf(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text));
+    return blocks.length === 1 && blocks[0].tagName === "P";
+  }
+
+  function blocksOf(html) {
+    return Array.from(new DOMParser().parseFromString(html, "text/html").body.children);
+  }
+
+  // Lines of ordinary text stay in the table cell they're pasted into, as Markdown. Null for anything a cell can't
+  // hold, such as a list, code or rows from a spreadsheet, which Vditor puts below the table.
+  function linesForCell(text, html) {
+    var lute = vditor.vditor.lute, plain = text.replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, "");
+    if (!/\n/.test(plain) || /\t/.test(plain)) { return null; }
+    if (html) {
+      var body = new DOMParser().parseFromString(html, "text/html").body;
+      if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
+          (/<p class="p1">/.test(html) && /^[^\S\n]/m.test(plain))) { return null; }
+      plain = lute.HTML2Md(html).trim();
+      if (!/\n/.test(plain)) { return null; }
+    }
+    // Lute drops the rest of a row after a bar in code, escaped or not.
+    if (/`[^`]*\|[^`]*`/.test(plain) || !blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
+    // Code ends at as many backticks as it began with, in the same paragraph. On one line, one that isn't code could pair with the next.
+    var code = /(`+)(?!`)(?:(?!\n[^\S\n]*\n)[\s\S])*?[^`]\1(?!`)|`+/g;
+    if (/\\`/.test(plain) || (plain.match(code) || []).some(function (run) { return /^`+$/.test(run); })) { return null; }
+    // A line end inside bold text or a link would split the row, a bar would start a new column, and typing two spaces
+    // together puts a non-breaking one in the file. Lute keeps the backslash of a bar in a link's address.
+    return plain.trim().replace(code, function (run) { return run.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/ {2,}/g, " ")
+      .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, "\\|");
   }
 
   function onTransfer(e) {
@@ -2324,8 +2398,8 @@
     }
     if (!dt.files || dt.files.length === 0) {
       if (e.type === "paste") {
-        if (!e.ouroCleaned) { pasteTyped(e, dt); }
-        if (!e.defaultPrevented) { pasteCleaned(e, dt); }
+        if (!e.ouroCleaned) { pasteCleaned(e, dt); }
+        if (!e.defaultPrevented) { pasteTyped(e, dt); }
       }
       return;
     }
