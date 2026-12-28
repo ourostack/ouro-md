@@ -131,6 +131,28 @@ final class SourceModeKeepsTextTests: XCTestCase {
         try await check("one\n\n***\n\nTitle\n---\n\nend", after: "end", type: "z", gives: "one\n\n***\n\nTitle\n---\n\nendz")
     }
 
+    func testTypingKeepsBlankLinesInLists() async throws {
+        let web = try await sourceEditor()
+        let cases = [
+            "- item\n\n  line one",
+            "- one\n\n  ```\n  code\n  ```",
+            "1. one\n\n   under",
+            "- one\n\n- two",
+            "- one\n \t\n\n  under",
+            "> one\n>\n> two"
+        ]
+        for list in cases {
+            let text = list + "\n\nend"
+            let outside = try await typing("z", after: "end", in: text, web)
+            XCTAssertEqual(outside, text + "z", "typing outside: \(list)")
+            let inside = try await typing("z", after: "one", in: text, web)
+            if list.contains("one") {
+                XCTAssertEqual(inside, text.replacingOccurrences(of: "one", with: "onez", options: [], range: text.range(of: "one")),
+                               "typing inside: \(list)")
+            }
+        }
+    }
+
     func testTypingKeepsEverythingElseInTheFile() async throws {
         let web = try await sourceEditor()
         func value() async throws -> String {
