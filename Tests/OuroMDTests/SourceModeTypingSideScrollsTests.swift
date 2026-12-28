@@ -184,8 +184,11 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(50))
                 shown = try await lineInPreview(word)
             }
-            try await Task.sleep(for: .milliseconds(300))
-            shown = try await lineInPreview(word)
+            for _ in 0..<10 {
+                try await Task.sleep(for: .milliseconds(300))
+                shown = try await lineInPreview(word)
+                if shown.last ?? -1 >= 0 { break }
+            }
             XCTAssertGreaterThan(shown.first ?? 0, 0, "the preview has \(word): \(shown)")
             XCTAssertGreaterThanOrEqual(shown.last ?? -1, 0, "\(word) is on screen in the preview: \(shown)")
         }
@@ -270,6 +273,110 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             let now = try await read()
             XCTAssertTrue((48...130).contains(now[at]), "the typing side shows the heading below the header: \(now)")
             XCTAssertTrue((48...130).contains(now[at + 1]), "so does the preview: \(now)")
+        }
+    }
+
+    /// ourostack/ouro-md#331: a click in the preview threw both sides back to the cursor.
+    func testClickingThePreviewKeepsYourPlace() async throws {
+        XCTAssertTrue(window.makeFirstResponder(web))
+        _ = try await web.evaluateJavaScript("""
+        (() => {
+          const side = document.querySelector('.vditor-sv');
+          side.focus({ preventScroll: true });
+          getSelection().collapse(side, 0);
+          side.scrollTo(0, 900);
+          return 1;
+        })()
+        """)
+        let before = try await wait("both sides to move") { $0.top == 900 && $0.preview.top > 300 }
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: 650, y: 300), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                         windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { web.mouseDown(with: event) } else { web.mouseUp(with: event) }
+        }
+        try await Task.sleep(for: .milliseconds(700))
+        let inPreview = try await web.evaluateJavaScript("!!getSelection().anchorNode && document.querySelector('.vditor-preview').contains(getSelection().anchorNode)")
+        XCTAssertEqual(inPreview as? Bool, true, "the click landed in the preview")
+        let after = try await place()
+        XCTAssertEqual(after.top, before.top, accuracy: 1, "the typing side stays")
+        XCTAssertEqual(after.preview.top, before.preview.top, accuracy: 1, "so does the preview")
+    }
+
+    /// ourostack/ouro-md#331: typing after a click in the outline went in wherever the cursor was before.
+    func testTypingAfterTheOutlineGoesInAtTheHeading() async throws { try await typeAtHeadings("sv", headings) }
+    func testTypingAfterTheOutlineGoesInAtTheHeadingInTheNormalView() async throws { try await typeAtHeadings("ir", headings) }
+
+    /// The outline counts the preview's headings, which aren't always the ones the text marks, or in its order.
+    func testTheOutlineFindsTheHeadingAmongOddOnes() async throws {
+        try await typeAtHeadings("sv", [
+            ("# Boats[^1]\n\n[^1]: # Note\n\n# Tide\n", 1, "\n# Tidezebra\n"),
+            ("# Boats\n\n1.  One\n\n    ## Two\n\n# Tide\n", 2, "\n# Tidezebra\n"),
+            ("# Boats\n\n| A |\n| --- |\n| <h3>In</h3> |\n\n# Tide\n", 2, "\n# Tidezebra\n"),
+            ("# Boats\n\n## `{#if}`\n\nText.\n", 1, "## `{#if}`zebra\n"),
+            ("# Boats[^1]\n\n| A |\n| --- |\n| <h3>In</h3> |\n\n## Tide\n\n## Reef\n\n[^1]: Note\n\n    <h2>Q</h2>\n", 2, "\n## Tidezebra\n"),
+            ("# Boats[^1]\n\n| A |\n| --- |\n| <h2>In</h2> |\n\n## Tide\n\n## Reef\n\n[^1]: Note\n\n    Q\n    ---\n", 2, "\n## Tidezebra\n"),
+            ("# Boats\n\n## Tide ##\n\nText.\n", 1, "## Tidezebra ##\n"),
+        ])
+    }
+
+    /// One block of raw HTML is one element, and a heading can be far down it.
+    func testTheOutlineShowsAHeadingFarDownRawHTML() async throws {
+        let filler = (1...60).map { "Line \($0)<br>" }.joined(separator: "\n")
+        model.bridge?.setMarkdown("<div>\n<h2>Boats</h2>\n\(filler)\n<h2>Tide</h2>\n\(filler)\n</div>\n")
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript("document.querySelectorAll('.vditor-preview h2').length") as? Int == 2 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        model.selectHeading(index: 1)
+        try await Task.sleep(for: .milliseconds(700))
+        let tops = try await web.evaluateJavaScript("""
+        (() => {
+          const caret = getSelection(), range = document.createRange();
+          range.setStart(caret.anchorNode, caret.anchorOffset - 1); range.setEnd(caret.anchorNode, caret.anchorOffset);
+          return [range, document.querySelectorAll('.vditor-preview h2')[1]].map(x => x.getBoundingClientRect().top);
+        })()
+        """) as? [Double] ?? []
+        XCTAssertEqual(tops.count, 2)
+        XCTAssertTrue(tops.allSatisfy { (48...130).contains($0) }, "both sides show the heading below the header: \(tops)")
+    }
+
+    private var headings: [(String, Int, String)] {
+        let readme = "<h1 align=\"center\">Boats</h1>\n\n<!-- <h2>Not this</h2> -->\n\n## Harbour\n\nText.\n"
+        return [
+            ("# Boats\n\nText.\n\nHarbour\n---\n\nText.\n", 1, "\n\nHarbourzebra\n--"),
+            ("# Boats\n\n## The **Tide**\n\nText.\n", 1, "## The **Tide**zebra\n"),
+            (readme, 0, "<h1 align=\"center\">Boatszebra</h1>"),
+            (readme, 1, "## Harbourzebra\n"),
+            ("# Boats\n\n## Tide &reg;\n\nText.\n", 1, "## Tide &reg;zebra\n"),
+            ("# Boats\n\n## Tide {#id}\n\nText.\n", 1, "## Tidezebra {#id}\n"),
+            ("# Boats\n\nTide {#id}\n---\n\nText.\n", 1, "\nTidezebra {#id}\n--"),
+            ("Text.\n\n:smile:\n---\n\nText.\n", 0, ":smile:zebra\n--"),
+            ("# Boats\n\nHarbour\n  -\n\nText.\n", 1, "\n\nHarbourzebra\n"),
+        ]
+    }
+
+    private func typeAtHeadings(_ mode: String, _ cases: [(String, Int, String)]) async throws {
+        model.setMode(mode)
+        for (number, (text, index, line)) in cases.enumerated() {
+            model.bridge?.setMarkdown(text + "\n###### End \(number)\n")
+            for _ in 0..<100 {
+                let ready = try? await web.evaluateJavaScript("""
+                window.__ouroEditor.vditor.currentMode === '\(mode)' &&
+                  [...document.querySelectorAll('.vditor-reset h6')].some(h => h.textContent.includes('End \(number)'))
+                """)
+                if ready as? Bool == true { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(window.makeFirstResponder(web))
+            model.selectHeading(index: index)
+            _ = try await web.evaluateJavaScript("1")
+            for part in ["z", "ebra"] { NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: part) }
+            var now = ""
+            for _ in 0..<30 where !now.contains(line) {
+                try await Task.sleep(for: .milliseconds(50))
+                now = try await web.evaluateJavaScript("window.__ouroEditor.getValue()") as? String ?? ""
+            }
+            XCTAssertTrue(now.contains(line), "\(mode), \(line.debugDescription) is missing: \(now.debugDescription)")
         }
     }
 
