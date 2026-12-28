@@ -2940,19 +2940,20 @@
     e.target.dispatchEvent(paste);
   }
 
-  // Vditor writes a pasted heading's words twice when they're underlined with === or ---, so give it one with #.
   // Vditor reads what's pasted as a document of its own, where a first line of --- starts front matter. Only a
   // document's own first lines can be that, so anywhere else the rule is written as ***.
   function pasteRule(e, dt) {
     var html = dt.getData("text/html"), text = html ? vditor.vditor.lute.HTML2Md(html) : dt.getData("text/plain");
-    var rule = /^((?:\s*\n)? {0,3})---(?=[^\S\n]*\n\s*\S)/, sel = window.getSelection(), root = editingSurface();
+    var rule = /^((?:\s*\n)? {0,3})---(?=[^\S\n]*(?:\n|$))/, sel = window.getSelection(), root = editingSurface();
     if (state.mode === "sv" || !rule.test(text) || !sel.rangeCount || !root.contains(sel.focusNode)) { return; }
     var range = sel.getRangeAt(0), at = range.startContainer, near = at.nodeType === 1 ? at : at.parentElement;
-    if (near.closest("code,[data-type$='-block'],[data-type='yaml-front-matter']")) { return; }
-    var ahead = document.createRange();
+    if (codeAt(range) || near.closest("[data-type$='-block'],[data-type='yaml-front-matter']")) { return; }
+    var ahead = document.createRange(), block = near;
     ahead.selectNodeContents(root);
     ahead.setEnd(at, range.startOffset);
-    if (!/[^\s\u200b]/.test(ahead.toString()) && /^\s*---[^\S\n]*\n(?:[\s\S]*\n)?---[^\S\n]*(?:\n|$)/.test(text)) { return; }
+    while (block !== root && block.parentElement !== root) { block = block.parentElement; }
+    while (block && (block = block.previousElementSibling) && block.tagName === "P") { /* a blank line */ }
+    if (!block && !hasWordsIn(ahead) && /^\s*---[^\S\n]*\n(?:[\s\S]*\n)?---[^\S\n]*(?:\n|$)/.test(text)) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     var clean = new DataTransfer();
@@ -2960,6 +2961,7 @@
     e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean }));
   }
 
+  // Vditor writes a pasted heading's words twice when they're underlined with === or ---, so give it one with #.
   function pasteHeadings(e, dt) {
     var text = dt.getData("text/plain");
     if (state.mode === "sv" || dt.getData("text/html") || !/^[ >]*(=+|-+)[ \t]*$/m.test(text)) { return; }
@@ -3001,10 +3003,7 @@
     var line = node && node.closest(source ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");
     // The editor itself is a <pre>, so only a code block inside the line counts, such as one in a list.
     if (!line || !line.contains(range.endContainer) || (!source && line.contains(node.closest("pre")))) { return; }
-    // Selected from its first letter, code starts in the hidden backtick in front of it.
-    var end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
-    var code = node.closest("code") || (node.closest(".vditor-ir__marker") && end.closest("code"));
-    var inCode = !source && !!code && line.contains(code) && (code.contains(node) || code.parentElement === node.parentElement);
+    var code = codeAt(range), inCode = !source && !!code && line.contains(code);
     if (inCode || /^ +$/.test(text)) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -3022,9 +3021,7 @@
         part.selectNodeContents(inside);
         if (!after) { part.setEnd(range.startContainer, range.startOffset); }
         else if (inside.contains(range.endContainer)) { part.setStart(range.endContainer, range.endOffset); }
-        part = part.cloneContents();
-        part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
-        return /\S/.test(part.textContent);
+        return hasWordsIn(part);
       };
       insertAtCursor((/^ /.test(text) && words(false) ? " " : "") + lines +
         (/ [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : ""));
@@ -3066,6 +3063,21 @@
     setTimeout(function () {
       if (edits === seen && page.textContent !== before) { page.dispatchEvent(new InputEvent("input", { bubbles: true })); }
     }, 0);
+  }
+
+  // Selected from its first letter, code starts in the hidden backtick in front of it.
+  function codeAt(range) {
+    var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    var end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+    var code = node.closest("code") || (node.closest(".vditor-ir__marker") && end.closest("code"));
+    return code && (code.contains(node) || code.parentElement === node.parentElement) ? code : null;
+  }
+
+  // Whether there are words in it besides the marks that make them bold, a link and so on.
+  function hasWordsIn(range) {
+    var part = range.cloneContents();
+    part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
+    return /[^\s\u200b]/.test(part.textContent);
   }
 
   function isOneParagraph(text, html) {
@@ -3231,33 +3243,60 @@
 
   function makeRoom(dt) {
     var text = dt.getData("text/plain"), html = dt.getData("text/html"), sel = window.getSelection(), root = editingSurface();
-    var at = sel.rangeCount && sel.getRangeAt(0).startContainer, line = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
-    if (!state.editable || !line || line.parentElement !== root || !(text || html) || isOneParagraph(text, html)) { return; }
+    var at = sel.rangeCount && root.contains(sel.focusNode) && sel.getRangeAt(0).startContainer;
+    if (!state.editable || !at || !splittableAt(root, at) || !/\S/.test(html || text) || !pastedBlocks(text, html).length || isOneParagraph(text, html)) { return; }
     if (!sel.isCollapsed) { document.execCommand("delete"); }
     splitParagraph(root, text, html);
+  }
+
+  // The paragraph at a place, if it stands on its own or in a quote.
+  function splittableAt(root, at) {
+    var line = at && (at.nodeType === 1 ? at : at.parentElement).closest("p"), above = line && line.parentElement;
+    while (above && above !== root && above.tagName === "BLOCKQUOTE") { above = above.parentElement; }
+    return above === root ? line : null;
   }
 
   // Vditor puts several blocks below the paragraph they're pasted into, so the words behind the caret go below them
   // first. It puts a single paragraph in among the words there and drops the line ends around it.
   function splitParagraph(root, text, html) {
     var sel = window.getSelection(), single = isOneParagraph(text, html);
-    function paragraph() {
-      var at = sel.focusNode, found = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
-      return found && found.parentElement === root ? found : null;
+    var before = single && /^[^\S\r\n]*[\r\n]/.test(text), after = !single || /[\r\n]\s*$/.test(text);
+    if (!before && !after) { return; }
+    function side(within, ahead) {
+      var part = document.createRange();
+      part.selectNodeContents(within);
+      if (ahead) { part.setEnd(sel.focusNode, sel.focusOffset); } else { part.setStart(sel.focusNode, sel.focusOffset); }
+      return hasWordsIn(part);
     }
     function hasWords(ahead) {
-      var line = paragraph(), side = document.createRange();
-      if (!line) { return false; }
-      side.selectNodeContents(line);
-      if (ahead) { side.setEnd(sel.focusNode, sel.focusOffset); } else { side.setStart(sel.focusNode, sel.focusOffset); }
-      return /[^\s\u200b]/.test(side.toString());
+      var line = splittableAt(root, sel.focusNode);
+      return !!line && side(line, ahead);
     }
-    if (single && /^[^\S\r\n]*[\r\n]/.test(text) && hasWords(true)) { document.execCommand("insertParagraph"); }
-    if ((single && !/[\r\n]\s*$/.test(text)) || !hasWords(false)) { return; }
+    // Split in two, bold text or a link would show its marks, so the paste goes beside it.
+    var line = splittableAt(root, sel.focusNode), at = sel.focusNode, marked = null;
+    for (; line && at !== line; at = at.parentNode) { if (at.nodeType === 1 && at.classList.contains("vditor-ir__node")) { marked = at; } }
+    if (marked) {
+      var beside = document.createRange();
+      if (side(marked, true)) { beside.setStartAfter(marked); } else { beside.setStartBefore(marked); }
+      sel.removeAllRanges();
+      sel.addRange(beside);
+    }
+    if (before && hasWords(true)) { document.execCommand("insertParagraph"); }
+    if (!after || !hasWords(false)) { return; }
+    var first = !hasWords(true);
     document.execCommand("insertParagraph");
-    var above = paragraph();
+    var above = splittableAt(root, sel.focusNode);
     above = above && above.previousElementSibling;
-    if (above) { sel.selectAllChildren(above); sel.collapseToEnd(); }
+    if (!above) { return; }
+    sel.selectAllChildren(above);
+    sel.collapseToEnd();
+    if (first) {
+      setTimeout(function () {
+        if (!above.isConnected || /[^\s\u200b]/.test(above.textContent) || above.querySelector("img") || above.contains(sel.focusNode)) { return; }
+        above.remove();
+        root.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      }, 0);
+    }
   }
 
   function insertAtCursor(text) {
