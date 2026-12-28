@@ -1912,6 +1912,7 @@
       var sign = texts.join("")[0] || (type === "s" ? "~" : "*");
       var full = sign.repeat(type === "strong" ? 2 : type === "em" ? 1 : Math.max.apply(null, texts.map(function (text) { return text.length; }).concat(1)));
       marks.forEach(function (mark) { mark.remove(); });
+      words.normalize();
       ["before", "after"].forEach(function (side) {
         // Markdown doesn't read a star next to a space as bold.
         var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
