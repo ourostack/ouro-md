@@ -242,7 +242,11 @@ final class PasteCaretVisibilityTests: XCTestCase {
         })()
         """)
         try await Task.sleep(for: .milliseconds(400))
-        // Code taller than the window scrolls inside its own box in the preview.
+        // Code taller than the window scrolls inside its own box in the preview. Vditor asks for the window's
+        // outer height, which this test's window gives as 0.
+        if pasted == .code {
+            _ = try await web.evaluateJavaScript("Object.defineProperty(window, 'outerHeight', { value: innerHeight }); 1")
+        }
         let harbours = (1...(pasted == .code ? 90 : 30)).map { "Harbour \($0)" }
         let paste = switch pasted {
         case .lines: "\n\n" + (harbours + ["zebra"]).joined(separator: "\n\n")
