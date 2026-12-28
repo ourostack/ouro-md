@@ -2731,17 +2731,23 @@
     window.getSelection().collapse(line.firstChild, 1);
   }
 
-  // For the document as it was opened, Vditor remembers the caret from just after opening, so undoing a first paste would
-  // take it there. The first text that differs is where the edit was.
-  function caretAtFirstDifference(root, changed) {
-    var text = root.textContent, at = 0, walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), node = null, next;
+  // Vditor puts the caret where it was after the edit before, or as the document opened. Put it where the text changed.
+  function caretAtChange(root, changed) {
+    var text = root.textContent, at = 0, sel = window.getSelection(), front = document.createRange();
+    if (text === changed) { return; }
     while (at < text.length && text[at] === changed[at]) { at += 1; }
+    front.selectNodeContents(root);
+    if (sel.focusNode && root.contains(sel.focusNode)) {
+      front.setEnd(sel.focusNode, sel.focusOffset);
+      if (front.toString().length === at) { return; }
+    }
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), node = null, next;
     while ((next = walker.nextNode())) {
       node = next;
       if (at <= node.length) { break; }
       at -= node.length;
     }
-    if (node) { window.getSelection().collapse(node, Math.min(at, node.length)); }
+    if (node) { sel.collapse(node, Math.min(at, node.length)); }
   }
 
   function installPasteCaretReveal() {
@@ -3639,7 +3645,7 @@
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
         var root = editingSurface(), changed = root.textContent;
         vditor.vditor.undo.undo(vditor.vditor);
-        if (undoState.undoStack.length < 2) { caretAtFirstDifference(root, changed); }
+        caretAtChange(root, changed);
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
         setDirty(true);

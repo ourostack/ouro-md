@@ -94,7 +94,7 @@ final class PasteCaretVisibilityTests: XCTestCase {
         XCTAssertTrue(text.hasSuffix("\n\nzebra\n"), text)
     }
 
-    func testUndoingAFirstPasteReturnsToWhereItWas() async throws {
+    func testUndoReturnsToWhereThePasteWas() async throws {
         for mode in ["ir", "sv"] {
             let text = (1...40).map { "Paragraph \($0)." }.joined(separator: "\n\n") + "\n"
             let (_, web, close) = try await editor(mode: mode, text: text)
