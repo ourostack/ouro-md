@@ -181,6 +181,11 @@ final class PasteKeepsSpacesTests: XCTestCase {
         }
         let code = try await paste("one\n\n```\ntwo\n``` ", after: "The first line.", typing: "")
         XCTAssertTrue(code.contains("```\ntwo\n```"), code)
+        for html in ["<div style=\"font-family: Menlo, monospace; white-space: pre;\"><div>let a = 1</div><div>let b = </div></div>",
+                     "<html><body>\n<p class=\"p1\">let a = 1</p>\n<p class=\"p1\">let b = </p></body></html>"] {
+            let copied = try await paste("let a = 1\nlet b = ", html: html, after: "The first line.", typing: "2")
+            XCTAssertTrue(copied.contains("```\nlet a = 1\nlet b = 2\n```"), copied)
+        }
     }
 
     /// Double-clicking the word didn't show this; Shift-Option-Left selects from the hidden backtick in front of it.

@@ -2339,7 +2339,13 @@
     // Several blocks go below the line, where only the space behind them counts.
     if (!source && !isOneParagraph(text, html)) {
       var behind = / +$/.exec(text);
-      if (behind && endsInWords(text, html)) { setTimeout(function () { insertAtCursor(behind[0]); }, 0); }
+      if (behind && endsInWords(text, html)) {
+        setTimeout(function () {
+          // Vditor makes a code block, spaces and all, of what an editor such as Xcode copies as paragraphs.
+          var caret = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+          if (caret && !caret.closest('[data-type="code-block"]')) { insertAtCursor(behind[0]); }
+        }, 0);
+      }
       return;
     }
     var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
