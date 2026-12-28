@@ -89,13 +89,29 @@
   // Typing scrolls only far enough to show the cursor, and a blank line can follow the one it's on.
   function typingSideShowsEnd(side) { return endBelow(side, side) < 40; }
 
-  function showPreviewEnd() {
-    var preview = document.querySelector("#editor .vditor-preview");
-    var below = preview ? endBelow(preview, preview.querySelector(".vditor-reset")) : 0;
+  function scrollPreviewToEnd(preview, code) {
+    var below = endBelow(preview, preview.querySelector(".vditor-reset"));
     if (below > 0) { preview.scrollTop += below + 24; }
     // Vditor makes code taller than the window scroll inside its own box.
-    var code = preview && preview.querySelector(".vditor-reset > pre:last-child > code");
     if (code) { code.scrollTop = code.scrollHeight; }
+  }
+
+  var codeGrowth;
+  function showPreviewEnd() {
+    if (codeGrowth) { codeGrowth.disconnect(); }
+    var preview = document.querySelector("#editor .vditor-preview");
+    if (!preview) { return; }
+    var code = preview.querySelector(".vditor-reset > pre:last-child > code");
+    scrollPreviewToEnd(preview, code);
+    if (!code) { return; }
+    // The first code in a window gets its styles after it's drawn, which makes it taller.
+    var shownAt = preview.scrollTop;
+    codeGrowth = new ResizeObserver(function (_, observer) {
+      if (!code.isConnected || preview.scrollTop !== shownAt) { observer.disconnect(); return; }
+      scrollPreviewToEnd(preview, code);
+      shownAt = preview.scrollTop;
+    });
+    codeGrowth.observe(code, { box: "border-box" });
   }
 
   // Vditor places the preview in proportion as the typing side scrolls, which can leave out the end.
