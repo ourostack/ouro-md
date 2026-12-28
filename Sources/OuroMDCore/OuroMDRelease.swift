@@ -4,11 +4,13 @@ public enum OuroMDRelease {
     public static let appName = "Ouro MD"
     public static let bundleIdentifier = "bot.ouro.md"
     public static let repository = "ourostack/ouro-md"
-    public static let version = "0.9.198"
+    public static let version = "0.9.200"
     public static let userAgent = "OuroMD/\(version)"
     public static let releaseDate = "2026-12-28"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
+        "Tables keep every cell. A bar inside a cell, in code or in what you paste, could push the last words of its row out of the file.",
+        "Text pasted from Google Docs is bold only where the document is, and a pasted heading underlined with === is no longer doubled.",
         "A paste over the first word of inline code is saved, and several pasted paragraphs or list items keep the space at their end.",
         "Source mode keeps all of your text. Typing could drop spaces, link titles, a code block's language, and tags inside tables, and the next save wrote the file without them.",
         "Several lines pasted into a table cell stay in that cell, and pasted bold, italic or struck-through text that ends in a space no longer shows stars.",

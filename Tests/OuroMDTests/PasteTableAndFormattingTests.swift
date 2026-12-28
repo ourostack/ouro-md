@@ -141,8 +141,42 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(code), kept + ["```", "let a = 1", "let b = 2", "```"])
         let list = try await paste("one\ntwo", html: "<ul><li>one</li><li><b>two</b></li></ul>", in: table, at: "Green")
         XCTAssertEqual(cells(list), kept + ["* one", "* **two**"])
-        let span = try await paste("one x|y\ntwo", html: "<p>one <code>x|y</code></p><p>two</p>", in: table, at: "Green")
-        XCTAssertTrue(span.contains("Green") && span.contains("one `x|y`") && span.contains("two"), span)
+    }
+
+    /// ourostack/ouro-md#371
+    func testABarStaysInItsTableCell() async throws {
+        let grid = "| a | b |\n| --- | --- |\n| Green | last |"
+        for (plain, html, cell) in [("p | q", nil, #"p \| q"#), ("`p | q`", nil, #"`p \| q`"#),
+                                    ("p | q", "<p><code>p | q</code></p>", #"`p \| q`"#),
+                                    ("one x|y\ntwo", "<p>one <code>x|y</code></p><p>two</p>", #"one `x\|y`<br />two"#)] as [(String, String?, String)] {
+            let pasted = try await paste(plain, html: html, in: grid, at: "Green")
+            XCTAssertTrue(pasted.contains("| \(cell)Green | last |"), pasted)
+        }
+        let coded = "| a | b | c |\n| --- | --- | --- |\n| `x \\| y` | m \\| n | last |\n\nBelow."
+        for (target, after) in [("last", "!last |"), ("Below", "| last |\n\n!Below.")] {
+            let typed = try await paste("!", in: coded, at: target)
+            XCTAssertTrue(typed.contains(#"| `x \| y` | m \| n | "#) && typed.contains(after), typed)
+        }
+    }
+
+    /// ourostack/ouro-md#372
+    func testAGoogleDocsPasteIsOnlyBoldWhereTheDocumentIs() async throws {
+        let html = """
+        <b style="font-weight:normal;" id="docs-internal-guid-1"><p><span style="font-weight:400">one </span>\
+        <span style="font-weight:700">two</span></p><p><span style="font-weight:400;font-style:italic">three</span></p></b>
+        """
+        let pasted = try await paste("one two\nthree", html: html, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(pasted, "First.\n\none **two**\n\n*three*")
+    }
+
+    /// ourostack/ouro-md#373
+    func testAnUnderlinedHeadingIsPastedOnce() async throws {
+        for (plain, heading) in [("Title\n===", "# Title"), ("Two\n**Title**\n---", "## Two **Title**")] {
+            let pasted = try await paste(plain, in: "First.", at: "First.", after: 6)
+            XCTAssertEqual(pasted, "First.\n\n\(heading)")
+        }
+        let code = try await paste("```\nTitle\n===\n```", in: "First.", at: "First.", after: 6)
+        XCTAssertTrue(code.contains("```\nTitle\n===\n```"), code)
     }
 
     func testCopiedCodeWithABoldWordStaysCode() async throws {
