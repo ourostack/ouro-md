@@ -496,6 +496,8 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         // The person's own tick is not an agent's change.
         await cleared(list);
         item("Fix the drip timer").querySelector("input").click();
+        // The editor passes a tick on after a pause.
+        await until(() => window.ouro.getValue().includes("[x] Fix"));
         await sleep(400);
         result.ownTickTook = window.ouro.getValue().includes("[x] Fix");
         result.ownTickMarks = marks().length;
