@@ -1,0 +1,125 @@
+import AppKit
+import SwiftUI
+import WebKit
+import XCTest
+@testable import OuroMD
+
+@MainActor
+final class MathParagraphTests: XCTestCase {
+    private var file: URL!
+    private var model: AppModel!
+    private var window: NSWindow!
+    private var web: WKWebView!
+
+    override func setUp() async throws {
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("math-\(UUID().uuidString).md")
+        try "First\n".write(to: file, atomically: true, encoding: .utf8)
+        model = AppModel()
+        model.autoSaveEnabled = false
+        model.setMode("ir")
+        let host = NSHostingView(rootView: EditorWebView(model: model))
+        window = NonActivatingHeadlessHostWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                                                 styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderFront(nil)
+        func editor(in view: NSView) -> WKWebView? {
+            (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(model.isReady)
+        web = try XCTUnwrap(editor(in: host))
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
+    }
+
+    override func tearDown() async throws {
+        model?.teardown()
+        window?.close()
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    func testMathAtTheStartOfAParagraphLeavesTheOtherParagraphsVisible() async throws {
+        for lines in [
+            ["$$x$$ is one", "mid", "end"],
+            ["First", "$$x$$ is one", "mid", "end"],
+            ["First", "mid", "$$x$$ is one"]
+        ] {
+            let result = try await web.callAsyncJavaScript("""
+            window.ouro.setValue(markdown);
+            await new Promise(done => setTimeout(done, 300));
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            return {
+              paragraphs: Array.from(page.querySelectorAll('p')).map(p => p.textContent),
+              formula: !!page.querySelector('p .vditor-ir__preview .katex'),
+              errors: page.querySelectorAll('.vditor-reset--error').length
+            };
+            """, arguments: ["markdown": lines.joined(separator: "\n\n") + "\n"], contentWorld: .page) as? [String: Any]
+            let result = try XCTUnwrap(result)
+            let paragraphs = try XCTUnwrap(result["paragraphs"] as? [String])
+            XCTAssertEqual(paragraphs.count, lines.count, "\(lines)")
+            for (paragraph, line) in zip(paragraphs, lines) {
+                XCTAssertTrue(paragraph.contains(line == "$$x$$ is one" ? " is one" : line), paragraph)
+            }
+            XCTAssertEqual(result["formula"] as? Bool, true, "\(lines)")
+            XCTAssertEqual(result["errors"] as? Int, 0, "\(lines)")
+        }
+    }
+
+    func testDisplayMathStillRenders() async throws {
+        for markdown in ["$$x$$\n\nend\n", "$$\nx\n$$\n\nend\n"] {
+            let result = try await web.callAsyncJavaScript("""
+            window.ouro.setValue(markdown);
+            await new Promise(done => setTimeout(done, 300));
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            return !!page.querySelector('[data-type="math-block"] .vditor-ir__preview .katex') &&
+              !page.querySelector('.vditor-reset--error') && page.querySelector('p')?.textContent === 'end';
+            """, arguments: ["markdown": markdown], contentWorld: .page) as? Bool
+            XCTAssertEqual(result, true, markdown)
+        }
+    }
+
+    private func checkSaving(after words: String) async throws {
+        let original = "First\n\n$$x$$ is one\n\nmid\n\nend\n"
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertTrue(model.loadInitialFile(file.path))
+        let typed = try await web.callAsyncJavaScript("""
+        const pause = ms => new Promise(done => setTimeout(done, ms));
+        let node;
+        for (let i = 0; i < 100 && !node; i++) {
+          const page = document.querySelector('.vditor-ir .vditor-reset');
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            if (walk.currentNode.parentElement.closest('p') && walk.currentNode.data.includes(words)) {
+              node = walk.currentNode; break;
+            }
+          }
+          if (!node) await pause(20);
+        }
+        if (!node) return false;
+        document.querySelector('.vditor-ir .vditor-reset').focus();
+        getSelection().collapse(node, node.data.indexOf(words) + words.length);
+        document.execCommand('insertText', false, '!');
+        return true;
+        """, arguments: ["words": words], contentWorld: .page) as? Bool
+        XCTAssertEqual(typed, true, words)
+        guard typed == true else { return }
+        model.save()
+        for _ in 0..<200 where model.isDirty || model.hasPendingFileWrites {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertFalse(model.isDirty)
+        XCTAssertFalse(model.hasPendingFileWrites)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
+                       original.replacingOccurrences(of: words, with: words + "!"))
+    }
+
+    func testSavingAnEditOnTheMathParagraph() async throws {
+        try await checkSaving(after: " is one")
+    }
+
+    func testSavingAnEditOnAnotherParagraph() async throws {
+        try await checkSaving(after: "First")
+    }
+}
