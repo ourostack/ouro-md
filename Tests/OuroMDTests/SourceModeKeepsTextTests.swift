@@ -86,8 +86,9 @@ final class SourceModeKeepsTextTests: XCTestCase {
         return web
     }
 
-    /// Types after `words`, a Return for each line end, and gives the whole file back, blank lines too.
-    private func typing(_ keys: String, after words: String, in text: String, _ web: WKWebView) async throws -> String {
+    /// Types after `words`, or at the start of the line `down` lines below, with a Return for each line end. Gives the
+    /// whole file back, blank lines too.
+    private func typing(_ keys: String, after words: String, down: Int = 0, in text: String, _ web: WKWebView) async throws -> String {
         let result = try await web.callAsyncJavaScript("""
         const editor = window.__ouroEditor, pause = ms => new Promise(done => setTimeout(done, ms));
         editor.setValue(text, true);
@@ -97,6 +98,9 @@ final class SourceModeKeepsTextTests: XCTestCase {
         if (!node) return 'not found: ' + words;
         side.focus();
         getSelection().collapse(node, node.data.indexOf(words) + words.length);
+        for (let left = down; left > 0 && walk.nextNode();) {
+          if (walk.currentNode.data === '\\n' && --left === 0) getSelection().collapse(walk.currentNode, 1);
+        }
         for (const key of keys) {
           if (key === '\\n') {
             getSelection().anchorNode.parentElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
@@ -104,7 +108,7 @@ final class SourceModeKeepsTextTests: XCTestCase {
           await pause(10);
         }
         return editor.getValue().trimEnd();
-        """, arguments: ["text": text, "words": words, "keys": keys], contentWorld: .page) as? String
+        """, arguments: ["text": text, "words": words, "down": down, "keys": keys], contentWorld: .page) as? String
         return try XCTUnwrap(result)
     }
 
@@ -187,6 +191,60 @@ final class SourceModeKeepsTextTests: XCTestCase {
         }
         let numbered = try await typing("\nzyx", after: "aa", in: "1. aa\n\n2. bb\n\n3. cc\n\nend", web)
         XCTAssertEqual(numbered, "1. aa\n2. zyx\n\n3. bb\n\n4. cc\n\nend")
+    }
+
+    /// The cursor starts at the far left of an empty line, where Lute would take what's typed as the end of the list.
+    func testTypingOnAnEmptyLineInAListsCodeKeepsTheCodeWhole() async throws {
+        let web = try await sourceEditor()
+        for (open, close) in [("```", "```"), ("~~~js", "~~~"), ("$$", "$$")] {
+            let text = "- one\n\n  \(open)\n  aa\n\n\n  bb\n  \(close)\n\nend"
+            for down in [1, 2] {
+                let typed = try await typing("zyx", after: "aa", down: down, in: text, web)
+                let lines = down == 1 ? "  zyx\n\n" : "\n  zyx\n"
+                XCTAssertEqual(typed, text.replacingOccurrences(of: "aa\n\n\n", with: "aa\n" + lines), "\(open), \(down) down")
+                let returned = try await typing("\nz", after: "aa", down: down, in: text, web)
+                XCTAssertEqual(written(returned).filter { !$0.isEmpty }, ["- one", "  \(open)", "  aa", "  z", "  bb", "  \(close)", "end"],
+                               "Return, \(open), \(down) down")
+            }
+        }
+        let nested = "1. a\n   - b\n\n     ```\n     aa\n\n     ```\n\nend"
+        let inner = try await typing("z", after: "aa", down: 1, in: nested, web)
+        XCTAssertEqual(inner, nested.replacingOccurrences(of: "aa\n\n", with: "aa\n     z\n"))
+        // Several letters at once, pasted words and an input method's words go in the same way.
+        let code = "- one\n\n  ~~~\n  aa\n\n  bb\n  ~~~\n\nend", filled = code.replacingOccurrences(of: "aa\n\n", with: "aa\n  \u{6f22}\u{5b57}\n")
+        func edit(_ script: String) async throws -> String {
+            _ = try await typing("", after: "aa", down: 1, in: code, web)
+            _ = try await web.evaluateJavaScript(script + "; 1")
+            try await Task.sleep(for: .milliseconds(100))
+            return try await XCTUnwrap(web.evaluateJavaScript("window.__ouroEditor.getValue().trimEnd()") as? String)
+        }
+        let together = try await edit("document.execCommand('insertText', false, '\u{6f22}\u{5b57}')")
+        XCTAssertEqual(together, filled)
+        let pasted = try await edit("""
+        (() => {
+          const data = new DataTransfer();
+          data.setData('text/plain', '\u{6f22}\u{5b57}');
+          getSelection().anchorNode.parentElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+        })()
+        """)
+        XCTAssertEqual(pasted, filled, "pasted")
+        _ = try await edit("")
+        window.makeFirstResponder(web)
+        let input = try XCTUnwrap(web as AnyObject as? NSTextInputClient)
+        let anywhere = NSRange(location: NSNotFound, length: 0)
+        input.setMarkedText("\u{304b}\u{3093}", selectedRange: NSRange(location: 2, length: 0), replacementRange: anywhere)
+        try await Task.sleep(for: .milliseconds(100))
+        input.insertText("\u{6f22}\u{5b57}", replacementRange: anywhere)
+        try await Task.sleep(for: .milliseconds(200))
+        let composed = try await web.evaluateJavaScript("window.__ouroEditor.getValue().trimEnd()") as? String
+        XCTAssertEqual(composed, filled, "composed")
+        // In an HTML block a fence is only text, so nothing is added.
+        let html = "<pre>\n- item\n  ~~~\n  aa\n\n  bb\n  ~~~\n</pre>"
+        let raw = try await typing("z", after: "aa", down: 1, in: html, web)
+        XCTAssertEqual(raw, html.replacingOccurrences(of: "aa\n\n", with: "aa\nz\n"))
+        // Outside a list the letter stays where it was typed.
+        let plain = try await typing("z", after: "aa", down: 1, in: "  ```\n  aa\n\n  ```\n\nend", web)
+        XCTAssertEqual(plain, "  ```\n  aa\nz\n  ```\n\nend")
     }
 
     /// The normal view writes the text its own way, so Source mode has to get the file's own.

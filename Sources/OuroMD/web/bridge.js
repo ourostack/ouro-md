@@ -1673,7 +1673,72 @@
   // code block's first line. What it returns becomes the file, so put each line back as it was given.
   function keepSourceText(engine) {
     var colour = engine.SpinVditorSVDOM;
-    engine.SpinVditorSVDOM = function (text) { return withSourceText(text, colour.apply(this, arguments)); };
+    engine.SpinVditorSVDOM = function (text) {
+      // Lute would take a cursor at the far left as text that ends the list, and close the code there.
+      var indent = codeIndentAtCursor(text), args = [].slice.call(arguments);
+      if (indent) { args[0] = text.replace(/^[ \t]*\u2038[ \t]*$/m, indent + SOURCE_CURSOR); }
+      return withSourceText(text, colour.apply(this, args));
+    };
+  }
+
+  // Typing or pasting at the far left of an empty line in a list's code goes in at the code's indent, or it would end the
+  // list. `typed` is what the caret already follows.
+  function indentListCode(typed) {
+    var side = state.mode === "sv" && document.querySelector("#editor .vditor-sv"), selection = window.getSelection();
+    if (!side || !selection.isCollapsed || !side.contains(selection.anchorNode)) { return; }
+    var node = selection.anchorNode, at = selection.anchorOffset, range = document.createRange();
+    range.setStart(side, 0);
+    range.setEnd(node, at);
+    var before = range.toString(), line = before.slice(before.lastIndexOf("\n") + 1);
+    if (line.trim() !== typed.trim() || line.slice(line.length - typed.length) !== typed) { return; }
+    var after = side.textContent.slice(before.length);
+    if (after.split("\n")[0].trim()) { return; }
+    var indent = codeIndentAtCursor(before.slice(0, before.length - typed.length) + SOURCE_CURSOR + after);
+    // A fence can also be the text of an HTML block, so ask what Lute drew.
+    var marker = indent && Array.from(side.querySelectorAll("[data-type$='-open-marker'],[data-type$='-close-marker']")).filter(function (one) {
+      return range.comparePoint(one, 0) === 0;
+    }).pop();
+    if (!marker || !/^(code|math)-block-open-marker$/.test(marker.dataset.type)) { return; }
+    indent = indent.slice(line.length - typed.length);
+    if (node.nodeType === 3 && at >= typed.length) {
+      node.insertData(at - typed.length, indent);
+      selection.collapse(node, at + indent.length);
+    } else if (!typed) {
+      var space = document.createTextNode(indent);
+      range.collapse(false);
+      range.insertNode(space);
+      selection.collapse(space, indent.length);
+    }
+  }
+
+  // The indent of a list's code or math when the cursor is on an empty line in it, further left than the list's text.
+  function codeIndentAtCursor(text) {
+    var lines = text.split("\n"), at = lines.findIndex(function (line) { return line.indexOf(SOURCE_CURSOR) >= 0; });
+    if (at < 1 || !/^[ \t]*\u2038[ \t]*$/.test(lines[at])) { return ""; }
+    function columns(space) {
+      var wide = 0;
+      for (var c = 0; c < space.length; c++) { wide += space[c] === "\t" ? 4 - wide % 4 : 1; }
+      return wide;
+    }
+    var list = 0, fence = null, indent = "";
+    for (var i = 0; i < at; i++) {
+      var line = lines[i], words = line.trim(), space = /^[ \t]*/.exec(line)[0], start = columns(space);
+      if (!words) { continue; }
+      if (fence && start < list) { fence = null; list = 0; }
+      if (fence) {
+        if (words.indexOf(fence) === 0 && !words.split(fence[0]).join("")) { fence = null; }
+        continue;
+      }
+      var marker = /^(?:[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)+/.exec(line);
+      if (marker) { list = columns(marker[0]); } else if (start < list && !(lines[i - 1] || "").trim()) { list = start; }
+      var open = /^(`{3,}(?=[^`]*$)|~{3,}|\$\$$)/.exec(marker ? line.slice(marker[0].length).trim() : words);
+      if (open) {
+        fence = open[1];
+        indent = marker ? marker[0].replace(/[^ \t]/g, " ") : space;
+        list = Math.min(list, columns(indent));
+      }
+    }
+    return fence && columns(/^[ \t]*/.exec(lines[at])[0]) < list ? indent : "";
   }
 
   var SOURCE_CURSOR = "\u2038";   // Lute's mark for the cursor, which it returns as <wbr>
@@ -2552,6 +2617,11 @@
     el.addEventListener("input", guard, true);
     // After the guard, which stops the events it holds back from reaching these.
     el.addEventListener("input", keepLineEnds, true);
+    el.addEventListener("input", function (e) {
+      if (!e.isComposing && e.data && /^insert/.test(e.inputType)) { indentListCode(e.data); }
+    }, true);
+    el.addEventListener("compositionend", function (e) { if (e.data && !writingToolsActive) { indentListCode(e.data); } }, true);
+    el.addEventListener("paste", function () { indentListCode(""); }, true);
     el.addEventListener("input", noteTyping, true);
   }
 
