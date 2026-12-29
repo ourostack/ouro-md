@@ -697,6 +697,9 @@ final class TitleBarClickArea: NSView {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
+    // A window behind another app's moves at the first press, as its title bar does.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     func setHeight(_ height: CGFloat) {
         setFrameSize(NSSize(width: frame.width, height: height))
         isHidden = height <= 0

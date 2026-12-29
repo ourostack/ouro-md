@@ -43,6 +43,9 @@ final class DocumentHeaderLayoutTests: XCTestCase {
             XCTAssertEqual(painted.maxY, host.bounds.maxY, accuracy: 1,
                            "WebKit must own the full viewport and native header band, not synthesize it from text below")
             XCTAssertEqual(painted.width, host.bounds.width, accuracy: 1)
+            let clicks = try XCTUnwrap((web as? EditorDropWebView)?.titleBarClicks)
+            XCTAssertEqual(clicks.frame, NSRect(x: 0, y: 0, width: web.bounds.width, height: inset))
+            XCTAssertEqual(clicks.isHidden, inset == 0)
             XCTAssertEqual(web.obscuredContentInsets.top, 0,
                            "an obscured native scroll pocket would make document glass opaque")
             XCTAssertFalse(window.isVisible)
