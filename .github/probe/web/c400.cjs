@@ -1,0 +1,14 @@
+const {webkit}=require('playwright');
+const http=require('http'),fs=require('fs'),path=require('path');
+(async()=>{const srv=http.createServer((q,r)=>{const p=process.env.ROOT+decodeURIComponent(q.url.split('?')[0]);try{const b=fs.readFileSync(p);r.setHeader('content-type',{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[path.extname(p)]||'application/octet-stream');r.end(b)}catch{r.statusCode=404;r.end()}}).listen(0);
+const b=await webkit.launch({timeout:300000});
+for(const v of ['p400','main'])for(const outer of [0,640])for(const inset of [0,52]){const pg=await b.newPage({viewport:{width:1000,height:640}});pg.on('pageerror',e=>console.log('ERR',e.message));
+await pg.addInitScript(o=>{Object.defineProperty(window,'webkit',{value:{messageHandlers:{ouro:{postMessage(){}}}}});Object.defineProperty(window,'outerHeight',{value:o})},outer);
+await pg.goto(`http://localhost:${srv.address().port}/${v}/index.html`);await pg.waitForFunction(()=>window.__ouroEditor);
+await pg.evaluate(async i=>{document.documentElement.style.setProperty('--ouro-header-inset',i+'px');const P=x=>new Promise(d=>setTimeout(d,x));window.ouro.setValue(Array.from({length:40},(_,i)=>`Paragraph ${i+1}.`).join('\n\n')+'\n');await P(800);const r=window.__ouroEditor.vditor.ir.element;r.focus();getSelection().selectAllChildren(r);getSelection().collapseToEnd()},inset);await pg.waitForTimeout(400);
+const look=l=>pg.evaluate(l=>{const s=getSelection(),r=s.getRangeAt(0).getBoundingClientRect(),n=s.focusNode,e=n.nodeType===1?n:n.parentElement,bl=e.closest('[data-type="code-block"]');const B=x=>{if(!x)return null;const q=x.getBoundingClientRect();return [Math.round(q.top),Math.round(q.bottom),x.style.maxHeight,x.scrollHeight,x.clientHeight,Math.round(x.scrollTop)]};
+return l+' caret '+[Math.round(r.top),Math.round(r.bottom),r.height]+' in '+n.nodeName+'/'+e.tagName+'.'+e.className+' off '+s.focusOffset+'/'+(n.data||'').length+' src '+JSON.stringify(B(bl&&bl.querySelector('.vditor-ir__marker--pre code')))+' prev '+JSON.stringify(B(bl&&bl.querySelector('.vditor-ir__preview code')))+' scroll '+Math.round(document.scrollingElement.scrollTop)+'/'+document.scrollingElement.scrollHeight+' h '+innerHeight},l);
+const watch=async n=>{for(const t of [0,30,60,100,200,400,800,1200]){await pg.waitForTimeout(t);console.log(`C400 ${v} outer ${outer} inset ${inset} ${n} ${await look('+'+t)}`)}};
+await pg.evaluate(()=>{const d=new DataTransfer();d.setData('text/plain','\n\n```\n'+Array.from({length:90},(_,i)=>`Harbour ${i+1}`).join('\n')+'\nzebra\n```');const n=getSelection().anchorNode;(n.nodeType===1?n:n.parentElement).dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}))});await watch('paste');
+await pg.evaluate(()=>window.ouro.undo());await pg.waitForTimeout(700);await pg.evaluate(()=>window.ouro.redo());await watch('redo');await pg.close()}
+await b.close();srv.close()})().catch(e=>{console.log(e);process.exit(1)});
