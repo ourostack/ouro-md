@@ -2070,8 +2070,11 @@
     try {
       var opening = versions.length ? null : { now: vditor.vditor.currentMode === "ir" ? normalViewText(state.given) : sourceBase, text: state.given };
       var now = editorText(), text = fileText(now);
-      if (isVersion(version, now)) { return versions.slice(0, version + 1); }
-      return (opening && opening.now !== null && opening.now !== now ? [opening] : versions).concat([{ now: now, text: text }]);
+      if (isVersion(version, now)) {
+        versions[version].page = shortFor(pageNow());
+        return versions.slice(0, version + 1);
+      }
+      return (opening && opening.now !== null && opening.now !== now ? [opening] : versions).concat([{ now: now, text: text, page: shortFor(pageNow()) }]);
     } catch (e) { return versions; }
   }
   // Vditor keeps 50 steps or so to undo. A long file's versions take a lot of memory, so there are fewer of those.
@@ -2081,26 +2084,34 @@
     versions = list.slice(first);
     version = versions.length - 1;
   }
-  // An assistant's edit to the spacing alone can leave the editor's text as it was. Returns whether that was all there
-  // was to undo, because the page can still look different, such as with a line break.
+  // What's drawn, apart from the cursor and what it opens.
+  function pageNow() { return editingSurface().innerHTML.replace(/<wbr>|vditor-ir__node--expand/g, "").replace(/ +(?=")/g, ""); }
+  function shortFor(text) {
+    for (var i = 0, sum = 0; i < text.length; i++) { sum = (sum * 31 + text.charCodeAt(i)) | 0; }
+    return text.length + ":" + sum;
+  }
+  // An assistant's edit to the spacing alone can leave the editor's text as it was, and then this takes the step.
   function stepVersion(way) {
     if (!versions.length) { return false; }
-    var now = editorText();
+    var now = editorText(), isUndo = way < 0;
     fileText(now);
     var next = versions[version + way];
     if (!isVersion(version, now) || !next || next.now !== now) { return false; }
-    var isAlike = vditor.vditor.currentMode !== "ir" || vditor.vditor.lute.Md2VditorIRDOM(next.text) === vditor.vditor.lute.Md2VditorIRDOM(state.given);
     state.given = next.text;
     version += way;
+    // The page can still look different, such as with a line break.
+    var stacks = vditor.vditor.undo[vditor.vditor.currentMode];
+    if (next.page !== shortFor(pageNow()) && (isUndo ? stacks.undoStack.length > 1 : stacks.redoStack.length > 0)) {
+      takeStep(isUndo ? "undo" : "redo");
+      if (editorText() !== now) { vditor.vditor.undo[isUndo ? "redo" : "undo"](vditor.vditor); }
+    }
     setDirty(true);
-    return isAlike;
+    return true;
   }
   // Vditor also records a step when only the cursor moved, which would look like a key press that did nothing.
-  function takeStep(way, stack, least) {
-    var root = editingSurface();
-    var page = function () { return root.innerHTML.replace(/<wbr>|vditor-ir__node--expand/g, "").replace(/ +(?=")/g, ""); };
-    var was = page();
-    do { vditor.vditor.undo[way](vditor.vditor); } while (stack.length >= least && page() === was);
+  function takeStep(way) {
+    var was = pageNow(), stacks = vditor.vditor.undo[vditor.vditor.currentMode], isUndo = way === "undo";
+    do { vditor.vditor.undo[way](vditor.vditor); } while ((isUndo ? stacks.undoStack.length > 1 : stacks.redoStack.length > 0) && pageNow() === was);
   }
   function fileText(now) {
     var isSource = vditor.vditor.currentMode !== "ir";
@@ -3832,7 +3843,7 @@
         if (undo && typeof undo.addToUndoStack === "function") { undo.addToUndoStack(inner); }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
       state.value = state.given = next;
-      setVersions(known.concat([{ now: editorText(), text: next }]));
+      setVersions(known.concat([{ now: editorText(), text: next, page: shortFor(pageNow()) }]));
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
       queueTableScrollReset();
@@ -3986,7 +3997,7 @@
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
         var root = editingSurface(), changed = root.textContent;
-        takeStep("undo", undoState.undoStack, 2);
+        takeStep("undo");
         caretAtChange(root, changed);
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
@@ -4002,7 +4013,7 @@
         if (stepVersion(1)) { return; }
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.redoStack || undoState.redoStack.length === 0) { return; }
-        takeStep("redo", undoState.redoStack, 1);
+        takeStep("redo");
         var root = editingSurface();
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
