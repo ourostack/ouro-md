@@ -94,15 +94,17 @@
   }
 
   // Where each link address or footnote's text starts and ends, such as `[1]: https://example.com`.
+  // One can be in a list or a quote too, behind its spaces or marks.
   function definitions(lines) {
     var found = [], code = lines.map(codeBlocks());
     for (var i = 0; i < lines.length; i++) {
-      if (code[i] || !/^\[[^\]]+\]:/.test(lines[i])) { continue; }
+      var start = code[i] ? null : /^([ \t>]*)(\[(?:\\.|[^\]\\])+\]:)/.exec(lines[i]);
+      if (!start) { continue; }
       var end = i + 1;
       for (var next = end; next < lines.length && (!lines[next].trim() || /^(?: {4}|\t)/.test(lines[next])); next++) {
         if (lines[next].trim()) { end = next + 1; }
       }
-      found.push({ from: i, end: end, text: lines.slice(i, end).join("\n") });
+      found.push({ from: i, end: end, lead: start[1], label: start[2], text: lines.slice(i, end).join("\n").slice(start[1].length) });
       i = end - 1;
     }
     return found;
@@ -117,25 +119,41 @@
     }
     var blocks = definitions(before), settled = atEnd(before, blocks), ends = atEnd(after, definitions(after));
     var pairs = [];
-    blocks.forEach(function (block) {
-      var at = settled.indexOf(block) < 0 ? ends.findIndex(function (end) { return end.text === block.text; }) : -1;
-      if (at >= 0) { pairs.push({ was: block, now: ends.splice(at, 1)[0] }); }
-    });
+    var moved = blocks.filter(function (block) { return settled.indexOf(block) < 0; }), extra = [];
+    function pairUp(name) {
+      moved = moved.filter(function (block) {
+        var at = ends.findIndex(function (end) { return end[name] === block[name]; });
+        if (at >= 0) { pairs.push({ was: block, now: ends.splice(at, 1)[0] }); }
+        return at < 0;
+      });
+    }
+    pairUp("text");
+    pairUp("label");   // one that was edited
     if (!pairs.length) { return after; }
+    // Vditor writes one in a list twice after an edit to the list.
+    ends = ends.filter(function (end) {
+      var twice = pairs.some(function (pair) { return pair.now.text === end.text; }) && !settled.some(function (block) { return block.text === end.text; });
+      if (twice) { extra.push(end); }
+      return !twice;
+    });
     // Where the words that came after each one are now.
     var words = before.slice(), left = after.slice();
     blocks.forEach(function (block) { for (var i = block.from; i < block.end; i++) { words[i] = "\ufdd3"; } });
     var place = {}, put = {};
     align(words, after).forEach(function (pair) { place[pair[0]] = pair[1]; });
-    pairs.forEach(function (pair) {
+    pairs.sort(function (one, other) { return one.was.from - other.was.from; }).forEach(function (pair) {
       var next = pair.was.end;
       while (next < before.length && (place[next] === undefined || !before[next].trim())) { next++; }
       if (next === before.length) { return; }
       var at = place[next], end = pair.was.end;
       while (!before[end].trim()) { end++; }
-      put[at] = (put[at] || []).concat(before.slice(pair.was.from, end));
-      for (var i = pair.now.from; i < pair.now.end; i++) { left[i] = null; }
-      if (pair.now.from && !after[pair.now.from - 1].trim()) { left[pair.now.from - 1] = null; }
+      var gap = before.slice(pair.was.end, end);
+      put[at] = (put[at] || []).concat(pair.was.text === pair.now.text ? before.slice(pair.was.from, pair.was.end) : (pair.was.lead + pair.now.text).split("\n"), gap);
+      extra.concat(pair.now).forEach(function (block) {
+        if (block.text !== pair.now.text) { return; }
+        for (var i = block.from; i < block.end; i++) { left[i] = null; }
+        if (block.from && !after[block.from - 1].trim()) { left[block.from - 1] = null; }
+      });
     });
     var out = [];
     left.forEach(function (line, i) {

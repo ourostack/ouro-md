@@ -1615,6 +1615,57 @@
     engine.VditorIRDOM2Md = function (html) { return write.call(this, holdBars(html)).replace(/\ufdd0/g, "\\|"); };
   }
 
+  // Lute draws a link's title, a heading's id and a code block's first line as HTML, not as words, and leaves out a link
+  // address's title and its <>. What isn't on the page is gone from the file, so draw them as they're written.
+  var HAS_HIDDEN_TEXT = /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*\[[^\]\n]+\]:|\]\([^\n]*[<&\\'(]|\{#[^\n]*[<&]|^.*(?:`{3}|~{3}).*[<&]/m;
+  var HELD_CURSOR = "\ufdd3";
+
+  function keepHiddenText(engine) {
+    var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
+    engine.Md2VditorIRDOM = function (text) { return withHiddenText(read.apply(this, arguments), function () { return text; }); };
+    engine.SpinVditorIRDOM = function (html) {
+      var lute = this;
+      return withHiddenText(redraw.apply(this, arguments), function () { return write.call(lute, html.replace(/<wbr>/g, HELD_CURSOR)); });
+    };
+  }
+
+  function asWords(html) {
+    return html.replace(/<wbr>/g, HELD_CURSOR).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(HELD_CURSOR, "<wbr>");
+  }
+
+  // `source` returns the Markdown that `html` was drawn from.
+  function withHiddenText(html, source) {
+    html = html.replace(/(<span class="vditor-ir__marker vditor-ir__marker--title">")([\s\S]*?)(?="<\/span><span class="vditor-ir__marker vditor-ir__marker--paren">\))/g, function (all, open, title) {
+      return open + asWords(title.replace(/\\[\s\S]|"/g, function (part) { return part === '"' ? '\\"' : part; }));
+    }).replace(/(<span data-type="heading-id" class="vditor-ir__marker">)([\s\S]*?)(?=<\/span><\/h[1-6]>)|( data-type="code-block-info">)([\s\S]*?)(?=<\/span><pre)/g, function (all, id, words, info, first) {
+      return id ? id + asWords(words) : info + asWords(first);
+    }).replace(/(<span class="vditor-ir__marker vditor-ir__marker--link">)((?:[^<]|<wbr>)*[ \t](?:[^<]|<wbr>)*)(?=<\/span> ?<span class="vditor-ir__marker vditor-ir__marker--(?:title|paren)">)/g, function (all, open, address) {
+      return open + "&lt;" + address + "&gt;";   // an address with a space in it is only a link inside <>
+    });
+    if (html.indexOf('data-type="link-ref-defs-block"') < 0) { return html; }
+    var written = null;
+    return html.replace(/(<div[^>]* data-type="link-ref-defs-block"[^>]*>)([\s\S]*?)(?=<\/div>)/g, function (all, open, lines) {
+      written = written || linkAddresses(source());
+      return open + lines.replace(/[^\n]+/g, function (line) {
+        var drawn = linkAddresses(line.replace(/<wbr>/g, HELD_CURSOR))[0];
+        var at = drawn ? written.findIndex(function (one) { return one.label === drawn.label && one.address === drawn.address; }) : -1;
+        return asWords(at < 0 ? line : written.splice(at, 1)[0].line);
+      });
+    });
+  }
+
+  function linkAddresses(text) {
+    var found = [], line = /^(?:[ \t>]|(?:[-*+]|\d+[.)])[ \t])*(\[((?:\\.|[^\]\\])+)\]:[ \t]*(.*?))[ \t\r]*$/gm, one;
+    while ((one = line.exec(text))) {
+      var words = one[3].replace(/\ufdd3/g, ""), inside = /^<([^<>]*)>/.exec(words);
+      // Lute's own copy of an address with a space has lost its <>, so the whole line is the address there.
+      found.push({ line: one[1], label: one[2].replace(/\ufdd3/g, ""), address: plainAddress(inside ? inside[1] : words.replace(/[ \t]+(?:"[\s\S]*"|'[\s\S]*'|\([\s\S]*\))$/, "")) });
+    }
+    return found;
+  }
+
+  function plainAddress(address) { return address.replace(/\\(?=[!-\/:-@[-`{-~])/g, "").replace(/&amp;/g, "&").trim(); }
+
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
   var CELL_SPACE = "\ufdd1";
 
@@ -1937,9 +1988,9 @@
         keepPicturesOutOf(window.Lute);
         keepOpeningRules(vditor.vditor.lute);
         keepPastedBars(vditor.vditor.lute);
-        if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); }
+        if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); keepHiddenText(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
-        if (state.mode === "sv" || /^[ >]*\|.*\\\|.*$/m.test(state.value)) {
+        if (state.mode === "sv" || /^[ >]*\|.*\\\|.*$/m.test(state.value) || HAS_HIDDEN_TEXT.test(state.value)) {
           vditor.setValue(state.value, true);   // Vditor read the text before these guards were in place
         }
         applyHeaderFlowPadding();

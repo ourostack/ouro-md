@@ -120,6 +120,13 @@ test("a link's address and a footnote stay where they are, though the editor mov
   assert.ok(!create(file, base, write)(base.replace("[1]: https://e.com\n", "")).includes("[1]: "), "deleted");
 });
 
+test("an edited address stays in its place, and one in a list isn't written twice", () => {
+  const file = "See [one][1].\n\n[1]: https://e.com\n\nLast words\n";
+  assert.equal(create(file, written(file), write)("See [one][1].\n\nLast words\n\n[1]: https://e.comX\n"), file.replace("e.com", "e.comX"));
+  const list = "- item\n\n  [1]: a\n\nSee [one][1].\n\nLast words\n";
+  assert.equal(create(list, written(list), write)("- itemX\n\nSee [one][1].\n\nLast words\n\n[1]: a\n[1]: a\n"), list.replace("item", "itemX"));
+});
+
 test("Windows line ends stay, on the edited line too", () => {
   const file = files.two.replace(/\n/g, "\r\n");
   only(file, "Middle words", "Middle wordsX");

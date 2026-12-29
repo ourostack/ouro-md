@@ -4,7 +4,7 @@ import WebKit
 import XCTest
 @testable import OuroMD
 
-/// ourostack/ouro-md#439: an edit changes its own lines in the file, and leaves every other line as it was.
+/// ourostack/ouro-md#439 and #442: an edit changes its own lines in the file, and leaves every other line as it was.
 @MainActor
 final class EditingKeepsTheRestTests: XCTestCase {
     private var file: URL!
@@ -142,6 +142,45 @@ final class EditingKeepsTheRestTests: XCTestCase {
             }
             let text = try await saved()
             XCTAssertEqual(text, expected)
+        }
+    }
+
+    /// ourostack/ouro-md#442: titles, ids and addresses that Lute draws as HTML, or doesn't draw.
+    func testHiddenTextStaysOnOtherLinesAndOnTheEditedOne() async throws {
+        let cases: [(text: String, word: String)] = [
+            ("See [one][1].\n\n[1]: https://example.com \"Title <b>x</b> &amp; y\"", "See "),
+            ("See [one][1].\n\n[1]: https://example.com \"Title\"", "Title"),
+            ("See [one][1].\n\n[1]: <u v>", "See "),
+            ("- item\n\n  [1]: a \"T\"\n\nSee [one][1].", "item"),
+            ("See [a](u \"one <i>two</i>\") here.", "here"),
+            ("See [a](u \"one <i>two</i>\") here.", "two"),
+            ("See ![pic](p.png \"<b>t</b>\") and ![q](<x y.png> \"t\") here.", "here"),
+            ("| a | b |\n| --- | --- |\n| [a](u \"<b>t</b>\") | word |", "word"),
+            ("## Harbour {#<b>x</b>}", "Harbour"),
+            ("```a<br>b\ncode\n```", "code")
+        ]
+        for (part, word) in cases {
+            let text = "First line.\n\n\(part)\n\nLast words\n"
+            for target in ["First line.", word] {
+                try await open(text)
+                _ = try await web.evaluateJavaScript("""
+                (() => { const editor = window.__ouroEditor.vditor; editor.undo.addToUndoStack(editor); editor.undo.addToUndoStack(editor);
+                  window.ouro.undo(); return 1; })()
+                """)
+                model.setDirty(true)
+                let undone = try await saved()
+                XCTAssertEqual(undone, text, "undo with nothing typed")
+                let place = try XCTUnwrap(text.range(of: target))
+                try await type("X", after: target)
+                // Vditor draws the lines around the edit again, from what it wrote.
+                try await Task.sleep(for: .milliseconds(1000))
+                let once = try await saved()
+                XCTAssertEqual(once, text.replacingCharacters(in: place, with: target + "X"))
+                try await type("Y", after: target + "X")
+                try await Task.sleep(for: .milliseconds(1000))
+                let twice = try await saved()
+                XCTAssertEqual(twice, text.replacingCharacters(in: place, with: target + "XY"))
+            }
         }
     }
 }
