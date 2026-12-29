@@ -1,7 +1,8 @@
 import OuroFeel
 import XCTest
 
-/// Ouro Feel on the built app: the page stays put sideways, and the header floats over it without hiding its end.
+/// Ouro Feel on the built app: the page stays put sideways, the header floats over it without hiding its end, and every
+/// main screen passes `look()`: every check Feel can make by looking, so one it gains later runs here once the app takes it.
 /// scripts/run-feel-checks.sh says which app and which document.
 @MainActor
 final class FeelTests: XCTestCase {
@@ -34,5 +35,79 @@ final class FeelTests: XCTestCase {
     func testTheHeaderFloatsOverThePageAndClearsItsEnd() {
         let feel = feel()
         feel.expect(feel.chromeFloats(["File Status"], poses: [.current]))
+    }
+
+    func testTheDocument() {
+        let feel = feel()
+        look(feel, "document")
+    }
+
+    func testTheOutline() {
+        choose("View", "Outline")
+        look(feel(), "outline", sign: app.radioButtons["Outline"])
+    }
+
+    func testTheFiles() {
+        choose("View", "File Tree")
+        look(feel(), "files", sign: app.buttons["Sort files"].exists ? app.buttons["Sort files"] : app.radioButtons["Files"])
+    }
+
+    func testSearchResults() {
+        choose("View", "Search")
+        let field = app.textFields["Search text in folder"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "the search panel never opened")
+        field.click()
+        field.typeText("harbour\r")
+        look(feel(), "search", sign: app.buttons["Search folder"])
+    }
+
+    func testTheCommandPalette() {
+        choose("Edit", "Command Palette…")
+        look(feel(), "command palette", sign: app.buttons["Close command palette"])
+    }
+
+    func testFindAndReplace() {
+        app.typeKey("f", modifierFlags: .command)
+        let toggle = app.descendants(matching: .any)["Toggle Replace"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "the find bar never opened")
+        toggle.click()
+        look(feel(), "find and replace", sign: app.textFields["Replace"])
+    }
+
+    func testSettings() { lookAlone("Ouro MD", "Settings…", window: "Preferences") }
+    func testKeyboardShortcuts() { lookAlone("Help", "Keyboard Shortcuts…", window: "Keyboard Shortcuts") }
+    func testAbout() { lookAlone("Ouro MD", "About Ouro MD", window: "About Ouro MD") }
+
+    private func choose(_ menu: String, _ item: String) {
+        XCTAssertTrue(app.webViews.staticTexts["The first line of the page"].waitForExistence(timeout: 30), "the page never opened")
+        app.menuBars.menuBarItems[menu].click()
+        app.menuBars.menuItems[item].firstMatch.click()
+    }
+
+    /// Feel reads every window the app has open, so a window of its own is looked at with the document closed.
+    private func lookAlone(_ menu: String, _ item: String, window title: String) {
+        choose(menu, item)
+        let window = app.windows[title]
+        XCTAssertTrue(window.waitForExistence(timeout: 10), "\(title) never opened")
+        let document = app.windows.containing(.webView, identifier: nil).firstMatch
+        document.buttons[XCUIIdentifierCloseWindow].click()
+        XCTAssertTrue(document.waitForNonExistence(timeout: 10), "the document never closed")
+        look(OuroFeel(app), title, sign: window)
+    }
+
+    /// Every check `look()` makes, with a picture of the screen it judged. One failure never hides the next.
+    private func look(_ feel: OuroFeel, _ screen: String, sign: XCUIElement? = nil, line: UInt = #line) {
+        if let sign { XCTAssertTrue(sign.waitForExistence(timeout: 10), "\(screen) never opened", line: line) }
+        // A panel slides in, and a page draws after its words are there.
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        let picture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        picture.name = "\(screen).png"
+        picture.lifetime = .keepAlways
+        add(picture)
+        print("LOOK: \(screen)")
+        print(app.debugDescription)
+        continueAfterFailure = true
+        feel.expect(feel.look(), line: line)
+        continueAfterFailure = false
     }
 }

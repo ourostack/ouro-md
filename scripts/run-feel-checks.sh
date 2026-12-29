@@ -21,7 +21,8 @@ mkdir -p "$out"
 
 # Longer than any window, with two things that can push a page sideways: a long address and a wide table. No long line of
 # code: it scrolls in its own box, which accessibility doesn't show, so Feel would call it cut off.
-document="$out/A long page.md"
+mkdir -p "$out/documents"
+document="$out/documents/A long page.md"
 {
   printf '# The first line of the page\n\n'
   for i in $(seq 1 60); do printf 'Paragraph %s says a little about the harbour, so that the page runs well past the window.\n\n' "$i"; done
