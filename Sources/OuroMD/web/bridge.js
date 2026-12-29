@@ -2026,7 +2026,8 @@
   function normalViewText(text) {
     var lute = vditor.vditor.lute;
     // A parsed page loads no pictures.
-    var page = new DOMParser().parseFromString(lute.Md2VditorIRDOM(text), "text/html").body;
+    var html = drawn && drawn.text === text ? drawn.html : lute.Md2VditorIRDOM(text), page = new DOMParser().parseFromString(html, "text/html").body;
+    drawn = null;
     restoreTableCellSpaces(false, page);
     return lute.VditorIRDOM2Md(page.innerHTML);
   }
@@ -2034,9 +2035,19 @@
   // The normal view writes the document its own way: tables padded, and without the spaces in front of a line, a
   // reference's title and more. So take only the edited lines from it, and the others from the text it was given.
   // `state.value` won't do: typing puts the normal view's own version there.
-  var keeper = null, sourceBase = null;
+  var keeper = null, sourceBase = null, drawn = null;
   function show(text, clearStack) {
-    vditor.setValue(text, clearStack);
+    // Drawing a long document can take seconds, so the first save uses what's drawn here.
+    var lute = vditor.vditor.lute, own = Object.prototype.hasOwnProperty.call(lute, "Md2VditorIRDOM"), draw = lute.Md2VditorIRDOM;
+    drawn = null;
+    lute.Md2VditorIRDOM = function (markdown) {
+      var html = draw.apply(this, arguments);
+      if (markdown === text) { drawn = { text: text, html: html }; }
+      return html;
+    };
+    try { vditor.setValue(text, clearStack); } finally {
+      if (own) { lute.Md2VditorIRDOM = draw; } else { delete lute.Md2VditorIRDOM; }
+    }
     noteSource();
   }
   // Source mode's own copy of the text, before anybody edits it.
