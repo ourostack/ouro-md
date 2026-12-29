@@ -45,7 +45,8 @@ seconds="${STUB_RETRY_SECONDS:-2.000}"
 # testSlowAlone is genuinely slow: it is over budget on its own too.
 [[ "$test" != testSlowAlone ]] || seconds=30.000
 echo "Test Case '-[OuroMDTests.PrintTests ${test}]' ${STUB_RETRY_RESULT:-passed} (${seconds} seconds)."
-[[ "${STUB_RETRY_RESULT:-passed}" != failed ]]
+[[ "${STUB_RETRY_RESULT:-passed}" != failed ]] || exit 1
+exit "${STUB_RETRY_STATUS:-0}"
 STUB
   chmod +x "$work/bin/swift" "$work/bin/xcrun"
   failures=0
@@ -76,6 +77,7 @@ STUB
   expect retry-skips-itself-slowly 3 1 "budget exceeded" "" STUB_RETRY_RESULT=skipped STUB_RETRY_SECONDS=25.000
   expect retry-fails 3 1 "budget exceeded" "" STUB_RETRY_RESULT=failed
   expect retry-crashes-without-a-result 3 1 "on its own: did not pass" "" STUB_RETRY_RESULT=crash
+  expect retry-skips-then-crashes 3 1 "on its own: did not pass" "" STUB_RETRY_RESULT=skipped STUB_RETRY_STATUS=134
   expect stall-and-real-slowdown 3 2 "testSlowAlone] (on its own: 30.000)" "testStalls] (on its own" STUB_ALSO_SLOW=testSlowAlone
   expect too-many-over-budget-is-not-a-stall 3 0 "budget exceeded" "isolated retry" STUB_ALSO_SLOW="testB testC"
   expect retry-disabled 3 0 "budget exceeded" "" OURO_TEST_STALL_RETRY=0
@@ -184,9 +186,12 @@ if [[ "$budget_status" -eq 3 ]]; then
     set +e
     LLVM_PROFILE_FILE="$retry_dir/ouro-test-budget-retry-%p.profraw" \
       xcrun xctest -XCTest "$filter" "$bundle" > "$retry_log" 2>&1
+    retry_status=$?
     set -e
     retry_line="$(grep -F "Test Case '${name}'" "$retry_log" | grep -E '(passed|failed|skipped) \([0-9.]+ seconds\)' | tail -1 || true)"
     retry_seconds="$(echo "$retry_line" | sed -nE 's/.*(passed|skipped) \(([0-9.]+) seconds\).*/\2/p')"
+    # It can report a result and then crash.
+    [[ "$retry_status" -eq 0 ]] || retry_seconds=""
     skipped=""
     [[ "$retry_line" != *"' skipped ("* ]] || skipped=" (skipped)"
     if [[ -n "$retry_seconds" ]] && python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) <= float(sys.argv[2]) else 1)' "$retry_seconds" "$max_seconds"; then
