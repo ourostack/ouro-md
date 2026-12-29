@@ -133,4 +133,47 @@ final class DocumentHeaderLayoutTests: XCTestCase {
         XCTAssertFalse(window.isVisible)
         XCTAssertEqual(app.activationPolicy(), .prohibited)
     }
+
+    /// ourostack/ouro-md#395: a click on an empty part of the title bar went to the text behind it.
+    func testTitleBarTakesClicksAndLeavesScrollingToThePage() throws {
+        final class Window: NSWindow {
+            var did: [String] = []
+            override func performDrag(with event: NSEvent) { did.append("drag") }
+            override func performZoom(_ sender: Any?) { did.append("zoom") }
+            override func performMiniaturize(_ sender: Any?) { did.append("minimize") }
+        }
+        let window = Window(contentRect: NSRect(x: -30_000, y: -30_000, width: 800, height: 600),
+                            styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        let web = EditorDropWebView(frame: content.bounds, configuration: WKWebViewConfiguration())
+        content.addSubview(web)
+        let area = web.titleBarClicks
+        var type = NSEvent.EventType.leftMouseDown
+        area.eventType = { type }
+        func takes(_ fromTop: CGFloat) -> Bool { web.hitTest(NSPoint(x: 400, y: content.bounds.height - fromTop)) === area }
+
+        XCTAssertFalse(takes(12), "a window with a notice bar has no page behind its title bar")
+        area.setHeight(52)
+        for depth in [1.0, 12, 24, 36, 51] { XCTAssertTrue(takes(depth), "\(depth) points down") }
+        XCTAssertFalse(takes(60), "the text below the title bar")
+        web.setFrameSize(NSSize(width: 800, height: 400))
+        XCTAssertEqual(area.frame, NSRect(x: 0, y: 0, width: 800, height: 52))
+        web.setFrameSize(content.bounds.size)
+        type = .scrollWheel
+        XCTAssertFalse(takes(12), "scrolling over the title bar still scrolls the page")
+
+        func press(_ clicks: Int, setting: String?) throws {
+            area.doubleClickAction = { setting }
+            area.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: NSPoint(x: 400, y: 588), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)))
+        }
+        try press(1, setting: nil)
+        try press(2, setting: nil)
+        try press(2, setting: "Minimize")
+        try press(2, setting: "None")
+        XCTAssertEqual(window.did, ["drag", "zoom", "minimize"])
+    }
 }
