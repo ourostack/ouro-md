@@ -352,6 +352,67 @@ final class PasteKeepsSpacesTests: XCTestCase {
         }
     }
 
+    func testCopyAndCutMarkerOnlyAndCodeWithBackticks() async throws {
+        let rows = try await web.callAsyncJavaScript("""
+        const editor = window.__ouroEditor, page = document.querySelector('.vditor-ir .vditor-reset');
+        const result = [];
+        for (const action of ['copy', 'cut']) for (const reverse of [false, true]) {
+          for (const part of ['opening', 'closing', 'code', 'partialCode']) {
+            editor.setValue(part.includes('Code') || part === 'code'
+              ? 'Some `` `x` `` here.\\n' : 'Some ~~lost words~~ here.\\n');
+            const node = page.querySelector(part.includes('Code') || part === 'code' ? '[data-type="code"]' : '[data-type="s"]');
+            const open = node.firstElementChild.firstChild, text = node.children[1].firstChild;
+            const close = node.lastElementChild.firstChild;
+            const start = part === 'closing' ? close : part === 'partialCode' ? text : open;
+            const from = part === 'partialCode' ? 0 : part === 'code' ? 1 : 0;
+            const end = part === 'opening' ? open : close;
+            const to = part === 'opening' || part === 'closing' ? 2 : 1;
+            page.focus();
+            if (reverse) getSelection().setBaseAndExtent(end, to, start, from);
+            else getSelection().setBaseAndExtent(start, from, end, to);
+            const data = new DataTransfer();
+            node.dispatchEvent(new ClipboardEvent(action, { clipboardData: data, bubbles: true, cancelable: true }));
+            result.push([part, action, String(reverse), data.getData('text/plain')]);
+          }
+        }
+        return result;
+        """, arguments: [:], contentWorld: .page) as? [[String]]
+        for row in try XCTUnwrap(rows) {
+            XCTAssertEqual(row[3], row[0].contains("Code") || row[0] == "code" ? "`` `x` ``" : "~~",
+                           "\(row[0]) \(row[1]) reversed=\(row[2])")
+        }
+    }
+
+    func testCopyAcrossDifferentStrikeMarkersKeepsEachDelimiter() async throws {
+        model.bridge?.setMarkdown("A ~~loud words~~ and ~soft words~ end.\n")
+        try await Task.sleep(for: .seconds(1))
+        let copied = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const [first, second] = page.querySelectorAll('[data-type="s"]');
+        page.focus();
+        getSelection().setBaseAndExtent(first.firstElementChild.firstChild, 1, second.lastElementChild.firstChild, 1);
+        const data = new DataTransfer();
+        page.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+        return data.getData('text/plain');
+        """, arguments: [:], contentWorld: .page) as? String
+        XCTAssertEqual(copied, "~~loud words~~ and ~soft words~")
+    }
+
+    func testCopyItalicInsideStrikeKeepsBothMarkers() async throws {
+        model.bridge?.setMarkdown("A ~~one *two three* four~~ end.\n")
+        try await Task.sleep(for: .seconds(1))
+        let copied = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const italic = page.querySelector('[data-type="em"]');
+        page.focus();
+        getSelection().setBaseAndExtent(italic.firstElementChild.firstChild, 0, italic.querySelector('em').firstChild, 3);
+        const data = new DataTransfer();
+        italic.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+        return data.getData('text/plain');
+        """, arguments: [:], contentWorld: .page) as? String
+        XCTAssertEqual(copied, "~~*two*~~")
+    }
+
     /// The hidden stars around bold text can be half inside a selection made with the keys.
     func testCopyingPartOfBoldTextKeepsItsStarsInPairs() async throws {
         model.bridge?.setMarkdown("Some **loud words** here.\n")

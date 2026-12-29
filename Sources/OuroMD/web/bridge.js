@@ -2063,8 +2063,7 @@
   // whole document when there is no selection (matching the old menu's intent).
   var pendingCopyMode = null;
 
-  // The stars around bold text are in the page but hidden, so a selection can hold one of two, or only the pair at one
-  // end. The other app would then get `**loud words*`.
+  // Hidden markers can be selected in part. Use the original nodes to recover their full delimiters.
   var MARKED = '[data-type="strong"],[data-type="em"],[data-type="s"],[data-type="code"]';
   function wholeMarkers(copied, originals, around) {
     Array.from(copied.querySelectorAll(MARKED)).map(function (node, i) {
@@ -2075,21 +2074,35 @@
       var marks = Array.from(node.children).filter(function (child) { return child.classList.contains("vditor-ir__marker"); });
       var texts = marks.map(function (mark) { return mark.textContent; });
       var originalWords = original && original.querySelector("strong,em,s,code");
-      var originalMark = original && Array.from(original.children).find(function (child) {
+      var originalMarks = original && Array.from(original.children).filter(function (child) {
         return child.classList.contains("vditor-ir__marker");
       });
-      var full = originalMark && originalMark.textContent;
+      var full = originalMarks && originalMarks[0] && originalMarks[0].textContent;
+      // Selecting one word inside bold should not depend on whether the hidden marker was also selected.
       if (type === "strong" && original === around && words && originalWords && !/\s/.test(words.textContent) &&
           words.textContent !== originalWords.textContent) {
         node.replaceWith.apply(node, Array.from(words.childNodes));
         return;
       }
       if (type === "code" && !marks.length) { return; }
+      if (type === "code" && originalMarks && originalMarks.length === 2 && marks.length === 2 &&
+          texts[0] === originalMarks[0].textContent && texts[1] === originalMarks[1].textContent) { return; }
       if (marks.length === 2 && texts[0] && texts[0] === texts[1] &&
           (full ? texts[0] === full : type !== "strong" || texts[0].length === 2)) { return; }
       if (!words || !words.textContent.trim()) { node.replaceWith(words ? words.textContent : ""); return; }
       var sign = texts.join("")[0] || (type === "s" ? "~" : "*");
       full = full || sign.repeat(type === "strong" ? 2 : type === "em" ? 1 : Math.max.apply(null, texts.map(function (text) { return text.length; }).concat(1)));
+      var padding = "";
+      if (type === "code") {
+        // Backticks at the edge need padding so they do not merge into the fence.
+        full = (full.match(/^`+/) || ["`"])[0];
+        var runs = words.textContent.match(/`+/g) || [];
+        var longest = Math.max.apply(null, runs.map(function (run) { return run.length; }).concat(0));
+        if (full.length <= longest) { full = "`".repeat(longest + 1); }
+        if (/^`|`$/.test(words.textContent) || (/^ /.test(words.textContent) && / $/.test(words.textContent))) {
+          padding = " ";
+        }
+      }
       marks.forEach(function (mark) { mark.remove(); });
       words.normalize();
       ["before", "after"].forEach(function (side) {
@@ -2101,7 +2114,7 @@
         node[side](space);
         var mark = document.createElement("span");
         mark.className = "vditor-ir__marker vditor-ir__marker--bi";
-        mark.textContent = full;
+        mark.textContent = side === "before" ? full + padding : padding + full;
         words[side](mark);
       });
     });
@@ -2135,15 +2148,15 @@
             shell.append.apply(shell, Array.from(temp.childNodes));
             temp.appendChild(shell);
             originals.unshift(around);
-          } else {
-            var strike = root.closest('[data-type="s"]');
-            if (strike) {
-              var strikeShell = strike.cloneNode(false), strikeWords = document.createElement("s");
-              strikeWords.append.apply(strikeWords, Array.from(temp.childNodes));
-              strikeShell.appendChild(strikeWords);
-              temp.appendChild(strikeShell);
-              originals.unshift(strike);
-            }
+          }
+          var strikeText = root.closest("s");
+          var strike = strikeText && strikeText.parentElement.closest('[data-type="s"]');
+          if (strike && strike !== around) {
+            var strikeShell = strike.cloneNode(false), strikeWords = document.createElement("s");
+            strikeWords.append.apply(strikeWords, Array.from(temp.childNodes));
+            strikeShell.appendChild(strikeWords);
+            temp.appendChild(strikeShell);
+            originals.unshift(strike);
           }
           wholeMarkers(temp, originals, around);
           md = lute.VditorIRDOM2Md(temp.innerHTML).trim();
