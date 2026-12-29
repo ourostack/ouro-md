@@ -35,14 +35,14 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
             if (try await web.evaluateJavaScript("\(pane)?.scrollHeight ?? 0") as? Double ?? 0) > 3000 { break }
             await settle(0.1)
         }
-        let visibility = try await web.evaluateJavaScript("document.visibilityState") as? String
-        XCTAssertEqual(visibility, "visible", "the page is hidden, so its pictures prove nothing")
+        guard try await becomesVisible(web, in: window) else { return }
         var written = false
         for _ in 0..<10 where !written {
             await settle(0.3)
             written = try textIsOnScreen(window)
         }
         if !written {
+            guard try await isStillVisible(web, in: window) else { return }
             // GitHub's macOS 27 host draws no web content (ourostack/ouro-md#159). Anywhere else that is a fault.
             XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.operatingSystemVersion.majorVersion, 27,
                                         "the window's picture has no text in it")
@@ -50,20 +50,82 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
         }
 
         for target in [800, 1600] {
+            guard try await becomesVisible(web, in: window) else { return }
             _ = try await web.evaluateJavaScript("\(pane).scrollTo(0, \(target)); 1")
             var shown = false
             for _ in 0..<4 where !shown {
                 await settle(0.15)
                 shown = try barIsOnScreen(window)
             }
+            if !shown, try await !isStillVisible(web, in: window) { return }
             XCTAssertTrue(shown, "the text is drawn, but no scroll bar while scrolling to \(target)")
             var gone = false
             for _ in 0..<8 where !gone {
                 await settle(0.5)
                 gone = try !barIsOnScreen(window)
             }
+            if !gone, try await !isStillVisible(web, in: window) { return }
             XCTAssertTrue(gone, "the scroll bar is still there 4 seconds after scrolling to \(target)")
         }
+    }
+
+    /// A window that something covers has a hidden page, so this brings the window back to the front, above other apps'
+    /// panels too, for up to five seconds. A page that stays hidden is recorded here and not thrown: with a thrown
+    /// error, XCTest printed "InvalidTransition" in place of what this says.
+    private func becomesVisible(_ web: WKWebView, in window: NSWindow) async throws -> Bool {
+        if try await isVisible(web) { return true }
+        let atFirst = surroundings(of: window)
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            NSApp.activate(ignoringOtherApps: true)
+            window.level = .screenSaver
+            window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
+            await settle(0.1)
+            if try await isVisible(web) { return true }
+        }
+        XCTFail("""
+        the page stayed hidden for 5 seconds, so its pictures prove nothing. \
+        At first: \(atFirst). At the end: \(surroundings(of: window)).
+        """)
+        return false
+    }
+
+    /// For a picture that shows no text, no bar or an old bar: a page hidden since it was last checked explains that.
+    private func isStillVisible(_ web: WKWebView, in window: NSWindow) async throws -> Bool {
+        if try await isVisible(web) { return true }
+        XCTFail("""
+        the page was hidden while its pictures were taken, so they prove nothing: \(surroundings(of: window)).
+        """)
+        return false
+    }
+
+    private func isVisible(_ web: WKWebView) async throws -> Bool {
+        try await web.evaluateJavaScript("document.visibilityState") as? String == "visible"
+    }
+
+    /// What is in front of the window, and whether this app is active.
+    private func surroundings(of window: NSWindow) -> String {
+        func windows(_ option: CGWindowListOption) -> [[String: Any]] {
+            CGWindowListCopyWindowInfo(option, CGWindowID(window.windowNumber)) as? [[String: Any]] ?? []
+        }
+        func frame(_ info: [String: Any]) -> CGRect {
+            (info[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) } ?? .null
+        }
+        let own = windows(.optionIncludingWindow).first.map(frame) ?? .null
+        // The menu bar, the pointer and the Dock are always above an ordinary window.
+        let covers = windows(.optionOnScreenAboveWindow).filter { info in
+            !["Window Server", "Dock"].contains(info[kCGWindowOwnerName as String] as? String ?? "")
+                && (info[kCGWindowAlpha as String] as? Double ?? 1) > 0
+                && frame(info).intersects(own)
+        }.map { info in
+            let owner = info[kCGWindowOwnerName as String] as? String ?? "an unnamed app"
+            let title = info[kCGWindowName as String] as? String ?? ""
+            return "\(owner)\(title.isEmpty ? "" : " “\(title)”") at level \(info[kCGWindowLayer as String] ?? "?")"
+        }
+        let active = NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"
+        return "in front of the window: \(covers.isEmpty ? "nothing" : covers.joined(separator: ", ")); "
+            + "window on screen: \(window.isVisible); this app active: \(NSApp.isActive); active app: \(active)"
     }
 
     /// A page counts as visible, and is drawn, only while the app handles its events.
