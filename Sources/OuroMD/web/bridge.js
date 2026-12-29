@@ -2178,7 +2178,7 @@
     var replacing = false;
     document.addEventListener("beforeinput", function (e) {
       var typed = e.inputType === "insertText" && e.data;
-      if (replacing || !(typed || /^delete(?!By(Drag|Composition))/.test(e.inputType))) { return; }
+      if (replacing || !(typed || /^delete(?!By(Drag|Composition)|CompositionText)/.test(e.inputType))) { return; }
       var selection = selectWholeMarkers(typed);
       if (!selection) { return; }
       e.preventDefault();
@@ -2199,7 +2199,7 @@
 
   // WebKit can send input without beforeinput for execCommand. Join only the two runs at the resulting caret.
   function joinFormattingAtCaret(e) {
-    if (state.mode !== "ir" || !/^delete(?!ByComposition)/.test(e.inputType)) { return; }
+    if (state.mode !== "ir" || !/^delete(?!ByComposition|CompositionText)/.test(e.inputType)) { return; }
     var sel = window.getSelection(), page = vditor && vditor.vditor.ir.element;
     if (!page || !sel.rangeCount || !sel.isCollapsed || !page.contains(sel.anchorNode)) { return; }
     var element = sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement;
@@ -2215,18 +2215,25 @@
       var node = nodes[i], type = node.dataset.type, selector = type === "strong" ? "strong" : type === "em" ? "em" : "s";
       var next = node.nextSibling;
       while (next && next.nodeType === Node.TEXT_NODE && !next.data) { next = next.nextSibling; }
-      if (!next || next.nodeType !== Node.ELEMENT_NODE || next.dataset.type !== type) { continue; }
+      if (!next || next.nodeType !== Node.ELEMENT_NODE) { continue; }
+      // Merging two paragraphs, WebKit drops the element around the second run and leaves its markers loose.
+      var loose = next.matches(".vditor-ir__marker");
+      if (!loose && next.dataset.type !== type) { continue; }
       var words = Array.from(node.children).find(function (child) { return child.matches(selector); });
-      var following = Array.from(next.children).find(function (child) { return child.matches(selector); });
-      var close = words && words.nextElementSibling, open = following && following.previousElementSibling;
-      if (!words || !following || !close || !open || close.textContent !== open.textContent) { continue; }
-      var between = document.createRange();
-      between.setStart(words, words.childNodes.length);
-      between.setEnd(following, 0);
+      var following = loose ? next.nextElementSibling : Array.from(next.children).find(function (child) { return child.matches(selector); });
+      if (!words || !following || !following.matches(selector)) { continue; }
+      var close = words.nextElementSibling, open = following.previousElementSibling, last = following.nextElementSibling;
+      if (!close || !open || !last || close.textContent !== open.textContent || close.textContent !== last.textContent) { continue; }
+      // The caret can be inside the words on either side, as well as between the runs.
+      var end = words, start = following, between = document.createRange();
+      while (end.lastChild) { end = end.lastChild; }
+      while (start.firstChild) { start = start.firstChild; }
+      between.setStart(end, end.nodeType === Node.TEXT_NODE ? end.length : 0);
+      between.setEnd(start, 0);
       if (between.comparePoint(sel.anchorNode, sel.anchorOffset) !== 0) { continue; }
       var at = words.childNodes.length;
       while (following.firstChild) { words.appendChild(following.firstChild); }
-      next.remove();
+      (loose ? [open, following, last] : [next]).forEach(function (part) { part.remove(); });
       sel.collapse(words, at);
       return true;
     }
