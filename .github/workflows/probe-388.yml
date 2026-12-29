@@ -1,0 +1,53 @@
+name: Probe, copy formatted words
+# Throwaway, for #388: real keys and clicks in the released app and in a build of the fix. Never merged.
+on:
+  push:
+    branches: [probe/see-388-copy]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - run: |
+          git worktree add ../main origin/main
+          mkdir ../pw && cp .github/probe/*.mjs ../pw/ && cd ../pw && npm init -y >/dev/null && npm i playwright >/dev/null && npx playwright install --with-deps webkit >/dev/null
+          (cd .. && python3 -m http.server 8123 >/dev/null 2>&1 &) ; sleep 2
+          R=$(basename "$GITHUB_WORKSPACE")
+          node copy.mjs http://localhost:8123/main/Sources/OuroMD/web/index.html http://localhost:8123/$R/Sources/OuroMD/web/index.html
+  see:
+    name: ${{ matrix.v }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        v: ['0.9.213', 'fixed']
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+      OURO_MD_ALLOW_UNCONFIGURED_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Get the app
+        run: |
+          sw_vers; v=${{ matrix.v }}; mkdir -p "$RUNNER_TEMP/pictures"
+          if [[ $v == fixed ]]; then ./scripts/fetch-packages.sh && ./make-app.sh && ditto OuroMD.app "/Applications/Ouro MD.app"
+          else
+            curl -fsSL -o "$RUNNER_TEMP/app.dmg" "https://github.com/ourostack/ouro-md/releases/download/v$v/Ouro-MD-$v.dmg"
+            hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/vol" "$RUNNER_TEMP/app.dmg" >/dev/null
+            ditto "$RUNNER_TEMP/vol/Ouro MD.app" "/Applications/Ouro MD.app"
+          fi
+          grep -rlF "rangeOfWords" "/Applications/Ouro MD.app" || echo "this copy has no fix in it"
+          for t in ax hand; do swiftc -o "$RUNNER_TEMP/$t" .github/probe/$t.swift; done
+      - name: Copy and Cut
+        run: bash .github/probe/see388.sh ${{ matrix.v }} 2>&1 | tee "$RUNNER_TEMP/pictures/log.txt"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: seen-${{ matrix.v }}
+          path: ${{ runner.temp }}/pictures/*
