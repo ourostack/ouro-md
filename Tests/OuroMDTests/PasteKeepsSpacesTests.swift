@@ -372,6 +372,17 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertFalse(edited.contains("\\"), edited)
     }
 
+    func testDeletingFromAnEscapedStarOnTakesItsBackslash() async throws {
+        try await select("*", to: "here", in: "Some **5 \\* 3** here.")
+        let bold = try await saved(after: "document.execCommand('delete')")
+        XCTAssertTrue(bold.hasPrefix("Some **5**"), bold)
+        XCTAssertFalse(bold.contains("\\"), bold)
+        try await select("*", to: " 3", in: "See [5 \\* 3](https://e.com) now.")
+        let link = try await saved(after: "document.execCommand('delete')")
+        XCTAssertTrue(link.contains("](https://e.com) now."), link)
+        XCTAssertFalse(link.contains("\\"), link)
+    }
+
     func testDeletingBetweenBoldItalicRunsJoinsBothFormats() async throws {
         try await select("Z", to: "Z", in: "***a***Z***b***")
         let joined = try await saved(after: "document.execCommand('delete')")

@@ -2203,16 +2203,34 @@
       !range.cloneContents().querySelector("br,img,input,hr");
   }
 
+  // An escaped character's hidden backslash goes with the character: left alone, it would escape whatever comes next.
+  function settleEscapes(range) {
+    var escapeBefore = function (node, offset) {
+      var escape = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest('[data-type="backslash"]');
+      if (!escape) { return null; }
+      var slash = document.createRange();
+      slash.setStart(escape, 0);
+      slash.setEnd(node, offset);
+      return /^\\?$/.test(slash.toString()) ? escape : null;
+    };
+    var last = escapeBefore(range.endContainer, range.endOffset), first = escapeBefore(range.startContainer, range.startOffset);
+    if (last && !last.closest(".vditor-ir__node--expand")) { range.setEndBefore(last); } else { last = null; }
+    if (first) { range.setStartBefore(first); }
+    return !!(first || last);
+  }
+
   function selectWholeMarkers(typed) {
     var sel = window.getSelection(), changed = false;
     var page = ready && vditor && state.mode === "ir" && vditor.vditor.ir.element;
     if (!page || !sel.rangeCount || sel.isCollapsed || !page.contains(sel.getRangeAt(0).commonAncestorContainer)) { return false; }
     var range = sel.getRangeAt(0).cloneRange();
     if (holdsNothing(range)) { return false; }
+    changed = settleEscapes(range);
+    var typesWords = typed && !/^\s+$/.test(typed);
     // Text inside other marked text comes later in the page, and has to be settled first.
     Array.from(page.querySelectorAll(PAIRED)).reverse().forEach(function (node) {
       var startsIn = node.contains(range.startContainer), endsIn = node.contains(range.endContainer);
-      if (range.collapsed || (!startsIn && !endsIn)) { return; }
+      if ((typesWords && range.collapsed) || (!startsIn && !endsIn)) { return; }
       var pieces = Array.from(node.children).filter(function (child) { return child.matches("strong,em,s,code,.vditor-ir__link"); });
       // A link with formatting in it is in several pieces, between its two brackets.
       var brackets = node.dataset.type === "a" ? Array.from(node.children).filter(function (child) { return child.matches(".vditor-ir__marker--bracket"); }) : [];
@@ -2228,14 +2246,10 @@
       if (to > 0) { behind.collapse(false); } else if (to === 0) { behind.setStart(range.endContainer, range.endOffset); }
       picked.setStart(ahead.endContainer, ahead.endOffset);
       picked.setEnd(behind.startContainer, behind.startOffset);
-      var hasText = function (part) {
-        var copy = part.cloneContents();
-        copy.querySelectorAll('[data-type="backslash"] > .vditor-ir__marker').forEach(function (slash) { slash.remove(); });
-        return /[^\s\u200b]/.test(copy.textContent);
-      };
+      var hasText = function (part) { return /[^\s\u200b]/.test(part.toString()); };
       var atStart = !hasText(ahead), atEnd = !hasText(behind);
       if (atStart === atEnd && !atStart) { return; }
-      if (!hasText(picked) && !(typed && /\\/.test(picked.toString()))) {
+      if (!hasText(picked)) {
         // Leave visible markers to the editor's normal deletion handling.
         if (node.closest(".vditor-ir__node--expand")) { return; }
         if (atStart === atEnd) { return; }
@@ -2245,7 +2259,7 @@
         return;
       }
       var stars = /^(strong|em|s)$/.test(node.dataset.type);
-      if (typed && startsIn && endsIn && !(stars && /^\s+$/.test(typed))) {
+      if (typed && startsIn && endsIn && (typesWords || !stars)) {
         if (atStart) { range.setStart(whole.startContainer, whole.startOffset); }
         if (atEnd) { range.setEnd(whole.endContainer, whole.endOffset); }
         changed = true;
@@ -2257,8 +2271,6 @@
         changed = changed || startsIn || endsIn;
         return;
       }
-      // The backslash of an escaped character goes with the character.
-      if (atStart && /\\/.test(ahead.toString())) { picked.setStart(whole.startContainer, whole.startOffset); }
       var out = picked.extractContents(), space = "";
       if (!words) {
         out.querySelectorAll(".vditor-ir__link").forEach(function (piece) { piece.replaceWith.apply(piece, Array.from(piece.childNodes)); });
