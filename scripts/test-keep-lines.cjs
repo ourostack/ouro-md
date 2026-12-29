@@ -135,7 +135,8 @@ function vditorEdit(file, from, to) {
     blocks.push(block.trimEnd());
     return "";
   });
-  const now = written(rest.replace(from, to)).trimEnd() + "\n\n" + blocks.join("\n") + "\n";
+  const mark = "\n\nnotes below\n\n", [words, notes] = (rest.trimEnd() + mark + blocks.join("\n") + "\n").replace(from, to).split(mark);
+  const now = written(words).trimEnd() + "\n\n" + notes;
   return create(file, base, write)(now);
 }
 
@@ -181,6 +182,29 @@ test("addresses and footnotes keep their order, and one right above a line stays
   const above = "[1]: u\nbody\n\nend\n";
   assert.equal(create(above, written(above), write)("bodyQ\n\nend\n\n[1]: u\n"), above.replace("body", "bodyQ"));
   assert.equal(create(above, written(above), write)("body\n\nendQ\n\n[1]: u\n"), above.replace("end", "endQ"));
+});
+
+test("an address or footnote right below another block is never lost or doubled", () => {
+  for (const top of ["## Links", "aa", "aa\nbb", "- aa\n- bb", "> aa", "---\nt: x\n---", "Title\n==="]) {
+    for (const gap of ["\n", "\n\n"]) {
+      for (const block of ["[^1]: one", "[^1]: one\n[^2]: two", "[1]: https://e.com", "[1]: https://e.com\n[2]: https://f.com"]) {
+        // Right below a paragraph, a list or a quote, an address is only words.
+        if (gap === "\n" && block.startsWith("[1]") && /(?:^|\n)(?:- |> )?(?:aa|bb)$/.test(top)) { continue; }
+        const file = `Words [a][1] and[^1].\n\n${top}${gap}${block}\n\n## More\n\nend\n`;
+        for (const word of ["Words", "aa", "bb", "Links", "Title", "More", "end", "one"].filter((word) => file.includes(word))) {
+          assert.equal(vditorEdit(file, word, word + "Q"), file.replace(word, word + "Q"), JSON.stringify([file, word]));
+        }
+      }
+    }
+  }
+});
+
+test("a save never loses or doubles words, whatever the editor hands over", () => {
+  const file = "See [a][1].\n\n## Links\n[1]: https://e.com\n\n- one\n\n\n- two\n\nend\n", keep = create(file, written(file), write);
+  const words = (text) => text.toLowerCase().match(/[a-z]+/g).sort().join(" ");
+  for (const now of ["## Links\n\nend\n", "end\n\nSee [a][1].\n", "[1]: https://e.com\n\n- two\n- one\n", "one\n\none\n\ntwo\n", "See\n\n- end\n- end\n\n## More\n"]) {
+    assert.equal(words(keep(now)), words(now));
+  }
 });
 
 test("text that only looks like an address isn't one", () => {

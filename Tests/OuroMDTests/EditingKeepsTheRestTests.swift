@@ -207,7 +207,8 @@ final class EditingKeepsTheRestTests: XCTestCase {
             ("alpha\\\nbeta\n\n> q\n>> r\n", "alpha"),
             ("See [a][l]\n\n> quo\n>\n> [l]: https://e.com \"T\"\n", "quo"),
             ("W[^n]\n\n> quo\n>\n> [^n]: note\n\nend\n", "note"),
-            ("[1]: u\nbody\n\nend\n", "body")
+            ("[1]: u\nbody\n\nend\n", "body"),
+            ("Words[^1] and [a][2].\n\n## Notes\n[^1]: one\n[2]: https://e.com \"T\"\n\n## More\n\nend\n", "Notes")
         ]
         for (text, word) in cases {
             try await open(text)
@@ -239,6 +240,15 @@ final class EditingKeepsTheRestTests: XCTestCase {
         _ = try await web.evaluateJavaScript("window.ouro.undo()")
         let undone = try await saved()
         XCTAssertEqual(undone, text)
+
+        // The editor shows both of these alike.
+        let spaced = text.replacingOccurrences(of: "|c|end|", with: "| c | end |")
+        _ = try await web.callAsyncJavaScript("window.ouro.applyEdit(text)", arguments: ["text": spaced], contentWorld: .page)
+        let respaced = try await saved()
+        XCTAssertEqual(respaced, spaced)
+        _ = try await web.evaluateJavaScript("window.ouro.undo()")
+        let back = try await saved()
+        XCTAssertEqual(back, text)
     }
 
     /// Source mode puts a blank line of its own above some lines, and shows two blank lines as one.

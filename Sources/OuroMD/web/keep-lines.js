@@ -178,18 +178,30 @@
 
   // Where each link address or footnote's text starts and ends, such as `[1]: https://example.com`. One can be in a list
   // or a quote too, behind its spaces or marks.
-  function definitions(lines) {
+  //
+  // In a file, one can be right below a heading or a list too, or below a paragraph where it can also be just words. Only
+  // the engine knows, so `known` counts the ones it found.
+  function definitions(lines, known) {
     if (!lines.some(function (line) { return line.indexOf("]:") > 0; })) { return []; }
+    if (known) {
+      var left = Object.assign({}, known);
+      definitions(lines).forEach(function (block) { left["$" + block.label]--; });
+      known = left;
+    }
     var found = [], literal = literals(lines), last = 0;
     for (var i = 0; i < lines.length; i++) {
       var start = literal[i] ? null : /^([ \t>]*)(\[(?:\\.|[^\]\\])+\]:)[ \t]*(.*)$/.exec(lines[i]);
-      if (!start || (i > last && !isBlank(lines[i - 1]))) { continue; }
+      if (!start) { continue; }
+      var isBelow = i > last && !isBlank(lines[i - 1]);
+      if (isBelow && !known) { continue; }
       var isNote = start[2].charAt(1) === "^", end = i + 1;
       if (!isNote && !/^(?:<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:"[^]*"|'[^]*'|\([^]*\)))?[ \t]*$/.test(start[3])) { continue; }
       for (var next = end; isNote && next < lines.length && (!lines[next].trim() || /^(?: {4}|\t)/.test(lines[next])); next++) {
         if (lines[next].trim()) { end = next + 1; }
       }
-      found.push({ from: i, end: end, lead: start[1], label: start[2], text: lines.slice(i, end).join("\n").slice(start[1].length) });
+      var text = lines.slice(i, end).join("\n").slice(start[1].length);
+      if (isBelow && !(known["$" + start[2]]-- > 0)) { continue; }
+      found.push({ from: i, end: end, lead: start[1], label: start[2], text: text, isBelow: isBelow });
       last = end;
       i = end - 1;
     }
@@ -228,8 +240,8 @@
 
   // Vditor moves those to the end of the document at the first edit. Put each back in the gap between the lines it was
   // between. One with no such gap left stays at the end, where it works too.
-  function withDefinitionsBack(before, after) {
-    var blocks = definitions(before);
+  function withDefinitionsBack(before, after, known) {
+    var blocks = definitions(before, known);
     if (!blocks.length) { return after; }
     function endOf(lines, found) {
       var isOther = lines.map(function (line) { return !isBlank(line); });
@@ -363,6 +375,7 @@
       for (var i = slot.from; i < slot.end; i++) {
         var block = isMoved[i];
         if (!block) { lines.push(before[i]); continue; }
+        if (block.isBelow) { lines.push(""); }
         lines = lines.concat(block.text === block.now.text ? before.slice(block.from, block.end) : (block.lead + block.now.text).split("\n"));
         i = block.end - 1;
       }
@@ -397,7 +410,9 @@
     var ending = /\r$/.test(G[0]) ? "\r" : "";
     var bare = G.map(function (line) { return line.replace(/\r$/, ""); });
     // Lute can write an address below the paragraph it's above in the file.
-    var placed = write ? withGaps(tidy(withDefinitionsBack(bare, withDefinitionsLast(B)).join("\n")).split("\n")) : B;
+    var known = {};
+    if (write) { definitions(B).forEach(function (block) { var key = "$" + block.label; known[key] = (known[key] || 0) + 1; }); }
+    var placed = write ? withGaps(tidy(withDefinitionsBack(bare, withDefinitionsLast(B), known).join("\n")).split("\n")) : B;
     var isReordered = placed.join("\n") !== B.join("\n");
     B = placed;
     var tables = write ? tablesIn(B) : B.map(function () { return -1; }), keys = write ? keysOf(B, tables) : B, literal = literals(B);
@@ -457,6 +472,28 @@
     function startsAlike(lines) {
       var close = /^---\s*$/.test(bare[0]) ? bare.findIndex(function (line, i) { return i && /^---\s*$/.test(line); }) : -1;
       return close > 0 && G.slice(0, close + 1).every(function (line, i) { return lines[i] === line; });
+    }
+
+    // The words of these lines, and how often each is there. The numbers of a list don't count, because an edit can change them.
+    function wordsOf(lines, by, counts) {
+      lines.forEach(function (line) {
+        (line.replace(/^([ \t>]*(?:[-*+][ \t]+)*)\d{1,9}(?=[.)][ \t])/, "$1").match(/[\p{L}\p{N}]+/gu) || []).forEach(function (word) {
+          word = word.toLowerCase();
+          counts.set(word, (counts.get(word) || 0) + by);
+        });
+      });
+      return counts;
+    }
+    var rewritten = null;
+    // Whether no word was lost or doubled, apart from what the normal view writes differently in an unedited file.
+    function keepsWords(out, now) {
+      rewritten = rewritten || wordsOf(B, -1, wordsOf(G, 1, new Map()));
+      var isKept = true;
+      wordsOf(now, -1, wordsOf(out, 1, new Map())).forEach(function (count, word) {
+        var most = rewritten.get(word) || 0;
+        if (count && (count > 0 ? count > most : count < most)) { isKept = false; }
+      });
+      return isKept;
     }
 
     return function (now) {
@@ -551,7 +588,8 @@
       // makes of the whole list, quote or paragraph around it, from one untouched paragraph to the next.
       function isEdge(i) {
         return !literal[i] && untouched(i) && kept[i] >= 0 && !B[i].trim() && i + 1 < B.length && B[i + 1].trim() && !literal[i + 1] &&
-          untouched(i + 1) && kept[i + 1] === kept[i] + 1 && N[kept[i + 1]] === B[i + 1] && !NESTS.test(B[i + 1]);
+          untouched(i + 1) && kept[i + 1] === kept[i] + 1 && N[kept[i + 1]] === B[i + 1] && !NESTS.test(B[i + 1]) &&
+          !UNDERLINE.test(B[i + 1]);   // a text that starts with a rule can have properties
       }
       var ways = {}, done = -1;
       edits.forEach(function (edit) {
@@ -572,6 +610,7 @@
       if (write && first >= 0 && /^---\s*$/.test(out[first]) && !startsAlike(out) && !same(out.join("\n").replace(/\r/g, ""), N.join("\n"))) {
         out = N.map(function (line) { return line + ending; });
       }
+      if (!keepsWords(out, N)) { out = N.map(function (line) { return line + ending; }); }
       // The file's last line has no line end to add.
       if (out.length) { out[out.length - 1] = out[out.length - 1].replace(/\r$/, ""); }
       return out.join("\n");

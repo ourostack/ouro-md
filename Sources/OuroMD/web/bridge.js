@@ -1624,8 +1624,11 @@
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
     // Lute joins the two lines of a line break into one word when a list or quote is in the same document.
     engine.VditorIRDOM2Md = function (html) {
-      return write.call(this, html.replace(/<br\s*\/?>(?=(?:<wbr>)?(?:[^<\s]|<(?:span|strong|em|a|code|s|del|img)\b))/gi, function (tag, at) {
-        return html.lastIndexOf("<td", at) > html.lastIndexOf("</td", at) || html.lastIndexOf("<th", at) > html.lastIndexOf("</th", at) ? tag : "\n";
+      var isInCell = false;
+      return write.call(this, html.replace(/<(\/?)t[dh](?=[\s>])|<br\s*\/?>(?=(?:<wbr>)?(?:[^<\s]|<(?:span|strong|em|a|code|s|del|img)\b))/gi, function (tag, end) {
+        if (/^<b/i.test(tag)) { return isInCell ? tag : "\n"; }
+        isInCell = !end;
+        return tag;
       }));
     };
     engine.Md2VditorIRDOM = function (text) { return withHiddenText(read.apply(this, arguments), function () { return text; }); };
@@ -2041,11 +2044,12 @@
   // The normal view writes the document its own way: tables padded, and without the spaces in front of a line, a
   // reference's title and more. So take only the edited lines from it, and the others from the text it was given.
   // `state.value` won't do: typing puts the normal view's own version there.
-  var keeper = null, sourceBase = null, drawn = null, beforeEdit = null;
+  var keeper = null, sourceBase = null, drawn = null, versions = [];
   function show(text, clearStack) {
     // Drawing a long document can take seconds, so the first save uses what's drawn here.
     var lute = vditor.vditor.lute, own = Object.prototype.hasOwnProperty.call(lute, "Md2VditorIRDOM"), draw = lute.Md2VditorIRDOM;
-    drawn = beforeEdit = null;
+    drawn = null;
+    versions = [];
     lute.Md2VditorIRDOM = function (markdown) {
       var html = draw.apply(this, arguments);
       if (markdown === text) { drawn = { text: text, html: html }; }
@@ -2058,11 +2062,34 @@
   }
   // Source mode's own copy of the text, before anybody edits it.
   function noteSource() { sourceBase = vditor.vditor.currentMode === "sv" ? vditor.getValue() : null; }
+  // The text the editor holds now, with the file's text for it.
+  function noteVersion(list) {
+    try {
+      var now = editorText();
+      return list.concat([{ now: now, text: fileText(now) }]).slice(-20);
+    } catch (e) { return list; }
+  }
+  // An assistant's edit to the spacing alone can look the same in the editor, so there's nothing there to undo.
+  function stepVersion(way) {
+    if (!versions.length) { return false; }
+    var now = editorText(), next = null;
+    versions.forEach(function (one, i) { if (one.now === now && one.text === state.given) { next = versions[i + way]; } });
+    if (!next || next.now !== now || next.text === state.given) { return false; }
+    state.given = next.text;
+    setDirty(true);
+    return true;
+  }
   function fileText(now) {
     var isSource = vditor.vditor.currentMode !== "ir";
     if (now === state.given) { return now; }
-    // An undo that takes back an assistant's edit brings back the text that was there.
-    if (beforeEdit && now === beforeEdit.now) { return beforeEdit.text; }
+    // Undo and redo of an assistant's edit bring back the exact text there was.
+    if (versions.some(function (one) { return one.now === now && one.text === state.given; })) { return state.given; }
+    for (var i = versions.length - 1; i >= 0; i--) {
+      if (versions[i].now !== now) { continue; }
+      state.given = versions[i].text;
+      if (isSource) { sourceBase = now; }
+      return state.given;
+    }
     try {
       if (!keeper || keeper.given !== state.given || keeper.isSource !== isSource) {
         var base = isSource ? sourceBase : normalViewText(state.given);
@@ -3767,15 +3794,14 @@
       try {
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; if (undo) { undo.addToUndoStack(inner); } }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
-      var old = null;
-      try { old = { now: editorText() }; old.text = fileText(old.now); } catch (e) { old = null; }
+      var known = noteVersion(versions);
       show(next, false);
-      beforeEdit = old;
       try {
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; }
         if (undo && typeof undo.addToUndoStack === "function") { undo.addToUndoStack(inner); }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
       state.value = state.given = next;
+      versions = known.concat([{ now: editorText(), text: next }]);
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
       queueTableScrollReset();
@@ -3925,6 +3951,7 @@
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }
       try {
+        if (stepVersion(-1)) { return; }
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
         var root = editingSurface(), changed = root.textContent;
@@ -3932,6 +3959,7 @@
         caretAtChange(root, changed);
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
+        if (versions.length) { fileText(editorText()); }   // so the next edit starts from the text this brought back
         setDirty(true);
         postCount(state.value);
       } catch (e) { /* ignore */ }
@@ -3940,12 +3968,14 @@
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }
       try {
+        if (stepVersion(1)) { return; }
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.redoStack || undoState.redoStack.length === 0) { return; }
         vditor.vditor.undo.redo(vditor.vditor);
         var root = editingSurface();
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
+        if (versions.length) { fileText(editorText()); }   // so the next edit starts from the text this brought back
         setDirty(true);
         postCount(state.value);
       } catch (e) { /* ignore */ }
