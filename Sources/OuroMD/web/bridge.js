@@ -2166,14 +2166,20 @@
     }
   }
 
+  // Two places with only a hidden marker's edge between them look like one, so there's nothing to delete.
+  function holdsNothing(range) {
+    var block = function (node) { return (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest("p,li,td,th,h1,h2,h3,h4,h5,h6,[data-block]"); };
+    return !/[^\u200b]/.test(range.toString()) && block(range.startContainer) === block(range.endContainer);
+  }
+
   function selectWholeMarkers(typed) {
-    var sel = window.getSelection(), changed = false, cancel = false;
+    var sel = window.getSelection(), changed = false;
     var page = ready && vditor && state.mode === "ir" && vditor.vditor.ir.element;
     if (!page || !sel.rangeCount || sel.isCollapsed || !page.contains(sel.getRangeAt(0).commonAncestorContainer)) { return false; }
     var range = sel.getRangeAt(0).cloneRange();
+    if (holdsNothing(range)) { return false; }
     // Text inside other marked text comes later in the page, and has to be settled first.
     Array.from(page.querySelectorAll(PAIRED)).reverse().forEach(function (node) {
-      if (cancel) { return; }
       if (!range.intersectsNode(node)) { return; }
       var words = Array.from(node.children).find(function (child) { return child.matches("strong,em,s,code,.vditor-ir__link"); });
       if (!words) { return; }
@@ -2189,13 +2195,6 @@
       var startsIn = node.contains(range.startContainer), endsIn = node.contains(range.endContainer);
       if (atStart === atEnd && !atStart) { return; }
       if (!hasText(picked)) {
-        // A person can delete visible markers, but must not be able to remove a hidden one alone.
-        var startMarker = range.startContainer.nodeType === Node.TEXT_NODE && range.startContainer.parentElement.closest(".vditor-ir__marker");
-        var endMarker = range.endContainer.nodeType === Node.TEXT_NODE && range.endContainer.parentElement.closest(".vditor-ir__marker");
-        if (startMarker && endMarker && startMarker === endMarker && !node.classList.contains("vditor-ir__node--expand")) {
-          cancel = true;
-          return;
-        }
         // Leave visible markers to the editor's normal deletion handling.
         if (node.classList.contains("vditor-ir__node--expand")) { return; }
         if (atStart === atEnd) { return; }
@@ -2232,10 +2231,12 @@
       if (endsIn || atStart) { range.setEndAfter(last); }
       changed = true;
     });
-    if (cancel) { return "cancel"; }
     if (changed) {
+      var nothing = holdsNothing(range);
+      if (nothing) { range.collapse(true); }
       sel.removeAllRanges();
       sel.addRange(range);
+      if (nothing && !typed) { return "cancel"; }
     }
     return changed;
   }
