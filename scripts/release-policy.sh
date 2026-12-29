@@ -744,6 +744,9 @@ selftest_needs_version_mode() {
   tmp="$(mktemp -d)"
   (
     trap 'rm -rf "$tmp"' EXIT
+    # The checks below run what ci.yml runs, on pull requests and on main.
+    grep -q 'run: ./scripts/release-policy.sh freshness --allow-overtaken$' .github/workflows/ci.yml \
+      || fail "needs-version selftest: ci.yml must pass --allow-overtaken, or a newer release turns main red (#444)"
     version="$(current_version)"
     mkdir "$tmp/bin" "$tmp/repo"
     cp -R README.md make-app.sh scripts Sources distribution "$tmp/repo/"
@@ -784,7 +787,7 @@ SH
       || fail "needs-version selftest: main must stay green while the next version is on its way"
 
     # A pull request whose number was released while it waited passes too (#344). One that goes back a version doesn't.
-    pr_check() { PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode pr --base-ref "$released" --repo ourostack/ouro-md >"$tmp/log" 2>&1; }
+    pr_check() { PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode pr --base-ref "$released" --allow-overtaken --repo ourostack/ouro-md >"$tmp/log" 2>&1; }
     pr_check || { cat "$tmp/log" >&2; fail "needs-version selftest: a pull request under the released version must pass"; }
     grep -q 'Next version workflow gives it' "$tmp/log" \
       || { cat "$tmp/log" >&2; fail "needs-version selftest: the pull request check must say who raises the version"; }
