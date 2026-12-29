@@ -589,11 +589,26 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         }
     }
 
+    func testDeletingDownToABlockLeavesTheBlockAlone() async throws {
+        for block in ["```js\nx\n```", "- a\n- b", "> a\n> b", "$$\nx\n$$"] {
+            model.bridge?.setMarkdown("Title.\n\nPara one.\n\n\(block)\n\nLast.\n")
+            try await Task.sleep(for: .milliseconds(300))
+            let now = try await inSource("""
+            select('Para one.\\n\\n');
+            side.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace', code: 'Backspace' }));
+            await settle();
+            return window.__ouroEditor.getValue().trimEnd();
+            """)
+            XCTAssertEqual(now, "Title.\n\n\(block)\n\nLast.")
+        }
+    }
+
     func testDraggingWordsKeepsEveryLineEnd() async throws {
         for (words, onto, after, expected) in [
-            ("First", "More below.", 4, "Title.\n\nline.\n\nMoreFirst below.\n\nLast wordsX"),
-            ("More", "First line.", 5, "Title.\n\nFirstMore line.\n\nbelow.\n\nLast wordsX"),
-            ("line", "Title.", 3, "Titlinele.\n\nFirst.\n\nMore below.\n\nLast wordsX")
+            ("First", "More below.", 4, "Title.\n\nline.\n\nMore First below.\n\nLast wordsX"),
+            ("More", "First line.", 5, "Title.\n\nFirst More line.\n\nbelow.\n\nLast wordsX"),
+            ("line", "Title.", 5, "Title line.\n\nFirst.\n\nMore below.\n\nLast wordsX"),
+            ("First", "line.", 0, "Title.\n\nFirst line.\n\nMore below.\n\nLast wordsX")
         ] {
             try await loadAndEdit()
             let now = try await inSource("""

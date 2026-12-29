@@ -1632,8 +1632,14 @@
   // code block's first line. What it returns becomes the file, so put each line back as it was given.
   function keepSourceText(engine) {
     var colour = engine.SpinVditorSVDOM;
-    engine.SpinVditorSVDOM = function (text) { return withSourceText(text, colour.apply(this, arguments)); };
+    engine.SpinVditorSVDOM = function (text) {
+      if (drawWithoutCursor) { text = text.replace(SOURCE_CURSOR, ""); }
+      return withSourceText(text, colour.call(this, text));
+    };
   }
+
+  // In front of a list, quote or code block, the cursor's mark would stop Lute seeing what the line is.
+  var drawWithoutCursor = false;
 
   var SOURCE_CURSOR = "\u2038";   // Lute's mark for the cursor, which it returns as <wbr>
   var SOURCE_NEWLINE = '<span data-type="newline"><br /><span style="display: none">\n</span></span>';
@@ -2477,11 +2483,14 @@
     if (!spot || !side.contains(spot.startContainer) || !side.contains(words.commonAncestorContainer)) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
-    var all = side.textContent, text = words.toString(), from = sourceOffset(words.startContainer, words.startOffset), to = from + text.length;
+    var was = side.textContent, all = was, text = words.toString(), from = sourceOffset(words.startContainer, words.startOffset), to = from + text.length;
     var at = sourceOffset(spot.startContainer, spot.startOffset);
     if (!text || (!e.altKey && at >= from && at <= to)) { return; }
+    // Whole words bring the space they need, as they do in any Mac app.
+    var whole = /^\S(?:.*\S)?$/.test(text) && !(WORD_END.test(was.slice(0, from)) && WORD_START.test(text)) &&
+      !(WORD_END.test(text) && WORD_START.test(was.slice(to)));
     if (!e.altKey) {
-      var before = all.slice(0, from), after = all.slice(to), whole = /^\S/.test(text) && /\S$/.test(text), later = at >= to;
+      var before = all.slice(0, from), after = all.slice(to), later = at >= to;
       if (later) { at -= to; }
       // A word takes the space beside it along, except one that belongs to a marker such as "- ".
       if (whole && /(^|\s)$/.test(before) && /^ \S/.test(after)) {
@@ -2494,17 +2503,60 @@
       if (later) { at += before.length; }
       all = before + after;
     }
-    setSourceText(all.slice(0, at) + text + all.slice(at), at + text.length);
-    side.focus();
+    var left = all.slice(0, at), right = all.slice(at);
+    if (whole && /[\p{L}\p{N}.,;:!?)]$/u.test(left) && /^[\p{L}\p{N}(]/u.test(text) && !UNSPACED.test(left.slice(-1) + text.charAt(0))) { left += " "; }
+    var end = left.length + text.length;
+    if (whole && /[\p{L}\p{N}.,;:!?)]$/u.test(text) && /^[\p{L}\p{N}(]/u.test(right) && !UNSPACED.test(text.slice(-1) + right.charAt(0))) { right = " " + right; }
+    if (left + text + right !== was) { setSourceText(left + text + right, end); }
+    side.focus({ preventScroll: true });
   }
+
+  var WORD_START = /^[\p{L}\p{N}]/u, WORD_END = /[\p{L}\p{N}]$/u;
+  // Scripts written without spaces between words.
+  var UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
   // Vditor draws the new text and adds it to undo.
   function setSourceText(text, cursor) {
     var side = vditor.vditor.sv.element, top = side.scrollTop;
     side.textContent = text;
     window.getSelection().collapse(side.firstChild, cursor);
-    side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    drawWithoutCursor = true;
+    try {
+      side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    } finally { drawWithoutCursor = false; }
     side.scrollTop = top;
+    putSourceCursor(side, sameSpot(text.slice(0, cursor), side.textContent));
+  }
+
+  // Where the text that was in front of the cursor ends once Vditor has drawn it, which may add spaces to a blank line.
+  function sameSpot(before, now) {
+    var letters = before.replace(/\s/g, "").length, gap = /\s*$/.exec(before)[0].split("\n"), at = 0;
+    for (; letters && at < now.length; at++) { if (/\S/.test(now.charAt(at))) { letters--; } }
+    for (var breaks = gap.length - 1; breaks && at < now.length; at++) { if (now.charAt(at) === "\n") { breaks--; } }
+    return Math.min(now.length, at + gap[gap.length - 1].length);
+  }
+
+  function putSourceCursor(side, at) {
+    var walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT), range = document.createRange(), shown = null;
+    range.selectNodeContents(side.lastElementChild || side);
+    range.collapse(false);
+    while (walk.nextNode()) {
+      var node = walk.currentNode, line = node.parentElement.closest("[data-type='newline']");
+      if (at < node.length || (at === node.length && !line)) {
+        shown = line || node.parentElement;
+        // A line end's own newline is hidden, so the cursor goes in front of it.
+        if (line) { range.setStartBefore(line); } else { range.setStart(node, at); }
+        range.collapse(true);
+        break;
+      }
+      at -= node.length;
+    }
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    var box = range.getClientRects()[0] || (shown || side.lastElementChild || side).getBoundingClientRect(), view = side.getBoundingClientRect();
+    var header = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ouro-header-inset")) || 0;
+    if (box.top < view.top + header || box.bottom > view.bottom) { side.scrollTop += box.top - view.top - view.height / 3; }
   }
 
   function sourceOffset(node, at) {
