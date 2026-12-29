@@ -257,22 +257,10 @@ struct EditorWebView: NSViewRepresentable {
 
         /// The document's HTML, with its diagrams and formulas drawn for the light or dark page they go on.
         private func getHTML(profilePreparation: Bool, drawingsFor uiMode: String, _ completion: @escaping (String?, [String: Double]) -> Void) {
-            getHTML(profilePreparation: profilePreparation) { [weak self] body, timings in
-                guard let body, ExportedDrawings.areNeeded(in: body), let webView = self?.webView else {
-                    completion(body, timings)
-                    return
-                }
-                webView.callAsyncJavaScript(
-                    "return await window.ouroDrawForExport(html, uiMode);",
-                    arguments: ["html": body, "uiMode": uiMode], in: nil, in: .page
-                ) { result in
-                    // Without the pictures the page would show their source, and nobody would know until somebody read it.
-                    guard case .success(let value) = result, let drawn = value as? String else {
-                        completion(nil, timings)
-                        return
-                    }
-                    completion(ExportedDrawings.withFormulaStyle(drawn), timings)
-                }
+            getHTML(profilePreparation: profilePreparation) { body, timings in
+                guard let body, ExportedDrawings.areNeeded(in: body) else { completion(body, timings); return }
+                // Without the pictures the page would show their source, and nobody would know until somebody read it.
+                ExportedDrawings.draw(in: body, uiMode: uiMode) { completion($0, timings) }
             }
         }
 

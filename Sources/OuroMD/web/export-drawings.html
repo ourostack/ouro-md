@@ -1,0 +1,14 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="vditor/dist/index.css">
+<style>body { margin: 0; font: 16px/1.6 -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; }</style>
+</head>
+<body>
+  <!-- Nobody sees this page, so WebKit gives it no animation frames, and a mind map would never glide into place. -->
+  <script>window.requestAnimationFrame = function (step) { return setTimeout(function () { step(performance.now()); }, 8); }; window.cancelAnimationFrame = clearTimeout;</script>
+  <script src="vditor/dist/index.min.js"></script>
+  <script src="export-drawings.js"></script>
+</body>
+</html>

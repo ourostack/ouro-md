@@ -1,5 +1,7 @@
 // The editor's HTML holds diagrams and formulas as the text they are written in; only the window draws them. A PDF or an
 // HTML file has nothing that could, so draw them here first, with the editor's own renderers, and hand over the pictures.
+// This runs in a page of its own (`ExportedDrawings.swift`): the renderers share names, styles and settings across a page,
+// and the window's drawings have to be left as they are.
 (function () {
   "use strict";
   var CDN = "vditor";
@@ -29,6 +31,35 @@
     await image.decode().catch(function () {});
   }
 
+  // The picture itself, not a link to the server that drew it: the file may be read offline, or years from now.
+  async function plantumlToImage(item) {
+    var link = item.querySelector("object"), limit = new AbortController();
+    if (!link) { throw new Error("no picture"); }
+    var timer = setTimeout(function () { limit.abort(); }, 8000);
+    try {
+      var answer = await fetch(link.data, { signal: limit.signal, credentials: "omit", referrerPolicy: "no-referrer" });
+      var text = await answer.text();
+      if (!answer.ok || text.indexOf("<svg") < 0) { throw new Error("no picture"); }
+      var image = document.createElement("img");
+      image.src = "data:image/svg+xml;base64," + btoa(Array.from(new TextEncoder().encode(text), function (byte) { return String.fromCharCode(byte); }).join(""));
+      image.alt = "Diagram";
+      await image.decode();
+      item.replaceChildren(image);
+    } finally { clearTimeout(timer); }
+  }
+
+  // Waits until a drawing that glides into place has come to rest.
+  async function atRest(item) {
+    var before = "", same = 0, given = performance.now() + PATIENCE;
+    await pause(600);
+    while (same < 3 && performance.now() < given) {
+      await pause(80);
+      same = item.innerHTML === before ? same + 1 : 0;
+      before = item.innerHTML;
+    }
+    if (same < 3) { throw new Error("still moving"); }
+  }
+
   // `alone`: this renderer stops at its first bad diagram, so each one gets a turn of its own.
   var KINDS = {
     math: {
@@ -39,13 +70,18 @@
         item.setAttribute("role", "math");
         item.setAttribute("aria-label", item.getAttribute("data-math"));
         item.removeAttribute("data-math");
+        // A line can break between a formula's parts, but not inside one. On a phone, a part this wide has to scroll.
+        if (Array.from(item.querySelectorAll(".katex .base")).some(function (part) { return part.getBoundingClientRect().width > 300; })) {
+          item.classList.add("ouro-wide-formula");
+        }
       }
     },
     mermaid: { draw: function (host, theme) { Vditor.mermaidRender(host, CDN, theme); }, done: processed },
     graphviz: { draw: function (host) { Vditor.graphvizRender(host, CDN); }, done: hasPicture },
     plantuml: {
       draw: function (host) { Vditor.plantumlRender(host, CDN); },
-      done: function (item) { return !!item.querySelector("object") || item.classList.contains("vditor-reset--error"); }
+      done: function (item) { return !!item.querySelector("object") || item.classList.contains("vditor-reset--error"); },
+      finish: plantumlToImage
     },
     echarts: { draw: function (host, theme) { Vditor.chartRender(host, CDN, theme); }, done: processed, finish: chartToImage, height: "420px" },
     mindmap: { draw: function (host, theme) { Vditor.mindmapRender(host, CDN, theme); }, done: processed, finish: chartToImage, height: "420px" },
@@ -56,8 +92,7 @@
       alone: true,
       draw: function (host) { Vditor.markmapRender(host, CDN); },
       done: function (item) { return !!item.querySelector("svg g"); },
-      // It glides into place.
-      finish: function () { return pause(900); }
+      finish: atRest
     }
   };
   var KIND = new RegExp("^language-(" + Object.keys(KINDS).join("|") + ")$");
@@ -67,18 +102,52 @@
     return name && KIND.exec(name)[1];
   }
 
-  // A drawing without a viewBox is cut off, not scaled, where there is less room than it was drawn in.
+  // A drawing is made smaller where there is less room than it was drawn in. Without a viewBox it would be cut off.
   function letItScale(item) {
     Array.from(item.querySelectorAll("svg")).forEach(function (svg) {
-      if (svg.hasAttribute("viewBox") || svg.ownerSVGElement || svg.closest(".katex")) { return; }
-      var box = svg.getBoundingClientRect();
-      if (!(box.width > 0 && box.height > 0)) { return; }
-      svg.setAttribute("viewBox", "0 0 " + box.width + " " + box.height);
-      svg.setAttribute("width", box.width);
-      svg.setAttribute("height", box.height);
-      svg.style.width = svg.style.height = "";
-      svg.style.maxWidth = "100%";
+      if (svg.ownerSVGElement || svg.closest(".katex")) { return; }
+      if (!svg.hasAttribute("viewBox")) {
+        var box = svg.getBoundingClientRect();
+        if (!(box.width > 0 && box.height > 0)) { throw new Error("nothing drawn"); }
+        svg.setAttribute("viewBox", "0 0 " + box.width + " " + box.height);
+        svg.setAttribute("width", box.width);
+        svg.setAttribute("height", box.height);
+        svg.style.width = "";
+      }
+      if (!svg.style.maxWidth) { svg.style.maxWidth = "100%"; }
       svg.style.height = "auto";
+    });
+  }
+
+  // Names inside a drawing would otherwise answer the document's own links: "database" is in every sequence diagram.
+  var drawings = 0;
+  function keepNamesApart(item) {
+    Array.from(item.querySelectorAll("svg")).forEach(function (svg) {
+      if (svg.ownerSVGElement) { return; }
+      var prefix = "ouro-drawing-" + (++drawings) + "-", names = new Set();
+      [svg].concat(Array.from(svg.querySelectorAll("[id]"))).forEach(function (node) {
+        if (node.id) { names.add(node.id); node.id = prefix + node.id; }
+      });
+      function renamed(value) {
+        return value.replace(/url\((["']?)#([^"')]+)\1\)/g, function (whole, quote, name) {
+          return names.has(name) ? "url(#" + prefix + name + ")" : whole;
+        });
+      }
+      [svg].concat(Array.from(svg.querySelectorAll("*"))).forEach(function (node) {
+        Array.from(node.attributes).forEach(function (attribute) {
+          var value = attribute.value, next = value;
+          if (attribute.localName === "href" && value[0] === "#" && names.has(value.slice(1))) { next = "#" + prefix + value.slice(1); }
+          else if (/^aria-(labelledby|describedby)$/.test(attribute.name)) {
+            next = value.split(/\s+/).map(function (name) { return names.has(name) ? prefix + name : name; }).join(" ");
+          } else if (value.indexOf("url(") >= 0) { next = renamed(value); }
+          if (next !== value) { attribute.value = next; }
+        });
+        if (node.localName === "style") {
+          node.textContent = renamed(node.textContent).replace(/#([\w-]+)(?=[^{}]*\{)/g, function (whole, name) {
+            return names.has(name) ? "#" + prefix + name : whole;
+          });
+        }
+      });
     });
   }
 
@@ -88,7 +157,8 @@
     stage.appendChild(host);
     jobs.forEach(function (job) {
       var turn = document.createElement("div");
-      job.item = document.createElement(job.source.tagName);
+      // A fenced formula stands on a line of its own, as `$$` does.
+      job.item = document.createElement(kind === "math" && job.source.tagName === "CODE" ? "div" : job.source.tagName);
       job.item.className = "language-" + kind;
       if (job.source.hasAttribute("data-code")) { job.item.setAttribute("data-code", job.source.getAttribute("data-code")); }
       // A chart fills the height it is given, and is read line by line.
@@ -114,12 +184,17 @@
         waiting = left;
       }
       for (var i = 0; i < jobs.length; i++) {
-        if (waiting.indexOf(jobs[i]) >= 0) { continue; }
-        if (rules.finish) { await rules.finish(jobs[i].item); }
-        letItScale(jobs[i].item);
-        place(jobs[i], kind);
+        // One bad drawing keeps its text, and never costs the person the rest of the file.
+        try {
+          if (waiting.indexOf(jobs[i]) >= 0 || jobs[i].item.classList.contains("vditor-reset--error")) { throw new Error("not drawn"); }
+          if (rules.finish) { await rules.finish(jobs[i].item); }
+          letItScale(jobs[i].item);
+          keepNamesApart(jobs[i].item);
+          place(jobs[i], kind);
+        } catch (error) { keepText(jobs[i].source); }
       }
-      waiting.forEach(function (job) { keepText(job.source); });
+    } catch (error) {
+      jobs.forEach(function (job) { keepText(job.source); });
     } finally {
       window.removeEventListener("unhandledrejection", fail);
       host.remove();
@@ -130,12 +205,7 @@
     var source = job.source, item = job.item, fence = source.parentElement;
     item.removeAttribute("data-processed");
     if (kind === "math") {
-      if (source.tagName !== "CODE") { source.replaceWith(item); return; }
-      // A formula in a fence would keep the grey box of code around it.
-      var line = document.createElement("div");
-      line.append.apply(line, Array.from(item.childNodes));
-      ["role", "aria-label"].forEach(function (name) { line.setAttribute(name, item.getAttribute(name)); });
-      item = line;
+      item.classList.remove("language-math");
     } else {
       item.className = "ouro-drawing";
       item.removeAttribute("data-code");
@@ -146,7 +216,7 @@
 
   // Text that couldn't be drawn stays readable, line by line, as code.
   function keepText(source) {
-    if (source.tagName !== "DIV") { return; }
+    if (source.tagName !== "DIV" || !source.parentNode) { return; }
     var pre = document.createElement("pre"), code = document.createElement("code");
     code.textContent = source.textContent;
     pre.appendChild(code);
