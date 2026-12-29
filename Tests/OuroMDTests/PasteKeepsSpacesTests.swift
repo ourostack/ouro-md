@@ -315,6 +315,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
         const cases = [
           ['**loud words**', 'strong', 'inside', 'loud'],
           ['**loud words**', 'strong', 'opening', 'loud'],
+          ['**loud words**', 'strong', 'closing', 'words'],
           ['__loud words__', 'strong', 'opening', 'loud'],
           ['~~loud words~~', 's', 'inside', '~~loud~~'],
           ['~~loud words~~', 's', 'opening', '~~loud~~'],
@@ -322,7 +323,8 @@ final class PasteKeepsSpacesTests: XCTestCase {
           ['~~loud words~~', 's', 'both', '~~loud words~~'],
           ['~loud words~', 's', 'opening', '~loud~'],
           ['``loud ` words``', 'code', 'opening', '``loud``'],
-          ['``loud ` words``', 'code', 'both', '``loud ` words``']
+          ['``loud ` words``', 'code', 'both', '``loud ` words``'],
+          ['````loud ``` words````', 'code', 'both', '````loud ``` words````']
         ];
         const result = [];
         for (const [source, type, part, expected] of cases) {

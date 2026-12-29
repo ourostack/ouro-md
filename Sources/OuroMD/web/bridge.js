@@ -2065,23 +2065,38 @@
 
   // The stars around bold text are in the page but hidden, so a selection can hold one of two, or only the pair at one
   // end. The other app would then get `**loud words*`.
-  var MARKED = '[data-type="strong"],[data-type="em"],[data-type="s"]';
-  function wholeMarkers(copied) {
-    Array.from(copied.querySelectorAll(MARKED)).reverse().forEach(function (node) {
-      var words = node.querySelector("strong,em,s"), type = node.getAttribute("data-type");
+  var MARKED = '[data-type="strong"],[data-type="em"],[data-type="s"],[data-type="code"]';
+  function wholeMarkers(copied, originals, around) {
+    Array.from(copied.querySelectorAll(MARKED)).map(function (node, i) {
+      return [node, originals[i]];
+    }).reverse().forEach(function (pair) {
+      var node = pair[0], original = pair[1], type = node.getAttribute("data-type");
+      var words = node.querySelector("strong,em,s,code");
       var marks = Array.from(node.children).filter(function (child) { return child.classList.contains("vditor-ir__marker"); });
       var texts = marks.map(function (mark) { return mark.textContent; });
-      if (marks.length === 2 && texts[0] && texts[0] === texts[1] && (type !== "strong" || texts[0].length === 2)) { return; }
+      var originalWords = original && original.querySelector("strong,em,s,code");
+      var originalMark = original && Array.from(original.children).find(function (child) {
+        return child.classList.contains("vditor-ir__marker");
+      });
+      var full = originalMark && originalMark.textContent;
+      if (type === "strong" && original === around && words && originalWords && !/\s/.test(words.textContent) &&
+          words.textContent !== originalWords.textContent) {
+        node.replaceWith.apply(node, Array.from(words.childNodes));
+        return;
+      }
+      if (type === "code" && !marks.length) { return; }
+      if (marks.length === 2 && texts[0] && texts[0] === texts[1] &&
+          (full ? texts[0] === full : type !== "strong" || texts[0].length === 2)) { return; }
       if (!words || !words.textContent.trim()) { node.replaceWith(words ? words.textContent : ""); return; }
       var sign = texts.join("")[0] || (type === "s" ? "~" : "*");
-      var full = sign.repeat(type === "strong" ? 2 : type === "em" ? 1 : Math.max.apply(null, texts.map(function (text) { return text.length; }).concat(1)));
+      full = full || sign.repeat(type === "strong" ? 2 : type === "em" ? 1 : Math.max.apply(null, texts.map(function (text) { return text.length; }).concat(1)));
       marks.forEach(function (mark) { mark.remove(); });
       words.normalize();
       ["before", "after"].forEach(function (side) {
         // Markdown doesn't read a star next to a space as bold.
         var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
         while (side === "after" && walk.nextNode()) { edge = walk.currentNode; }
-        var space = (side === "before" ? /^\s*/ : /\s*$/).exec(edge.data)[0];
+        var space = type === "code" ? "" : (side === "before" ? /^\s*/ : /\s*$/).exec(edge.data)[0];
         edge.data = side === "before" ? edge.data.slice(space.length) : edge.data.slice(0, edge.data.length - space.length);
         node[side](space);
         var mark = document.createElement("span");
@@ -2111,12 +2126,26 @@
           var temp = document.createElement("div");
           var range = sel.getRangeAt(0), around = range.commonAncestorContainer;
           temp.appendChild(range.cloneContents());
+          var root = around.nodeType === 1 ? around : around.parentElement;
+          var originals = Array.from(root.querySelectorAll(MARKED)).filter(function (node) {
+            return range.intersectsNode(node);
+          });
           if (around.nodeType === 1 && around.matches(MARKED)) {
             var shell = around.cloneNode(false);
             shell.append.apply(shell, Array.from(temp.childNodes));
             temp.appendChild(shell);
+            originals.unshift(around);
+          } else {
+            var strike = root.closest('[data-type="s"]');
+            if (strike) {
+              var strikeShell = strike.cloneNode(false), strikeWords = document.createElement("s");
+              strikeWords.append.apply(strikeWords, Array.from(temp.childNodes));
+              strikeShell.appendChild(strikeWords);
+              temp.appendChild(strikeShell);
+              originals.unshift(strike);
+            }
           }
-          wholeMarkers(temp);
+          wholeMarkers(temp, originals, around);
           md = lute.VditorIRDOM2Md(temp.innerHTML).trim();
           plain = sel.toString();
           // The trim takes the spaces at the ends of the selection too, and they keep two words apart.
