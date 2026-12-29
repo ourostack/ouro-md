@@ -1589,33 +1589,29 @@
   // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways.
   var CELL_BAR = "\ufdd0";
 
-  // The table's own lines are found from the row of dashes: a table can start with no bar, or behind a list's marker. It
-  // ends at an empty line, or where another block starts.
-  function holdTableBars(text) {
-    if (text.indexOf("\\|") < 0) { return text; }
-    var lines = text.split("\n"), dashes = /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t\r]*$/;
-    var quotes = function (line) { return /^[ \t>]*/.exec(line)[0].replace(/[ \t]/g, "").length; };
-    var row = function (line, depth) {
-      return quotes(line) === depth && /[^ \t\r>]/.test(line) && !/^[ \t>]*(?:#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|`{3}|~{3})/.test(line);
+  // Only Lute knows which lines are a table's. So it reads the file once with every such bar numbered, and once more
+  // with only the bars that came back in a cell held.
+  function readWithTableBars(text, read) {
+    var hold = function (which) {
+      var count = 0;
+      return text.replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + (which(count++) || "\\|"); });
     };
-    var hold = function (at) {
-      lines[at] = lines[at].replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + CELL_BAR; });
-    };
-    for (var i = 1; i < lines.length; i++) {
-      if (!/[|:]/.test(lines[i]) || !dashes.test(lines[i])) { continue; }
-      hold(i - 1);
-      for (var depth = quotes(lines[i]); i + 1 < lines.length && row(lines[i + 1], depth);) { hold(++i); }
-    }
-    return lines.join("\n");
+    var numbered = hold(function (index) { return CELL_BAR + index + CELL_BAR; });
+    if (numbered === text) { return read(text); }
+    var inside = {}, cell = false, tables = function (html) { return html.split("<table").length; }, html = read(numbered), drawn = tables(html);
+    html.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|\ufdd0(\d+)\ufdd0/g, function (part, index) {
+      if (index === undefined) { cell = inCell(part, cell); } else if (cell) { inside[index] = CELL_BAR; }
+    });
+    html = read(hold(function (index) { return inside[index]; }));
+    // A bar left as it was can make Lute see a table where there isn't one.
+    return tables(html) === drawn ? html : read(hold(function () { return CELL_BAR; }));
   }
 
   function keepBarsInCells(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
     engine.Md2VditorIRDOM = function (text) {
-      var held = holdTableBars(text);
-      if (held === text) { return read.apply(this, arguments); }
-      var cell = false;
-      return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|\ufdd0/g, function (part) {
+      var lute = this, cell = false;
+      return readWithTableBars(text, function (held) { return read.call(lute, held); }).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|\ufdd0/g, function (part) {
         cell = inCell(part, cell);
         return part.replace(/\ufdd0/g, cell ? "|" : "\\|");
       });
@@ -1645,33 +1641,42 @@
   // A line without the spaces and tabs around it, or the invisible spaces Lute takes out.
   function bareWords(line) { return line.replace(/\u200b/g, "").replace(/^[ \t]+|[ \t\r]+$/g, ""); }
 
-  // Where a block's lines are in the file, from line `from` on. An indented block can't come right after a paragraph.
-  function findCode(code, lines, from, indented) {
-    var words = code.map(bareWords);
-    for (var at = from; at + words.length <= lines.length; at++) {
-      if (indented && at && !/^[ \t>]*(?:$|#|`{3}|~{3}|[-*_|<[:]|\d+[.)])/.test(lines[at - 1])) { continue; }
-      var found = words.every(function (word, index) {
-        var line = lines[at + index].replace(/\u200b/g, "").replace(/[ \t]+$/, ""), lead = line.slice(0, line.length - word.length);
-        return line.slice(lead.length) === word && (!indented || /^(?:[ \t>]|[-*+]|\d+[.)])*$/.test(lead));
+  var INDENTED_BLOCK = /(<div data-block="0" data-type="code-block")([^>]*>)(<pre[^>]* class="[^"]*vditor-ir__marker--pre[^>]*>\s*<code[^>]*>)([\s\S]*?)(?=<\/code>)/g;
+
+  // The file's lines for each of the indented blocks Lute drew, or null. Lute reads the file again with its indented lines
+  // numbered. A number after a fence or a rule would change what the line is, so if it doesn't draw the same blocks, those go without.
+  function codeSources(text, blocks, read) {
+    var lines = text.split(/\r?\n/), found = [], bare = function (code) { return code.map(bareWords).join("\n"); };
+    [/\S/, /[^\s\-=*_`~|:$>+#.)\d]/].some(function (numbered) {
+      var html = read(lines.map(function (line, index) {
+        var lead = /^(?:[ \t>]|(?:[-*+]|\d+[.)])(?=[ \t]))*/.exec(line)[0];
+        return /\t| {4}/.test(lead) && numbered.test(line.slice(lead.length)) ? line + "\ufdd3" + index + "\ufdd3" : line;
+      }).join("\n")), same = true;
+      found = [];
+      html.replace(INDENTED_BLOCK, function (all, start, rest, open, code) {
+        var block = blocks[found.length], at = null;
+        var plain = codeLines(code).map(function (line, index) {
+          return line.replace(/\ufdd3(\d+)\ufdd3/, function (mark, number) { at = number - index; return ""; });
+        });
+        if (!block || bare(plain) !== bare(block)) { same = false; at = null; }
+        found.push(at === null ? null : lines.slice(at, at + plain.length));
       });
-      if (found) { return at; }
-    }
-    return -1;
+      return same && found.length === blocks.length;
+    });
+    return found;
   }
 
   function keepBlockText(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md, page = engine.VditorIRDOM2HTML;
     engine.Md2VditorIRDOM = function (text) {
-      var html = read.apply(this, arguments), from = 0;
-      if (!/<div data-block="0" data-type="code-block"[^>]*><pre/.test(html)) { return html; }
-      var lines = text.split(/\r?\n/);
-      return html.replace(/(?:(<div data-block="0" data-type="code-block")([^>]*>))?(<pre[^>]* class="[^"]*vditor-ir__marker--pre[^>]*>\s*<code[^>]*>)([\s\S]*?)(?=<\/code>)/g, function (all, start, rest, open, text) {
-        var code = codeLines(text), at = code.some(bareWords) ? findCode(code, lines, from, Boolean(start)) : -1;
-        if (at >= 0) { from = at + code.length; }
-        if (!start) { return all; }
-        var source = at < 0 ? [] : lines.slice(at, from);
+      var lute = this, html = read.apply(this, arguments), blocks = [];
+      html.replace(INDENTED_BLOCK, function (all, start, rest, open, code) { blocks.push(codeLines(code)); });
+      if (!blocks.length) { return html; }
+      var sources = codeSources(text, blocks, function (marked) { return read.call(lute, marked); }), next = 0;
+      return html.replace(INDENTED_BLOCK, function (all, start, rest, open, text) {
+        var code = blocks[next], source = sources[next++];
         var plain = function (indent) { return code.every(function (line, index) { return source[index] === (line && indent + line); }); };
-        var indent = at < 0 || plain("    ") ? "space" : plain("\t") ? "tab" : encodeURIComponent(JSON.stringify([code, source]));
+        var indent = !source || plain("    ") ? "space" : plain("\t") ? "tab" : encodeURIComponent(JSON.stringify([code, source]));
         return start + ' data-indent="' + indent + '"' + rest + open + text;
       });
     };
@@ -1710,7 +1715,7 @@
     return text.replace(/^(.*?)`{3,}\ufdd2(\d+)[ \t]*\n([ \t>]*)x\n[ \t>]*`{3,}[ \t]*$/gm, function (all, start, index, inside, at) {
       var code = indentedLines(blocks[index], start, inside);
       // Lute puts nothing between a link's address and what follows, which would then be the link's title.
-      var link = /(?:^|\n)[ \t>]*\[[^\n]*\]:[^\n]*\n$/.test(text.slice(Math.max(0, at - 2000), at));
+      var link = /(?:^|\n)(?:[ \t>]|(?:[-*+]|\d+[.)])[ \t])*\[[^\n]*\]:[^\n]*\n$/.test(text.slice(Math.max(0, at - 2000), at));
       return (link ? inside.trimEnd() + "\n" : "") + (code.length ? code.join("\n") : start.trimEnd());
     });
   }
@@ -1737,7 +1742,7 @@
         var shown = source.replace(/\u200b/g, "").replace(/[ \t]+$/, ""), lead = shown.slice(0, shown.length - bareWords(line).length);
         if (bare(lead) === bare(before) && width(lead) === width(before + "    " + ownIndent)) { return source; }
       }
-      return blank[index] ? before.trimEnd() : before + (tab ? "\t" : "    ") + line;
+      return !line ? before.trimEnd() : before + (tab ? "\t" : "    ") + line;
     }).slice(first, last + 1);
   }
 

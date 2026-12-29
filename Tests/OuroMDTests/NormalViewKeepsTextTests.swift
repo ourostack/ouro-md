@@ -78,6 +78,7 @@ final class NormalViewKeepsTextTests: XCTestCase {
 
         \tcode tab
         \t\tdeeper
+        \t  \t
             spaces \t
 
         > Quoted.
@@ -87,6 +88,9 @@ final class NormalViewKeepsTextTests: XCTestCase {
         - item
 
               list code
+        - [a]: http://x
+
+              "q"
         - next
 
         ```html
@@ -115,6 +119,11 @@ final class NormalViewKeepsTextTests: XCTestCase {
         for table in ["a \\| b | c\n--- | ---\nd | e", "- | a \\| b | c |\n  | --- | --- |\n  | d | e |", "| a \\| b |\n:---:\n| c |"] {
             let result = try await typing("X", after: "First.", in: "First.\n\n\(table)\n")
             XCTAssertTrue(result.contains("| a \\| b |"), result)
+        }
+        // A quote's last row can leave its mark out, and a row can start with a number.
+        for rows in ["> | a | b |\n> | --- | --- |\n| c \\| d | e |", "a | b\n--- | ---\n2. c \\| d | e"] {
+            let result = try await typing("X", after: "First.", in: "First.\n\n\(rows)\n")
+            XCTAssertTrue(result.contains("c \\| d |"), result)
         }
     }
 
