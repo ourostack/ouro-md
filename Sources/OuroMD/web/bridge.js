@@ -1877,7 +1877,8 @@
       } else {
         extra.forEach(function (piece) {
           // A list's spaces on a line of their own that the document doesn't have: the next redraw would take them for its own.
-          if (from && !given.length && piece.blank && piece.text) { return; }
+          // So is the empty line it draws under a rule.
+          if (from && !given.length && piece.blank && (piece.text || /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(lines[from - 1]))) { return; }
           if (piece.blank || piece === closing) { put(piece.html, piece.before); }
         });
       }

@@ -165,6 +165,9 @@ final class SourceModeKeepsTextTests: XCTestCase {
         XCTAssertEqual(saved.trimmingCharacters(in: .newlines), table.replacingOccurrences(of: "one", with: "onez"))
         let under = try await typing("z", after: "one", in: "- one\n  ~~~\n  code\n  ~~~\n  under\n\nend", web)
         XCTAssertEqual(under, "- onez\n  ~~~\n  code\n  ~~~\n  under\n\nend")
+        // And an empty line under a rule.
+        let ruled = try await typing("zyx", after: "data", in: "pre\n\n---\nitem: data\n---\n\nend", web)
+        XCTAssertEqual(ruled, "pre\n\n---\nitem: datazyx\n---\n\nend")
     }
 
     /// After the first letter the editor redraws one block at a time, so splitting a list in half would add fences or spaces.
