@@ -48,8 +48,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     private func paste(_ plain: String, html: String? = nil, in markdown: String,
-                       at target: String, after: Int = 0, selecting: Int = 0) async throws -> String {
-        model.bridge?.setMarkdown(markdown + "\n")
+                       at target: String, after: Int = 0, selecting: Int = 0,
+                       replacingDocument: Bool = true) async throws -> String {
+        if replacingDocument { model.bridge?.setMarkdown(markdown + "\n") }
         let result = try await web.callAsyncJavaScript("""
         const page = document.querySelector(window.__ouroEditor.vditor.currentMode === 'sv' ? '.vditor-sv' : '.vditor-ir .vditor-reset');
         const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -72,6 +73,67 @@ final class PasteTableAndFormattingTests: XCTestCase {
         """, arguments: ["plain": plain, "html": html ?? NSNull(), "target": target,
                            "after": after, "selecting": selecting], contentWorld: .page)
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
+    }
+
+    /// ourostack/ouro-md#409
+    func testAFileThatStartsWithARuleKeepsItsText() async throws {
+        let markdown = "---\n\nBoat harbour here\n\nAfter"
+        try (markdown + "\n").write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertTrue(model.loadInitialFile(file.path))
+        let edited = try await paste("x", in: markdown, at: "harbour", replacingDocument: false)
+        XCTAssertEqual(edited, "---\n\nBoat xharbour here\n\nAfter")
+
+        // Going to Source mode and back builds the editor again, from the text.
+        for mode in ["sv", "ir"] {
+            model.setMode(mode)
+            let drawn = try await web.callAsyncJavaScript("""
+            for (let i = 0; i < 200; i++) {
+              const page = document.querySelector(mode === 'sv' ? '.vditor-preview .vditor-reset' : '.vditor-ir .vditor-reset');
+              if (page && page.textContent.includes('Boat xharbour here')) {
+                return !!page.querySelector('hr') && !page.querySelector('.vditor-yml-front-matter,[data-type="yaml-front-matter"]');
+              }
+              await new Promise(done => setTimeout(done, 20));
+            }
+            return null;
+            """, arguments: ["mode": mode], contentWorld: .page) as? Bool
+            XCTAssertEqual(drawn, true, mode)
+            let kept = try await web.evaluateJavaScript("window.ouro.getValue()") as? String
+            XCTAssertEqual(kept?.trimmingCharacters(in: .newlines), edited, mode)
+        }
+    }
+
+    /// The editor draws the whole page again when a link's address is edited.
+    func testAnOpeningRuleStaysOneWhenALinksAddressIsEdited() async throws {
+        let markdown = "---\n\n````text\n---\n````\n\nBoat harbour here\n\n[id]: https://example.com/a"
+        _ = try await paste("x", in: markdown, at: "harbour")
+        let edited = try await web.callAsyncJavaScript("""
+        const walk = document.createTreeWalker(document.querySelector('.vditor-ir .vditor-reset'), NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) {
+          const at = walk.currentNode.data.indexOf('example.com/a');
+          if (at < 0) continue;
+          getSelection().collapse(walk.currentNode, at + 'example.com/a'.length);
+          document.execCommand('insertText', false, 'b');
+          await new Promise(done => setTimeout(done, 1200));
+          return window.ouro.getValue();
+        }
+        return null;
+        """, contentWorld: .page) as? String
+        let text = try XCTUnwrap(edited)
+        XCTAssertTrue(text.hasPrefix("---\n\n````text\n---\n````\n\nBoat xharbour here\n"), text)
+        XCTAssertTrue(text.contains("[id]: https://example.com/ab"), text)
+    }
+
+    func testTwoRulesDoNotBecomeProperties() async throws {
+        let edited = try await paste("x", in: "***\n\nBoat harbour here\n\n***\n\nAfter", at: "harbour")
+        XCTAssertEqual(edited, "***\n\nBoat xharbour here\n\n---\n\nAfter")
+    }
+
+    func testPropertiesAtTheTopStayProperties() async throws {
+        // Properties can hold a code block, or a name that starts like one.
+        for more in ["", "~~~notes: Calm\n", "steps: |\n  ```js\n  go\n  ```\n"] {
+            let edited = try await paste("x", in: "---\ntitle: Boat\n\(more)---\n\nHarbour here", at: "Harbour")
+            XCTAssertEqual(edited, "---\ntitle: Boat\n\(more)---\nxHarbour here")
+        }
     }
 
     private let table = "| Boat | Colour |\n| --- | --- |\n| Swift | Green |"
