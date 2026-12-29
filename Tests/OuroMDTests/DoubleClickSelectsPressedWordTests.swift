@@ -104,7 +104,7 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
         let back = try await doubleClick("three", letter: 1, from: "plain", through: "one")
         XCTAssertEqual(back, "three > one two three")
         // The long word is what slid under the pointer.
-        let long = try await doubleClick("i** too", letter: 0, from: "plain", through: "mmmmmmmm")
+        let long = try await doubleClick("mmmmmmmm i", letter: 9, from: "plain", through: "mmmmmmmm")
         XCTAssertEqual(long, "i > mmmmmmmm i")
     }
 
