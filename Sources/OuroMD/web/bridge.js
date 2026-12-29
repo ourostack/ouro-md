@@ -2131,6 +2131,8 @@
         else if (!window.getSelection().isCollapsed) { document.execCommand("delete"); }
       } finally { replacing = false; }
     }, true);
+    // Input methods and dead keys replace the selection without a beforeinput that can be held back.
+    document.addEventListener("compositionstart", function () { selectWholeMarkers("composed"); }, true);
   }
 
   // The rendered editor hides formatting markers, so a selection can remove only one side of them.
@@ -2144,6 +2146,11 @@
     var element = sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement;
     var block = element.closest("[data-block]");
     if (!block || !page.contains(block)) { return; }
+    // Joining two runs can bring together two more inside them.
+    while (joinRuns(block, sel)) { }
+  }
+
+  function joinRuns(block, sel) {
     var nodes = block.querySelectorAll('[data-type="strong"],[data-type="em"],[data-type="s"]');
     for (var i = 0; i < nodes.length; i++) {
       var node = nodes[i], type = node.dataset.type, selector = type === "strong" ? "strong" : type === "em" ? "em" : "s";
@@ -2162,14 +2169,16 @@
       while (following.firstChild) { words.appendChild(following.firstChild); }
       next.remove();
       sel.collapse(words, at);
-      break;
+      return true;
     }
+    return false;
   }
 
   // Two places with only a hidden marker's edge between them look like one, so there's nothing to delete.
   function holdsNothing(range) {
     var block = function (node) { return (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest("p,li,td,th,h1,h2,h3,h4,h5,h6,[data-block]"); };
-    return !/[^\u200b]/.test(range.toString()) && block(range.startContainer) === block(range.endContainer);
+    return !/[^\u200b]/.test(range.toString()) && block(range.startContainer) === block(range.endContainer) &&
+      !range.cloneContents().querySelector("br,img,input,hr");
   }
 
   function selectWholeMarkers(typed) {
@@ -2180,32 +2189,43 @@
     if (holdsNothing(range)) { return false; }
     // Text inside other marked text comes later in the page, and has to be settled first.
     Array.from(page.querySelectorAll(PAIRED)).reverse().forEach(function (node) {
-      if (!range.intersectsNode(node)) { return; }
-      var words = Array.from(node.children).find(function (child) { return child.matches("strong,em,s,code,.vditor-ir__link"); });
-      if (!words) { return; }
-      var picked = document.createRange(), ahead = document.createRange(), behind = document.createRange();
-      [picked, ahead, behind].forEach(function (part) { part.selectNodeContents(words); });
+      var startsIn = node.contains(range.startContainer), endsIn = node.contains(range.endContainer);
+      if (range.collapsed || (!startsIn && !endsIn)) { return; }
+      var pieces = Array.from(node.children).filter(function (child) { return child.matches("strong,em,s,code,.vditor-ir__link"); });
+      // A link with formatting in it is in several pieces, between its two brackets.
+      var brackets = node.dataset.type === "a" ? Array.from(node.children).filter(function (child) { return child.matches(".vditor-ir__marker--bracket"); }) : [];
+      var words = pieces[0];
+      if (brackets.length === 2 && (pieces.length !== 1 || words.previousSibling !== brackets[0] || words.nextSibling !== brackets[1])) { words = null; }
+      if (!words && brackets.length !== 2) { return; }
+      var whole = document.createRange(), picked = document.createRange(), ahead = document.createRange(), behind = document.createRange();
+      [whole, picked, ahead, behind].forEach(function (part) {
+        if (words) { part.selectNodeContents(words); } else { part.setStartAfter(brackets[0]); part.setEndBefore(brackets[1]); }
+      });
       var from = ahead.comparePoint(range.startContainer, range.startOffset), to = behind.comparePoint(range.endContainer, range.endOffset);
       if (from < 0) { ahead.collapse(true); } else if (from === 0) { ahead.setEnd(range.startContainer, range.startOffset); }
       if (to > 0) { behind.collapse(false); } else if (to === 0) { behind.setStart(range.endContainer, range.endOffset); }
       picked.setStart(ahead.endContainer, ahead.endOffset);
       picked.setEnd(behind.startContainer, behind.startOffset);
-      var hasText = function (part) { return /[^\s\u200b]/.test(part.toString()); };
+      var hasText = function (part) {
+        var copy = part.cloneContents();
+        copy.querySelectorAll('[data-type="backslash"] > .vditor-ir__marker').forEach(function (slash) { slash.remove(); });
+        return /[^\s\u200b]/.test(copy.textContent);
+      };
       var atStart = !hasText(ahead), atEnd = !hasText(behind);
-      var startsIn = node.contains(range.startContainer), endsIn = node.contains(range.endContainer);
       if (atStart === atEnd && !atStart) { return; }
-      if (!hasText(picked)) {
+      if (!hasText(picked) && !(typed && /\\/.test(picked.toString()))) {
         // Leave visible markers to the editor's normal deletion handling.
-        if (node.classList.contains("vditor-ir__node--expand")) { return; }
+        if (node.closest(".vditor-ir__node--expand")) { return; }
         if (atStart === atEnd) { return; }
         if (startsIn) { if (atStart) { range.setStartBefore(node); } else { range.setStartAfter(node); } }
         if (endsIn) { if (atStart) { range.setEndBefore(node); } else { range.setEndAfter(node); } }
         changed = changed || startsIn || endsIn;
         return;
       }
-      if (typed && startsIn && endsIn) {
-        if (atStart) { range.setStart(words, 0); }
-        if (atEnd) { range.setEnd(words, words.childNodes.length); }
+      var stars = /^(strong|em|s)$/.test(node.dataset.type);
+      if (typed && startsIn && endsIn && !(stars && /^\s+$/.test(typed))) {
+        if (atStart) { range.setStart(whole.startContainer, whole.startOffset); }
+        if (atEnd) { range.setEnd(whole.endContainer, whole.endOffset); }
         changed = true;
         return;
       }
@@ -2215,8 +2235,15 @@
         changed = changed || startsIn || endsIn;
         return;
       }
-      var out = picked.extractContents(), first = out.firstChild, last = out.lastChild, space = "";
-      if (node.dataset.type === "strong" || node.dataset.type === "em" || node.dataset.type === "s") {
+      // The backslash of an escaped character goes with the character.
+      if (atStart && /\\/.test(ahead.toString())) { picked.setStart(whole.startContainer, whole.startOffset); }
+      var out = picked.extractContents(), space = "";
+      if (!words) {
+        out.querySelectorAll(".vditor-ir__link").forEach(function (piece) { piece.replaceWith.apply(piece, Array.from(piece.childNodes)); });
+        pieces.forEach(function (piece) { if (!piece.textContent) { piece.remove(); } });
+      }
+      var first = out.firstChild, last = out.lastChild;
+      if (stars) {
         // Markdown doesn't read a star next to a space as formatting, so keep edge spaces outside the markers.
         words.normalize();
         var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();

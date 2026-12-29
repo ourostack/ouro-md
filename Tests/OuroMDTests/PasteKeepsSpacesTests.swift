@@ -122,6 +122,12 @@ final class PasteKeepsSpacesTests: XCTestCase {
         } else if (selected === 'closing marker') {
           const markers = wrapper.querySelectorAll('.vditor-ir__marker'), marker = markers[markers.length - 1].firstChild;
           getSelection().setBaseAndExtent(marker, 0, marker, marker.length);
+        } else if (selected === 'closing edge') {
+          const words = wrapper.querySelector('strong,em,s').lastChild;
+          getSelection().setBaseAndExtent(words, words.length, wrapper.nextSibling, 0);
+        } else if (selected === 'inside link address') {
+          const address = wrapper.querySelector('.vditor-ir__marker--link').firstChild;
+          getSelection().setBaseAndExtent(address, 2, address, 5);
         } else if (selected === 'visible opening marker') {
           wrapper.classList.add('vditor-ir__node--expand');
           const marker = wrapper.querySelector('.vditor-ir__marker').firstChild;
@@ -157,6 +163,40 @@ final class PasteKeepsSpacesTests: XCTestCase {
         await pause(100);
         return window.__ouroEditor.getValue().trim();
         """, arguments: ["markdown": markdown, "type": type, "selected": selected, "action": action, "replacement": replacement], contentWorld: .page)
+        return try XCTUnwrap(result as? String)
+    }
+
+    /// Selects from the start of `from` (or its end) to the end of `to` (or its start) in the visible text.
+    private func select(_ from: String, atItsEnd: Bool = false, to: String, atItsStart: Bool = false, in markdown: String) async throws {
+        model.bridge?.setMarkdown(markdown + "\n")
+        let found = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const find = words => {
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const node = walk.currentNode;
+            if (!node.parentElement.closest('.vditor-ir__marker') && node.data.includes(words)) return [node, node.data.indexOf(words)];
+          }
+        };
+        let first, last;
+        for (let i = 0; i < 100 && !(first && last); i++) {
+          await new Promise(done => setTimeout(done, 20));
+          first = find(from); last = find(to);
+        }
+        if (!first || !last) return false;
+        page.focus();
+        getSelection().setBaseAndExtent(first[0], first[1] + (atItsEnd ? from.length : 0), last[0], last[1] + (atItsStart ? 0 : to.length));
+        return true;
+        """, arguments: ["from": from, "to": to, "atItsEnd": atItsEnd, "atItsStart": atItsStart], contentWorld: .page)
+        XCTAssertEqual(found as? Bool, true, "couldn't select \(from) to \(to)")
+    }
+
+    private func saved(after script: String = "1") async throws -> String {
+        let result = try await web.callAsyncJavaScript("""
+        eval(script);
+        await new Promise(done => setTimeout(done, 200));
+        return window.__ouroEditor.getValue().trim();
+        """, arguments: ["script": script], contentWorld: .page)
         return try XCTUnwrap(result as? String)
     }
 
@@ -234,6 +274,15 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(edited, original)
     }
 
+    func testSelectionsHoldingOnlyHiddenTextLeaveTheFileAlone() async throws {
+        let bold = "So **big one** x."
+        let edge = try await editFormatted(bold, type: "strong", selected: "closing edge", action: "delete hidden marker")
+        XCTAssertEqual(edge, bold)
+        let link = "See [loud words](https://example.com) now."
+        let address = try await editFormatted(link, type: "a", selected: "inside link address", action: "cut")
+        XCTAssertEqual(address, link)
+    }
+
     func testDeletingAVisibleFormattingMarkerRemainsAnOrdinaryEdit() async throws {
         let original = "Some **loud words** here."
         let edited = try await editFormatted(original, type: "strong", selected: "visible opening marker", action: "delete")
@@ -287,6 +336,59 @@ final class PasteKeepsSpacesTests: XCTestCase {
         let typed = try await editFormatted("**a**Z**b c**", type: "strong", selected: "between inline runs",
                                             action: "delete and type at caret")
         XCTAssertEqual(typed, "**aXb c**")
+    }
+
+    /// A link with formatting in it is in several pieces, and the first was taken for all of its words.
+    func testDeletingPartOfALinkThatHoldsFormattingKeepsTheLink() async throws {
+        try await select("loud", to: "loud", in: "See [loud *words*](https://e.com) now.")
+        let first = try await saved(after: "document.execCommand('delete')")
+        XCTAssertTrue(first.contains("*words*](https://e.com) now."), first)
+        XCTAssertFalse(first.contains("loud"), first)
+        try await select("See", to: "code", in: "See [the `code` page](https://e.com) now.")
+        let ahead = try await saved(after: "document.execCommand('delete')")
+        XCTAssertTrue(ahead.contains("page](https://e.com) now."), ahead)
+        XCTAssertFalse(ahead.contains("code"), ahead)
+    }
+
+    func testDeletingTheLineBreakAfterBoldWordsJoinsTheLines() async throws {
+        try await select("one", atItsEnd: true, to: "next", atItsStart: true, in: "**one**  \nnext line")
+        let joined = try await saved(after: "document.execCommand('delete')")
+        XCTAssertEqual(joined, "**one**next line")
+    }
+
+    func testTypingASpaceOverBoldWordsLeavesNoStrayStars() async throws {
+        try await select("loud words", to: "loud words", in: "Some **loud words** here.")
+        let whole = try await saved(after: "document.execCommand('insertText', false, ' ')")
+        XCTAssertFalse(whole.contains("*"), whole)
+        try await select("loud", to: "loud", in: "Some **loud words** here.")
+        let part = try await saved(after: "document.execCommand('insertText', false, ' ')")
+        XCTAssertTrue(part.contains("**words** here."), part)
+    }
+
+    func testDeletingBoldWordsThatStartWithAnEscapedStarTakesTheirMarkers() async throws {
+        try await select("*", to: "x y", in: "Some **\\*x y** here.")
+        let edited = try await saved(after: "document.execCommand('delete')")
+        XCTAssertFalse(edited.contains("*"), edited)
+        XCTAssertFalse(edited.contains("\\"), edited)
+    }
+
+    func testDeletingBetweenBoldItalicRunsJoinsBothFormats() async throws {
+        try await select("Z", to: "Z", in: "***a***Z***b***")
+        let joined = try await saved(after: "document.execCommand('delete')")
+        XCTAssertEqual(joined, "***ab***")
+    }
+
+    /// Input methods and dead keys (Option-E, then E) don't go through `insertText`.
+    func testComposingOverBoldWordsKeepsTheMarkersPaired() async throws {
+        try await select("loud words", to: "loud words", in: "Some **loud words** here.")
+        window.makeFirstResponder(web)
+        let input = try XCTUnwrap(web as AnyObject as? NSTextInputClient)
+        let anywhere = NSRange(location: NSNotFound, length: 0)
+        input.setMarkedText("\u{b4}", selectedRange: NSRange(location: 1, length: 0), replacementRange: anywhere)
+        _ = try await saved()
+        input.insertText("\u{e9}", replacementRange: anywhere)
+        let edited = try await saved()
+        XCTAssertEqual(edited, "Some **\u{e9}** here.")
     }
 
     func testOneUndoTakesTheWholePasteBack() async throws {
