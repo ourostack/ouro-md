@@ -15,8 +15,8 @@ jobs:
       - uses: actions/checkout@v4
         with: { ref: copilot/fix-265728804-1267043046-06a03258-cf0b-4863-8ab9-b8bb386e757b, path: roots/p387 }
       - uses: actions/checkout@v4
-        with: { ref: arimendelow/every-paste-shows-its-end, path: roots/p400 }
+        with: { ref: arimendelow/keep-your-place-between-views, path: roots/p394 }
       - run: |
           mkdir -p /tmp/w && cp .github/probe/web/*.cjs /tmp/w/ && cd /tmp/w && npm init -y >/dev/null && npm i playwright@1 >/dev/null && npx playwright install --with-deps webkit >/dev/null
           mkdir -p /tmp/roots && ln -s "$GITHUB_WORKSPACE/roots/main/Sources/OuroMD/web" /tmp/roots/main && ln -s "$GITHUB_WORKSPACE/roots/p387/Sources/OuroMD/web" /tmp/roots/p387 && ln -s "$GITHUB_WORKSPACE/Sources/OuroMD/web" /tmp/roots/fix
-          ln -s "$GITHUB_WORKSPACE/roots/p400/Sources/OuroMD/web" /tmp/roots/p400; export ROOT=/tmp/roots; timeout 1500 node c400.cjs; true #
+          ln -s "$GITHUB_WORKSPACE/roots/p394/Sources/OuroMD/web" /tmp/roots/p394; export ROOT=/tmp/roots; timeout 1500 node d394.cjs; true #
