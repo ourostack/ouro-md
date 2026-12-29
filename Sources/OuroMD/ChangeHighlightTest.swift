@@ -460,6 +460,69 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
             self.record("consecutive reloads exclude local edits made while rendering settles", (r["consecutiveMarks"] as? Int) == 2, "\(r)")
             self.record("consecutive reloads exclude real typing before Vditor's input callback", (r["typingWorked"] as? Bool) == true && (r["typingMarks"] as? Int) == 2, "\(r)")
             self.record("late image reflow keeps the cue beside its passage", (r["reflowMoved"] as? Bool) == true && (r["reflowAligned"] as? Bool) == true, "\(r)")
+            self.listCases()
+        }
+    }
+
+    /// Each task and list item gets its own cue, and a tick alone is a change.
+    private func listCases() {
+        let script = Self.probe + #"""
+        const marks = () => [...document.querySelectorAll(".ouro-change-mark")];
+        const root = () => document.querySelector("#editor .vditor-ir .vditor-reset");
+        const item = (text) => [...root().querySelectorAll("li")].reverse().find((li) => li.textContent.includes(text));
+        const beside = (text) => {
+          const li = item(text), bar = marks().length === 1 && marks()[0].getBoundingClientRect();
+          if (!li || !bar) { return false; }
+          const row = li.getBoundingClientRect(), list = root().querySelector("ul").getBoundingClientRect();
+          return Math.abs(bar.top - row.top) < 2 && bar.height > 8 && bar.height < 60 && bar.right <= list.left + 1;
+        };
+        const cleared = async (md) => { window.ouro.setValue(md); await sleep(300); scroller.scrollTop = 0; await until(() => marks().length === 0); };
+        const list = "Before.\n\n- [ ] Fix the drip timer\n- [ ] Order seeds\n  - [ ] Basil\n  - [x] Mint\n- [ ] Rake\n\nAfter.\n";
+        const result = {};
+        const change = async (name, before, after, text) => {
+          await cleared(before);
+          window.ouro.reloadValue(after);
+          await until(() => marks().length > 0);
+          await sleep(60);
+          result[name] = beside(text);
+          if (!result[name]) { result[name + "Bars"] = marks().map((bar) => bar.style.cssText).join(" / "); }
+        };
+        await change("ticked", list, list.replace("[ ] Fix", "[x] Fix"), "Fix the drip timer");
+        await change("unticked", list, list.replace("[x] Mint", "[ ] Mint"), "Mint");
+        await change("parent", list, list.replace("[ ] Order", "[x] Order"), "Order seeds");
+        await change("words", list, list.replace("[ ] Rake", "[x] Rake the beds"), "Rake the beds");
+        await change("inserted", list, list.replace("- [ ] Rake", "- [ ] Water\n- [ ] Rake"), "Water");
+
+        // The person's own tick is not an agent's change.
+        await cleared(list);
+        item("Fix the drip timer").querySelector("input").click();
+        await sleep(400);
+        result.ownTickTook = window.ouro.getValue().includes("[x] Fix");
+        result.ownTickMarks = marks().length;
+
+        const long = Array.from({ length: 120 }, (_, i) => "- [ ] Task number " + i + ".").join("\n") + "\n";
+        await cleared(long);
+        window.ouro.reloadValue(long.replace("[ ] Task number 100.", "[x] Task number 100."));
+        const next = document.getElementById("ouro-next-change");
+        await until(() => !next.hidden);
+        result.offered = !next.hidden;
+        next.click();
+        await until(() => { const top = item("Task number 100.").getBoundingClientRect().top; return top > 0 && top < innerHeight; });
+        await sleep(60);
+        const row = item("Task number 100.").getBoundingClientRect();
+        result.stopped = row.top > 0 && row.bottom < innerHeight && beside("Task number 100.");
+        return result;
+        """#
+        webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { [weak self] result in
+            guard let self else { return }
+            guard case .success(let value) = result, let r = value as? [String: Any] else { self.fail("list script failed: \(result)") }
+            self.record("a task an agent ticks gets a cue beside it", (r["ticked"] as? Bool) == true, "\(r)")
+            self.record("a nested task an agent unticks gets a cue beside it", (r["unticked"] as? Bool) == true, "\(r)")
+            self.record("a ticked task's cue leaves out the tasks under it", (r["parent"] as? Bool) == true, "\(r)")
+            self.record("a tick with new words on the line gets one cue", (r["words"] as? Bool) == true, "\(r)")
+            self.record("a new list item gets a cue of its own", (r["inserted"] as? Bool) == true, "\(r)")
+            self.record("the person's own tick gets no cue", (r["ownTickTook"] as? Bool) == true && (r["ownTickMarks"] as? Int) == 0, "\(r)")
+            self.record("Next change stops at a ticked task far down a list", (r["offered"] as? Bool) == true && (r["stopped"] as? Bool) == true, "\(r)")
             self.viewportEdgeCase()
         }
     }

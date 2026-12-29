@@ -133,20 +133,51 @@
     var nextButton = document.getElementById("ouro-next-change");
     var offscreen = [];
 
+    function isList(node) { return node.tagName === "UL" || node.tagName === "OL"; }
+
+    // Every list item is a passage of its own, nested ones too, so a cue stands beside the item that changed.
     function passageNodes(root) {
-      return Array.from(root.children).filter(function (node) {
-        return !node.matches("script, style, .vditor-ir__preview");
+      var nodes = [];
+      Array.from(root.children).forEach(function (node) {
+        if (node.matches("script, style, .vditor-ir__preview")) { return; }
+        if (!isList(node)) { nodes.push(node); return; }
+        Array.from(node.children).forEach(function (item) {
+          nodes.push(item);
+          Array.from(item.children).filter(isList).forEach(function (list) {
+            nodes.push.apply(nodes, passageNodes({ children: [list] }));
+          });
+        });
       });
+      return nodes;
+    }
+
+    // A list item without the lists inside it, whose items are passages themselves.
+    function ownContent(node) {
+      if (node.tagName !== "LI" || !Array.from(node.children).some(isList)) { return node; }
+      var own = node.cloneNode(true);
+      Array.from(own.children).filter(isList).forEach(function (list) { list.remove(); });
+      return own;
+    }
+
+    function passageRect(node, root) {
+      var rect = node.getBoundingClientRect(), block = node;
+      var nested = node.tagName === "LI" && Array.from(node.children).find(isList);
+      while (block.parentElement && block !== root && block.parentElement !== root) { block = block.parentElement; }
+      return { left: block.getBoundingClientRect().left, top: rect.top,
+        bottom: nested ? Math.max(rect.top, nested.getBoundingClientRect().top) : rect.bottom };
     }
 
     function signatures(nodes) {
-      return nodes.map(function (node) {
-        var formatting = Array.from(node.querySelectorAll("strong, em, del, a, code, img")).map(function (el) {
+      return nodes.map(function (passage) {
+        var node = ownContent(passage);
+        var kind = passage.tagName === "LI" && passage.parentElement ? passage.parentElement.tagName + ">LI" : passage.tagName;
+        var formatting = Array.from(node.querySelectorAll("strong, em, del, a, code, img, input")).map(function (el) {
           var destination = el.tagName === "A" ? el.getAttribute("href")
-            : el.tagName === "IMG" ? el.getAttribute("src") + "|" + el.getAttribute("alt") : "";
+            : el.tagName === "IMG" ? el.getAttribute("src") + "|" + el.getAttribute("alt")
+            : el.tagName === "INPUT" ? (el.hasAttribute("checked") ? "ticked" : "") : "";
           return el.tagName + ":" + destination;
         }).join(",");
-        return node.tagName + "|" + options.text(node) + "|" + formatting;
+        return kind + "|" + options.text(node) + "|" + formatting;
       });
     }
 
@@ -200,8 +231,8 @@
         if (!mark.marked) { return; }
         var node = current.nodes[index] || options.root();
         if (!node) { return; }
-        var rect = node.getBoundingClientRect();
-        if (rect.height <= 0) { return; }
+        var rect = passageRect(node, root);
+        if (rect.bottom <= rect.top) { return; }
         var bounds = mark.deletion
           ? { top: mark.atEnd ? rect.bottom - 3 : rect.top, bottom: mark.atEnd ? rect.bottom : rect.top + 3 }
           : rect;
