@@ -289,10 +289,13 @@ final class PasteCaretVisibilityTests: XCTestCase {
           const sel = getSelection();
           let caret = sel.rangeCount && sel.getRangeAt(0).getBoundingClientRect();
           if (caret && !caret.height) {
-            // WebKit gives a caret on an empty line no size, so measure the words just above it.
+            // WebKit gives a caret on an empty line no size, so measure its paragraph, or the words just above it.
             const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), above = document.createRange();
             while (walk.nextNode()) if (walk.currentNode.data.includes('zebra')) above.selectNodeContents(walk.currentNode);
             caret = Array.from(above.getClientRects()).pop();
+            const at = sel.focusNode && (sel.focusNode.nodeType === 1 ? sel.focusNode : sel.focusNode.parentElement);
+            const line = at && at !== root && root.contains(at) && at.closest('p');
+            if (line && !line.textContent.trim() && line.offsetHeight) caret = line.getBoundingClientRect();
           }
           const side = inner.currentMode === 'sv' ? root : document.scrollingElement;
           const bounds = inner.currentMode === 'sv' ? side.getBoundingClientRect() : { top: 0, bottom: innerHeight };
