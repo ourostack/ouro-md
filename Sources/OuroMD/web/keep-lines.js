@@ -339,13 +339,14 @@
     Object.keys(isMoved).forEach(function (i) { oldKeys[i] = "\ufdd3"; });
     align(oldKeys, keysOf(left, tablesIn(left))).forEach(function (pair) { if (!isBlank(before[pair[0]])) { place[pair[0]] = pair[1]; } });
 
+    function indentOf(line) { return /^[ \t]*/.exec(line)[0]; }
     function gapFrom(at, slot) {
       var end = at;
       while (end < left.length && isBlank(left[end])) { end++; }
       // One in a list can be right above the next item.
       var isInList = isMoved[slot.end - 1] && isMoved[slot.end - 1].lead && /^[ \t>]*(?:[-*+]|\d{1,9}[.)])[ \t]/.test(left[at] || "");
       if ((end === at && at && at < left.length && !isInList) || (at && end > at && literal[at] && literal[at - 1] && literal[end])) { return null; }
-      return end === left.length || !/^[ \t]/.test(left[end]) || left[end] === before[slot.end] ? { from: at, end: end } : null;
+      return end === left.length || !/^[ \t]/.test(left[end]) || indentOf(left[end]) === indentOf(before[slot.end] || "") ? { from: at, end: end } : null;
     }
     function gapBefore(at, slot) {
       while (at > 0 && isBlank(left[at - 1])) { at--; }

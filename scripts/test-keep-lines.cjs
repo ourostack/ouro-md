@@ -319,6 +319,13 @@ test("a list of addresses or footnotes keeps its blank lines, wherever it is in 
   }
 });
 
+test("addresses stay above indented code when its first line is edited", () => {
+  const top = "## Links\n\n", list = "[1]: https://e.com\n[2]: https://f.com\n", code = "    code\n    more\n\nend\n";
+  // The text as the editor hands it over when it keeps the indent.
+  const file = top + list + "\n" + code, same = (text) => text;
+  assert.equal(create(file, file, same)(top + code.replace("code", "codeQ") + "\n" + list), file.replace("code", "codeQ"));
+});
+
 test("a second copy of an address or footnote is saved", () => {
   for (const line of ["[1]: https://e.com", "[^1]: one"]) {
     for (const copy of [line, line + "x"]) {
