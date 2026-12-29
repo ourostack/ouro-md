@@ -1711,9 +1711,11 @@
   // Whether words typed between these two would be in a list's code. A list or a fence can also be an HTML block's text,
   // so ask Lute.
   function isListCode(before, after) {
-    var html = vditor.vditor.lute.Md2HTML(before + "OuroTypedHere" + after);
+    var word = "OuroTypedHere";
+    while ((before + after).indexOf(word) >= 0) { word += "x"; }
+    var html = vditor.vditor.lute.Md2HTML(before + word + after);
     return Array.from(new DOMParser().parseFromString(html, "text/html").querySelectorAll("li pre > code, li .language-math"))
-      .some(function (code) { return code.textContent.indexOf("OuroTypedHere") >= 0; });
+      .some(function (code) { return code.textContent.indexOf(word) >= 0; });
   }
 
   // The indent of a list's code or math when the cursor is on an empty line in it, further left than the list's text.
