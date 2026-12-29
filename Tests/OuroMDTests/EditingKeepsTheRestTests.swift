@@ -269,6 +269,17 @@ final class EditingKeepsTheRestTests: XCTestCase {
                 XCTAssertEqual(now, texts[index], "\(step) to \(index)")
             }
         }
+
+        // Typing before such an edit is the next step back.
+        try await open("aa\n\n|a|b|\n|-|-|\n")
+        try await type("X", after: "aa")
+        let spaced = "aaX\n\n| a | b |\n|-|-|\n"
+        _ = try await web.callAsyncJavaScript("window.ouro.applyEdit(text)", arguments: ["text": spaced], contentWorld: .page)
+        for text in ["aaX\n\n|a|b|\n|-|-|\n", "aa\n\n|a|b|\n|-|-|\n"] {
+            _ = try await web.evaluateJavaScript("window.ouro.undo()")
+            let now = try await saved()
+            XCTAssertEqual(now, text)
+        }
     }
 
     func testTheInvisibleMarkAWindowsAppPutsFirstStays() async throws {

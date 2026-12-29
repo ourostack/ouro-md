@@ -2095,6 +2095,13 @@
     setDirty(true);
     return isAlike;
   }
+  // Vditor also records a step when only the cursor moved, which would look like a key press that did nothing.
+  function takeStep(way, stack, least) {
+    var root = editingSurface();
+    var page = function () { return root.innerHTML.replace(/<wbr>|vditor-ir__node--expand/g, "").replace(/ +(?=")/g, ""); };
+    var was = page();
+    do { vditor.vditor.undo[way](vditor.vditor); } while (stack.length >= least && page() === was);
+  }
   function fileText(now) {
     var isSource = vditor.vditor.currentMode !== "ir";
     if (now === state.given) { return now; }
@@ -3979,7 +3986,7 @@
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
         var root = editingSurface(), changed = root.textContent;
-        vditor.vditor.undo.undo(vditor.vditor);
+        takeStep("undo", undoState.undoStack, 2);
         caretAtChange(root, changed);
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
@@ -3995,7 +4002,7 @@
         if (stepVersion(1)) { return; }
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.redoStack || undoState.redoStack.length === 0) { return; }
-        vditor.vditor.undo.redo(vditor.vditor);
+        takeStep("redo", undoState.redoStack, 1);
         var root = editingSurface();
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
