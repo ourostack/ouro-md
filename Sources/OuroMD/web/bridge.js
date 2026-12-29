@@ -2459,6 +2459,45 @@
     });
   }
 
+  // Words dragged within Source mode's text. WebKit would drop them as rich text, which splits the line's block and loses a line end.
+  function dropInSource(e, dt) {
+    var side = vditor.vditor.sv.element, sel = window.getSelection();
+    if (state.mode !== "sv" || !state.editable || !dt.getData("application/editor") || !sel.rangeCount) { return; }
+    var words = sel.getRangeAt(0), spot = document.caretRangeFromPoint(e.clientX, e.clientY);
+    if (!spot || !side.contains(spot.startContainer) || !side.contains(words.commonAncestorContainer)) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var offset = function (node, at) {
+      var before = document.createRange();
+      before.selectNodeContents(side);
+      before.setEnd(node, at);
+      return before.toString().length;
+    };
+    var all = side.textContent, text = words.toString(), from = offset(words.startContainer, words.startOffset), to = from + text.length;
+    var at = offset(spot.startContainer, spot.startOffset);
+    if (!text || (!e.altKey && at >= from && at <= to)) { return; }
+    if (!e.altKey) {
+      var before = all.slice(0, from), after = all.slice(to), whole = /^\S/.test(text) && /\S$/.test(text), later = at >= to;
+      if (later) { at -= to; }
+      // A word takes the space beside it along, except one that belongs to a marker such as "- ".
+      if (whole && /(^|\s)$/.test(before) && /^ \S/.test(after)) {
+        after = after.slice(1);
+        if (later) { at = Math.max(0, at - 1); }
+      } else if (whole && /[^\s>*+\-#.)] $/.test(before) && /^([.,;:!?)\n]|$)/.test(after)) {
+        before = before.slice(0, -1);
+        if (!later) { at = Math.min(at, before.length); }
+      }
+      if (later) { at += before.length; }
+      all = before + after;
+    }
+    var top = side.scrollTop;
+    side.textContent = all.slice(0, at) + text + all.slice(at);
+    sel.collapse(side.firstChild, at + text.length);
+    side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    side.scrollTop = top;
+    side.focus();
+  }
+
   // Capture-phase guard on the editor root: while Writing Tools is editing,
   // keep its input events from reaching Vditor, whose handler would re-render
   // the block under WebKit's tracked ranges.
@@ -3131,6 +3170,7 @@
       }
     }
     if (!dt.files || dt.files.length === 0) {
+      if (e.type === "drop") { dropInSource(e, dt); }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
