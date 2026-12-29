@@ -3754,7 +3754,8 @@
   // The letter under the pointer, or null when there is no text there.
   function letterAt(x, y) {
     var caret = document.caretRangeFromPoint(x, y), node = caret && caret.startContainer;
-    if (!node || node.nodeType !== 3) { return null; }
+    // A click on rendered code or math swaps it for its source, so its letters are gone by the second press.
+    if (!node || node.nodeType !== 3 || node.parentElement.closest(".vditor-ir__preview")) { return null; }
     var letter = document.createRange();
     for (var at = Math.max(0, caret.startOffset - 1); at <= caret.startOffset && at < node.length; at++) {
       letter.setStart(node, at);
@@ -3784,7 +3785,7 @@
     if (Math.abs(box.left - first.left) < 1 && Math.abs(box.top - first.top) < 1) { return; }
     e.preventDefault();
     var word = wordAround(first.letter), under = letterAt(e.clientX, e.clientY);
-    wordDrag = { word: word, under: under && wordAround(under.letter) };
+    wordDrag = { word: word, under: under && wordAround(under.letter), x: e.clientX };
     window.getSelection().setBaseAndExtent(word.startContainer, word.startOffset, word.endContainer, word.endOffset);
   }, true);
 
@@ -3793,11 +3794,16 @@
     if (!wordDrag || !(e.buttons & 1)) { return; }
     var hit = letterAt(e.clientX, e.clientY);
     if (!hit || !hit.letter.startContainer.parentElement.closest("#editor .vditor-ir")) { return; }
-    // The pointer starts on whatever slid under it, which isn't part of the drag until the pointer leaves it.
-    if (wordDrag.under && wordDrag.under.isPointInRange(hit.letter.startContainer, hit.letter.startOffset) &&
-        wordDrag.under.isPointInRange(hit.letter.endContainer, hit.letter.endOffset)) { return; }
+    var word = wordDrag.word, under = wordDrag.under;
+    // The pointer starts on whatever slid under it, which isn't part of the drag until the pointer leaves it or moves
+    // further that way.
+    if (under && under.isPointInRange(hit.letter.startContainer, hit.letter.startOffset) &&
+        under.isPointInRange(hit.letter.endContainer, hit.letter.endOffset)) {
+      var further = under.compareBoundaryPoints(Range.START_TO_START, word) < 0 ? wordDrag.x - e.clientX : e.clientX - wordDrag.x;
+      if (further < 4) { return; }
+    }
     wordDrag.under = null;
-    var word = wordDrag.word, to = wordAround(hit.letter), selection = window.getSelection();
+    var to = wordAround(hit.letter), selection = window.getSelection();
     if (to.compareBoundaryPoints(Range.START_TO_START, word) < 0) {
       selection.setBaseAndExtent(word.endContainer, word.endOffset, to.startContainer, to.startOffset);
     } else {

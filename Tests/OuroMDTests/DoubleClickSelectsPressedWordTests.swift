@@ -15,7 +15,7 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
 
     override func setUp() async throws {
         file = FileManager.default.temporaryDirectory.appendingPathComponent("double-click-\(UUID().uuidString).md")
-        try "Some ~~loud words~~ here, then **one two three** and plain ends.\n".write(to: file, atomically: true, encoding: .utf8)
+        try "Some ~~loud words~~ here, then **one two three** and plain ends.\n\nThen **mmmmmmmm i** too.\n".write(to: file, atomically: true, encoding: .utf8)
         model = AppModel()
         model.autoSaveEnabled = false
         model.setMode("ir")
@@ -36,7 +36,7 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
         model.loadInitialFile(file.path)
         for _ in 0..<200 {
             let text = try await web.evaluateJavaScript("document.querySelector('.vditor-ir .vditor-reset')?.textContent ?? ''") as? String
-            if text?.contains("plain ends") == true { return }
+            if text?.contains("mmmm i") == true { return }
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTFail("the document never showed")
@@ -103,6 +103,9 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
         XCTAssertEqual(onward, "one > one two three")
         let back = try await doubleClick("three", letter: 1, from: "plain", through: "one")
         XCTAssertEqual(back, "three > one two three")
+        // The long word is what slid under the pointer.
+        let long = try await doubleClick("i** too", letter: 0, from: "plain", through: "mmmmmmmm")
+        XCTAssertEqual(long, "i > mmmmmmmm i")
     }
 
     func testWordsThatStayPutAreLeftToWebKit() async throws {
