@@ -3766,6 +3766,17 @@
     return null;
   }
 
+  // An underscore counts as part of the word beside it, so italic text written with underscores would bring them along.
+  function withoutMarks(word, node) {
+    var block = node.parentElement.closest("[data-block]");
+    if (!block || node.parentElement.closest(".vditor-ir__marker")) { return word; }
+    block.querySelectorAll(".vditor-ir__marker").forEach(function (mark) {
+      if (!mark.getBoundingClientRect().width || !word.intersectsNode(mark)) { return; }
+      if (mark.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) { word.setStartAfter(mark); } else { word.setEndBefore(mark); }
+    });
+    return word;
+  }
+
   // Asks WebKit for the word, because typing can leave one word in two text nodes. This moves the selection.
   function wordAround(letter) {
     var node = letter.startContainer, at = letter.startOffset, selection = window.getSelection();
@@ -3773,7 +3784,7 @@
     selection.modify("move", "backward", "word");
     selection.modify("extend", "forward", "word");
     var word = selection.getRangeAt(0).cloneRange();
-    if (word.isPointInRange(node, at) && word.isPointInRange(node, at + 1)) { return word; }
+    if (word.isPointInRange(node, at) && word.isPointInRange(node, at + 1)) { return withoutMarks(word, node); }
     // A space or a mark is in no word.
     var part = new Intl.Segmenter(undefined, { granularity: "word" }).segment(node.data).containing(at);
     word.setStart(node, part.index);
@@ -3834,12 +3845,18 @@
   document.addEventListener("mousemove", function (e) {
     if (!wordDrag) { return; }
     if (!(e.buttons & 1)) { endWordDrag(); return; }
-    var x = e.clientX, y = e.clientY, past = y < editorViewportTop() ? -1 : y >= window.innerHeight ? 1 : 0;
-    clearInterval(wordDrag.scrolling);
-    if (past) {
-      wordDrag.scrolling = setInterval(function () { pageScroller().scrollTop += past * 24; dragWords(x, y); }, 50);
+    // A window that reaches the bottom of the screen leaves no room below it, so its last few pixels scroll too.
+    var past = e.clientY < editorViewportTop() ? -1 : e.clientY >= window.innerHeight - 4 ? 1 : 0;
+    wordDrag.past = past;
+    wordDrag.at = [e.clientX, e.clientY];
+    if (!past) { clearInterval(wordDrag.scrolling); wordDrag.scrolling = null; }
+    if (past && !wordDrag.scrolling) {
+      wordDrag.scrolling = setInterval(function () {
+        pageScroller().scrollTop += wordDrag.past * 24;
+        dragWords(wordDrag.at[0], wordDrag.at[1]);
+      }, 50);
     }
-    dragWords(x, y);
+    dragWords(e.clientX, e.clientY);
   }, true);
 
   document.addEventListener("mouseup", function (e) {

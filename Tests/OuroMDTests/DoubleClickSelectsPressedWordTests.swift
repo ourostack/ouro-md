@@ -15,7 +15,8 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
 
     override func setUp() async throws {
         file = FileManager.default.temporaryDirectory.appendingPathComponent("double-click-\(UUID().uuidString).md")
-        try "Some ~~loud words~~ here, then **one two three** and plain ends.\n\nThen **mmmmmmmm i** too.\n".write(to: file, atomically: true, encoding: .utf8)
+        let filler = (1...60).map { "Further \($0).\n" }.joined(separator: "\n")
+        try "Some ~~loud words~~ here, then **one two three** and plain ends.\n\nThen **mmmmmmmm i** too.\n\nAnd _soft hush_ now.\n\n\(filler)".write(to: file, atomically: true, encoding: .utf8)
         model = AppModel()
         model.autoSaveEnabled = false
         model.setMode("ir")
@@ -49,8 +50,8 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
     }
 
     /// Presses twice on the middle of `letter` in `word`, with the cursor first in `from`, and drags on to `through`.
-    /// Returns what the page selected, or nil when it left the second press to WebKit.
-    private func doubleClick(_ word: String, letter: Int, from: String, through: String? = nil) async throws -> String? {
+    /// `hold` leaves the button down. Returns what the page selected, or nil when it left the second press to WebKit.
+    private func doubleClick(_ word: String, letter: Int, from: String, through: String? = nil, hold: Bool = false) async throws -> String? {
         let result = try await web.callAsyncJavaScript("""
         const page = document.querySelector('.vditor-ir .vditor-reset');
         const find = text => {
@@ -76,11 +77,12 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
         if (left) return null;
         send('mousemove', point, 0, 1);
         const once = getSelection().toString();
+        if (hold) return once;
         if (through) send('mousemove', middle(through, 1), 0, 1);
         send('mouseup', point, 2);
         send('click', point, 2);
         return through ? once + ' > ' + getSelection().toString() : getSelection().toString();
-        """, arguments: ["word": word, "letter": letter, "from": from, "through": through ?? NSNull()], contentWorld: .page)
+        """, arguments: ["word": word, "letter": letter, "from": from, "through": through ?? NSNull(), "hold": hold], contentWorld: .page)
         return result as? String
     }
 
@@ -91,6 +93,33 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
         XCTAssertEqual(firstLetter, "two")
         let lastLetter = try await doubleClick("one", letter: 2, from: "plain")
         XCTAssertEqual(lastLetter, "one")
+    }
+
+    func testUnderscoresThatAppearArentSelected() async throws {
+        let first = try await doubleClick("soft", letter: 1, from: "plain")
+        XCTAssertEqual(first, "soft")
+        let last = try await doubleClick("hush", letter: 2, from: "plain")
+        XCTAssertEqual(last, "hush")
+    }
+
+    func testDraggingToTheBottomEdgeScrollsWhileThePointerMoves() async throws {
+        let one = try await doubleClick("one", letter: 1, from: "plain", hold: true)
+        XCTAssertEqual(one, "one")
+        let result = try await web.callAsyncJavaScript("""
+        const line = document.querySelector('.vditor-ir .vditor-reset > *'), top = line.getBoundingClientRect().top;
+        const send = (type, x, buttons) => document.elementFromPoint(x, innerHeight - 1)
+          .dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: x, clientY: innerHeight - 1, buttons }));
+        const started = Date.now();
+        let x = 200;
+        while (Date.now() - started < 8000 && line.getBoundingClientRect().top > top - 100) {
+          send('mousemove', x = x === 200 ? 201 : 200, 1);
+          await new Promise(done => setTimeout(done, 10));
+        }
+        const moved = top - line.getBoundingClientRect().top, text = getSelection().toString();
+        send('mouseup', x, 0);
+        return [moved >= 100, text.startsWith('one two three'), text.includes('Further')];
+        """, arguments: [:], contentWorld: .page)
+        XCTAssertEqual(result as? [Bool], [true, true, true])
     }
 
     func testStarsThatGoAwayDontChangeTheWord() async throws {
