@@ -38,7 +38,12 @@ final class NormalViewKeepsTextTests: XCTestCase {
     /// Types after `words`, with `⌫` for Backspace, and gives the whole file back.
     private func typing(_ keys: String, after words: String, in text: String) async throws -> String {
         let result = try await web.callAsyncJavaScript("""
-        const editor = window.__ouroEditor, pause = ms => new Promise(done => setTimeout(done, ms));
+        const editor = window.__ouroEditor, tick = () => new Promise(done => {
+          // A hidden page's timers are slowed, and a message isn't.
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = done;
+          port2.postMessage(0);
+        });
         editor.setValue(text, true);
         const page = document.querySelector('.vditor-ir .vditor-reset'), walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
         let node;
@@ -53,7 +58,7 @@ final class NormalViewKeepsTextTests: XCTestCase {
           if (target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))) {
             if (key === 'Backspace') { document.execCommand('delete'); } else { document.execCommand('insertText', false, key); }
           }
-          await pause(10);
+          await tick();
         }
         return editor.getValue();
         """, arguments: ["text": text, "words": words, "keys": keys], contentWorld: .page) as? String
@@ -110,7 +115,7 @@ final class NormalViewKeepsTextTests: XCTestCase {
     }
 
     func testTypingAClosingBracketStepsOverTheAddedOne() async throws {
-        for typed in [" (aside) more", " [link](a.b) more", " \"aside\" more", " [a (b) c] more"] {
+        for typed in [" (a) b", " [a](b) c", " \"a\" b", " [a (b)] c"] {
             let result = try await typing(typed, after: "First.", in: "First.\n\nLast.\n")
             XCTAssertEqual(result, "First.\(typed)\n\nLast.\n")
         }
