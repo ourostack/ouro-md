@@ -21,7 +21,7 @@
   var resetTableScrollPending = false;
   var resetTablesSeen = (typeof WeakSet === "function") ? new WeakSet() : null;
   var initialTheme = window.__ouroInitialTheme || {};
-  var state = { mode: "ir", value: "", outline: false, editable: true, uiTheme: initialTheme.uiMode || "classic", focus: false, typewriter: false, codeTheme: initialTheme.codeTheme || "github" };
+  var state = { mode: "ir", value: "", given: "", outline: false, editable: true, uiTheme: initialTheme.uiMode || "classic", focus: false, typewriter: false, codeTheme: initialTheme.codeTheme || "github" };
   var changeMarks = window.OuroChangeMarks.create({
     root: function () { return ready ? changeRoot() : null; },
     viewportTop: editorViewportTop,
@@ -89,24 +89,43 @@
   // Typing scrolls only far enough to show the cursor, and a blank line can follow the one it's on.
   function typingSideShowsEnd(side) { return endBelow(side, side) < 40; }
 
+  // Where the preview was last put to show its end, or null when it isn't following the end.
+  var previewEndShownAt = null;
+
+  // A picture has no height until it loads, then pushes the end down. A preview scrolled since then stays put.
+  function previewIsWhereItsEndWasShown(preview) {
+    return previewEndShownAt !== null && Math.abs(preview.scrollTop - previewEndShownAt) < 2;
+  }
+
   function showPreviewEnd() {
     var preview = document.querySelector("#editor .vditor-preview");
-    var below = preview ? endBelow(preview, preview.querySelector(".vditor-reset")) : 0;
-    if (below > 0) { preview.scrollTop += below + 24; }
+    if (!preview) { return; }
+    var below = endBelow(preview, preview.querySelector(".vditor-reset"));
+    if (below > 0) {
+      preview.scrollTop += below + 24;
+      previewEndShownAt = preview.scrollTop;
+    }
   }
 
   // Vditor places the preview in proportion as the typing side scrolls, which can leave out the end.
   function keepPreviewEndInView() {
-    var side = document.querySelector("#editor .vditor-sv");
+    var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
+    previewEndShownAt = null;
     if (!side) { return; }
     side.addEventListener("scroll", function () {
       if (state.mode === "sv" && typingSideShowsEnd(side)) { showPreviewEnd(); }
     });
+    if (preview) {
+      preview.addEventListener("load", function () {
+        if (state.mode === "sv" && previewIsWhereItsEndWasShown(preview)) { showPreviewEnd(); }
+      }, true);
+    }
   }
 
   function cursorIsAtTheEnd(side) {
     var selection = window.getSelection();
-    if (!selection.rangeCount || !side.contains(selection.focusNode)) { return false; }
+    // Replacing the text, as another program's change does, leaves the cursor on the side itself, at a place that may be gone.
+    if (!selection.rangeCount || selection.focusNode === side || !side.contains(selection.focusNode)) { return false; }
     var rest = document.createRange();
     rest.selectNodeContents(side);
     rest.setStart(selection.focusNode, selection.focusOffset);
@@ -282,10 +301,11 @@
   function followPreviewEnd(html) {
     var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
     var drawn = preview && preview.querySelector(".vditor-reset");
-    if (state.mode === "sv" && side && drawn && drawn.lastElementChild && endBelow(preview, drawn) < 2 &&
-        typingSideShowsEnd(side) && cursorIsAtTheEnd(side)) {
+    var atEnd = drawn && drawn.lastElementChild && (endBelow(preview, drawn) < 2 || previewIsWhereItsEndWasShown(preview));
+    previewEndShownAt = null;
+    if (state.mode === "sv" && side && atEnd && typingSideShowsEnd(side) && cursorIsAtTheEnd(side)) {
       // postRender changes the height of what was drawn; the timer runs after it.
-      setTimeout(showPreviewEnd, 0);
+      setTimeout(function () { showPreviewEnd(); previewEndShownAt = preview.scrollTop; }, 0);
     }
     return html;
   }
@@ -1887,10 +1907,31 @@
     });
   }
 
+  // The normal view writes the document its own way: without the spaces in front of a line, a reference's title and more.
+  // While that's still what the text it was given comes to, nothing has been edited, so keep the text it was given.
+  // `state.value` won't do: typing puts the normal view's own version there.
+  function currentText() {
+    var inner = vditor.vditor;
+    if (inner.currentMode !== "ir") { return vditor.getValue(); }
+    restoreTableCellSpaces();
+    var now = vditor.getValue();
+    if (now === state.given) { return now; }
+    // A parsed page loads no pictures.
+    var given = new DOMParser().parseFromString(inner.lute.Md2VditorIRDOM(state.given), "text/html").body;
+    restoreTableCellSpaces(false, given);
+    return inner.lute.VditorIRDOM2Md(given.innerHTML) === now ? state.given : now;
+  }
+
   // Vditor has no live mode switch; recreate while preserving content.
   function rebuild() {
     if (vditor) {
-      try { state.value = vditor.getValue(); } catch (e) { /* ignore */ }
+      try {
+        var text = currentText();
+        // Undone edits may have been saved in the normal view's version meanwhile, so have the file written again.
+        var saved = text === state.given && text !== state.value;
+        state.value = state.given = text;
+        if (saved) { setDirty(true); }
+      } catch (e) { /* ignore */ }
       try { vditor.destroy(); } catch (e) { /* ignore */ }
       vditor = null;
     }
@@ -1909,6 +1950,9 @@
     el.__ouroImg = true;
     el.addEventListener("paste", onTransfer, true);
     el.addEventListener("drop", onTransfer, true);
+    el.addEventListener("input", plainSpaceBeforeWord, true);
+    el.addEventListener("mousedown", caretMoved, true);
+    el.addEventListener("keydown", caretMoved, true);
     // Mute the text selection when focus leaves the editor for the sidebar /
     // app chrome (the window-inactive case is handled in CSS via :window-inactive).
     // relatedTarget inside #editor means focus only moved between blocks — ignore.
@@ -2966,33 +3010,31 @@
       });
       docs.replaceWith.apply(docs, docs.childNodes);
     }
-    if (state.mode !== "sv" || body.querySelector("table")) {
-      Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
-        if (element.querySelector("table") || (state.mode === "sv" && !element.closest("td,th"))) { return; }
-        function edge(node, side) {
-          while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
-            node = node[side];
-          }
-          return node;
+    Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
+      if (element.querySelector("table")) { return; }
+      function edge(node, side) {
+        while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
+          node = node[side];
         }
-        var first = edge(element.firstChild, "firstChild"), last = edge(element.lastChild, "lastChild");
-        var leading = first && first.nodeType === 3 && /^\s+/.exec(first.data);
-        var trailing = last && last.nodeType === 3 && /\s+$/.exec(last.data);
-        if (leading) {
-          first.data = first.data.slice(leading[0].length);
-          element.before(document.createTextNode(leading[0]));
+        return node;
+      }
+      var first = edge(element.firstChild, "firstChild"), last = edge(element.lastChild, "lastChild");
+      var leading = first && first.nodeType === 3 && /^\s+/.exec(first.data);
+      var trailing = last && last.nodeType === 3 && /\s+$/.exec(last.data);
+      if (leading) {
+        first.data = first.data.slice(leading[0].length);
+        element.before(document.createTextNode(leading[0]));
+        spaced = true;
+      }
+      if (trailing) {
+        var suffix = first === last ? /\s+$/.exec(last.data) : trailing;
+        if (suffix) {
+          last.data = last.data.slice(0, -suffix[0].length);
+          element.after(document.createTextNode(suffix[0]));
           spaced = true;
         }
-        if (trailing) {
-          var suffix = first === last ? /\s+$/.exec(last.data) : trailing;
-          if (suffix) {
-            last.data = last.data.slice(0, -suffix[0].length);
-            element.after(document.createTextNode(suffix[0]));
-            spaced = true;
-          }
-        }
-      });
-    }
+      }
+    });
     var pictures = Array.from(body.querySelectorAll("img")).filter(function (img) {
       return /^blob:/.test(img.getAttribute("src")) || (img.alt && /\/Emoji$/.test(img.getAttribute("itemtype"))) ||
         /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
@@ -3006,7 +3048,7 @@
     var clean = new DataTransfer();
     // Without <body>, Vditor loses the line end some apps start with, which it knows copied code by.
     clean.setData("text/html", "<body>" + body.innerHTML);
-    clean.setData("text/plain", dt.getData("text/plain"));
+    clean.setData("text/plain", spaced ? dt.getData("text/plain").replace(/\u00a0/g, " ") : dt.getData("text/plain"));
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     paste.ouroCleaned = true;
     e.target.dispatchEvent(paste);
@@ -3085,12 +3127,13 @@
     }
     // Several blocks go below the line, where only the space behind them counts.
     if (!source && !isOneParagraph(text, html)) {
-      var behind = / +$/.exec(text);
+      var behind = /([ \u00a0]+)[\r\n]*$/.exec(text);
       if (behind && endsInWords(text, html)) {
         setTimeout(function () {
           // Vditor makes a code block, spaces and all, of what an editor such as Xcode copies as paragraphs.
           var caret = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
-          if (caret && !caret.closest('[data-type="code-block"]')) { insertAtCursor(behind[0]); }
+          if (!caret || caret.closest('[data-type="code-block"]')) { return; }
+          if (sel.anchorNode.nodeType !== 3 || !/[ \u00a0]$/.test(sel.anchorNode.data.slice(0, sel.anchorOffset))) { insertAtCursor(behind[1]); }
         }, 0);
       }
       return;
@@ -3103,14 +3146,56 @@
     side.setEnd(range.startContainer, range.startOffset);
     if (edges[1] && (source || side.toString().trim())) {
       insertAtCursor(edges[1]);
-      // At the end of a table cell WebKit types a non-breaking space, and the paste would leave it in the file.
-      var at = sel.anchorNode, end = sel.anchorOffset;
-      if (at && at.nodeType === 3 && /\u00a0+$/.test(at.data.slice(0, end))) {
-        at.data = at.data.slice(0, end).replace(/\u00a0+$/, function (s) { return " ".repeat(s.length); }) + at.data.slice(end);
-        sel.collapse(at, end);
-      }
+      breakableSpaces();
     }
-    if (edges[2]) { setTimeout(function () { insertAtCursor(edges[2]); }, 0); }
+    if (edges[2]) {
+      setTimeout(function () {
+        var cell = !source && caretCell();
+        insertAtCursor(cell ? " " : edges[2]);
+        cell = cell && caretCell();
+        if (!cell) { return; }
+        // At the very end of a cell a plain space would be dropped, and the next word typed would join on.
+        var rest = document.createRange();
+        rest.selectNodeContents(cell);
+        rest.setStart(sel.anchorNode, sel.anchorOffset);
+        if (rest.toString().trim() && breakableSpaces()) {
+          vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        }
+        // Typing a word makes WebKit turn it non-breaking again.
+        plainSpaces = 1;
+      }, 0);
+    }
+  }
+
+  var plainSpaces = 0;
+  function caretCell() {
+    var at = window.getSelection().anchorNode;
+    return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
+  }
+
+  // In a table cell WebKit types a non-breaking space beside formatted text or at the cell's end, which would stay in
+  // the file. This makes the ones in front of `typed`, the text just before the caret, plain, or only the last `count`.
+  function breakableSpaces(typed, count) {
+    var sel = window.getSelection(), at = sel.anchorNode, end = sel.anchorOffset, from = end - (typed || "").length;
+    if (!at || at.nodeType !== 3 || from < 0 || at.data.slice(from, end) !== (typed || "") || !/\u00a0+$/.test(at.data.slice(0, from))) { return false; }
+    at.data = at.data.slice(0, from).replace(/\u00a0+$/, function (s) {
+      var kept = Math.max(0, s.length - (count || s.length));
+      return s.slice(0, kept) + " ".repeat(s.length - kept);
+    }) + at.data.slice(from);
+    sel.collapse(at, end);
+    return true;
+  }
+
+  // Runs before Vditor reads the page. Until a word follows, the space has to stay non-breaking, or Vditor drops it.
+  // One typed on purpose, with Option-Space, stays.
+  function plainSpaceBeforeWord(e) {
+    if (state.mode === "sv" || /^(insert|delete)Composition/.test(e.inputType)) { return; }
+    var word = /^insert(Text|FromComposition)$/.test(e.inputType) && e.data || "";
+    if (plainSpaces && /^\S/.test(word) && caretCell()) { breakableSpaces(word, plainSpaces); }
+    plainSpaces = word === " " ? plainSpaces + 1 : 0;
+  }
+  function caretMoved(e) {
+    if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) { plainSpaces = 0; }
   }
 
   // Vditor stops halfway through a paste over words that end in inline code: it's on the page, but never reported.
@@ -3145,13 +3230,15 @@
   // Lines of ordinary text stay in the table cell they're pasted into, as Markdown. Null for anything a cell can't
   // hold, such as a list, code or rows from a spreadsheet, which Vditor puts below the table.
   function linesForCell(text, html) {
-    var lute = vditor.vditor.lute, plain = text.replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, "");
-    if (!/\n/.test(plain) || /\t/.test(plain)) { return null; }
+    // TextEdit ends a line inside a paragraph with U+2028.
+    var lute = vditor.vditor.lute, plain = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^\n+|\s+$/g, "");
+    if (!/\n/.test(plain)) { return null; }
     if (html) {
       var body = new DOMParser().parseFromString(html, "text/html").body;
       if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
           (/<p class="p1">/.test(html) && /^[^\S\n]/m.test(plain))) { return null; }
-      plain = lute.HTML2Md(html).trim();
+      // Lute drops a space or tab that has a tag to itself.
+      plain = lute.HTML2Md(html.replace(/<span[^>]*>[ \t]+<\/span>/g, " ").replace(/[\u2028\u2029]/g, "<br>")).trim();
       if (!/\n/.test(plain)) { return null; }
     }
     if (!blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
@@ -3159,8 +3246,9 @@
     var code = /(`+)(?!`)(?:(?!\n[^\S\n]*\n)[\s\S])*?[^`]\1(?!`)|`+/g;
     if (/\\`/.test(plain) || (plain.match(code) || []).some(function (run) { return /^`+$/.test(run); })) { return null; }
     // A line end inside bold text or a link would split the row, a bar would start a new column, and typing two spaces
-    // together puts a non-breaking one in the file. Lute keeps the backslash of a bar in a link's address.
-    return plain.trim().replace(code, function (run) { return run.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/ {2,}/g, " ")
+    // together puts a non-breaking one in the file. A tab can't make a column there, so it's a space between two words.
+    // Lute keeps the backslash of a bar in a link's address.
+    return plain.trim().replace(code, function (run) { return run.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/[ \t]+/g, " ")
       .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, "\\|");
   }
 
@@ -3389,8 +3477,8 @@
            tag === "DEL" || tag === "S" || tag === "MARK" || tag === "U" ||
            tag === "SUB" || tag === "SUP" || tag === "B" || tag === "I";
   }
-  function restoreTableCellSpaces(skipFocusedCell) {
-    var editorEl = document.getElementById("editor");
+  function restoreTableCellSpaces(skipFocusedCell, page) {
+    var editorEl = page || document.getElementById("editor");
     if (!editorEl) { return; }
     // While a cell is being actively edited, leave it alone so a mid-word caret
     // is never nudged; getValue() (and the next render after the caret leaves)
@@ -3441,7 +3529,7 @@
   window.ouro = {
     setValue: function (md) {
       changeMarks.reset();
-      state.value = (md == null) ? "" : md;
+      state.value = state.given = (md == null) ? "" : md;
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
       if (vditor && ready) { vditor.setValue(state.value, true); }
@@ -3462,7 +3550,7 @@
       var scroller = pageScroller();
       var prevY = scroller ? scroller.scrollTop : window.scrollY;
       var cueTicket = changeMarks.begin((md == null) ? "" : md);
-      state.value = (md == null) ? "" : md;
+      state.value = state.given = (md == null) ? "" : md;
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
       if (vditor && ready) { vditor.setValue(state.value, true); }
@@ -3485,7 +3573,7 @@
       // undoable step, keep the reader's place, and mark the document edited so
       // autosave persists it.
       var next = (md == null) ? "" : md;
-      if (!vditor || !ready) { state.value = next; setDirty(true); postCount(next); return; }
+      if (!vditor || !ready) { state.value = state.given = next; setDirty(true); postCount(next); return; }
       var beforeText = "";
       try { beforeText = changeText(changeRoot()); } catch (e) { beforeText = ""; }
       var scroller = pageScroller();
@@ -3505,7 +3593,7 @@
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; }
         if (undo && typeof undo.addToUndoStack === "function") { undo.addToUndoStack(inner); }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
-      state.value = next;
+      state.value = state.given = next;
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
       queueTableScrollReset();
