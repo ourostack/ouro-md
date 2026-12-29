@@ -125,7 +125,7 @@ final class PerformanceProbe: NSObject, WKScriptMessageHandler, WKNavigationDele
         let rssLimit = envLimit("OURO_PERF_RSS_MB", default: 1_200)
         let rssDeltaLimit = envLimit("OURO_PERF_RSS_DELTA_MB", default: 650)
 
-        let largeDocRendered = (headings >= 70 && tables >= 18) || (htmlLength > 25_000 && valueLength > 30_000)
+        let largeDocRendered = (headings >= 70 && tables >= 18) || (htmlLength > 25_000 && valueLength == int(editorMetrics["documentLength"]))
         let editorOK = loadMs < loadLimit
             && editMs < editLimit
             && replaceMs < replaceLimit
@@ -285,6 +285,7 @@ final class PerformanceProbe: NSObject, WKScriptMessageHandler, WKNavigationDele
           tables: stats.tables,
           htmlLength: stats.htmlLength,
           valueLength: stats.valueLength,
+          documentLength: doc.length,
           finalLength: window.ouro.getValue().length
         });
       }
