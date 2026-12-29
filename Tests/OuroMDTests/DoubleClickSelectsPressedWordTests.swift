@@ -108,6 +108,17 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
         XCTAssertEqual(long, "i > mmmmmmmm i")
     }
 
+    func testAWordSplitByTypingIsSelectedWhole() async throws {
+        // Typing the "u" of "loud" leaves the word in two text nodes.
+        _ = try await web.callAsyncJavaScript("""
+        const walk = document.createTreeWalker(document.querySelector('.vditor-ir .vditor-reset'), NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) if (walk.currentNode.data === 'loud words') { walk.currentNode.splitText(3); return; }
+        throw new Error('no loud words');
+        """, arguments: [:], contentWorld: .page)
+        let loud = try await doubleClick("lou", letter: 1, from: "plain")
+        XCTAssertEqual(loud, "loud")
+    }
+
     func testWordsThatStayPutAreLeftToWebKit() async throws {
         let inside = try await doubleClick("two", letter: 1, from: "one")
         XCTAssertNil(inside)

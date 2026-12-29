@@ -3766,9 +3766,16 @@
     return null;
   }
 
+  // Asks WebKit for the word, because typing can leave one word in two text nodes. This moves the selection.
   function wordAround(letter) {
-    var node = letter.startContainer, word = document.createRange();
-    var part = new Intl.Segmenter(undefined, { granularity: "word" }).segment(node.data).containing(letter.startOffset);
+    var node = letter.startContainer, at = letter.startOffset, selection = window.getSelection();
+    selection.collapse(node, at + 1);
+    selection.modify("move", "backward", "word");
+    selection.modify("extend", "forward", "word");
+    var word = selection.getRangeAt(0).cloneRange();
+    if (word.isPointInRange(node, at) && word.isPointInRange(node, at + 1)) { return word; }
+    // A space or a mark is in no word.
+    var part = new Intl.Segmenter(undefined, { granularity: "word" }).segment(node.data).containing(at);
     word.setStart(node, part.index);
     word.setEnd(node, part.index + part.segment.length);
     return word;
@@ -3776,7 +3783,8 @@
 
   document.addEventListener("mousedown", function (e) {
     var first = pressed;
-    pressed = wordDrag = null;
+    pressed = null;
+    endWordDrag();
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) { return; }
     if (!e.target.closest || !e.target.closest("#editor .vditor-ir")) { return; }
     if (e.detail === 1) { pressed = letterAt(e.clientX, e.clientY); }
@@ -3789,17 +3797,24 @@
     window.getSelection().setBaseAndExtent(word.startContainer, word.startOffset, word.endContainer, word.endOffset);
   }, true);
 
-  // Dragging on from a double-click selects word by word.
-  document.addEventListener("mousemove", function (e) {
-    if (!wordDrag || !(e.buttons & 1)) { return; }
-    var hit = letterAt(e.clientX, e.clientY);
-    if (!hit || !hit.letter.startContainer.parentElement.closest("#editor .vditor-ir")) { return; }
+  // Dragging on from a double-click selects word by word, and scrolls once the pointer is above or below the page.
+  function dragWords(x, y) {
+    var edge = editorViewportTop(), top = Math.max(edge + 1, Math.min(y, window.innerHeight - 1)), hit = letterAt(x, top);
+    if (!hit) {
+      var caret = document.caretRangeFromPoint(x, top), node = caret && caret.startContainer;
+      if (!node || node.nodeType !== 3 || !node.length || node.parentElement.closest(".vditor-ir__preview")) { return; }
+      var letter = document.createRange(), at = Math.max(0, caret.startOffset - 1);
+      letter.setStart(node, at);
+      letter.setEnd(node, at + 1);
+      hit = { letter: letter };
+    }
+    if (!hit.letter.startContainer.parentElement.closest("#editor .vditor-ir")) { return; }
     var word = wordDrag.word, under = wordDrag.under;
     // The pointer starts on whatever slid under it, which isn't part of the drag until the pointer leaves it or moves
     // further that way.
     if (under && under.isPointInRange(hit.letter.startContainer, hit.letter.startOffset) &&
         under.isPointInRange(hit.letter.endContainer, hit.letter.endOffset)) {
-      var further = under.compareBoundaryPoints(Range.START_TO_START, word) < 0 ? wordDrag.x - e.clientX : e.clientX - wordDrag.x;
+      var further = under.compareBoundaryPoints(Range.START_TO_START, word) < 0 ? wordDrag.x - x : x - wordDrag.x;
       if (further < 4) { return; }
     }
     wordDrag.under = null;
@@ -3809,12 +3824,28 @@
     } else {
       selection.setBaseAndExtent(word.startContainer, word.startOffset, to.endContainer, to.endOffset);
     }
+  }
+
+  function endWordDrag() {
+    if (wordDrag) { clearInterval(wordDrag.scrolling); }
+    wordDrag = null;
+  }
+
+  document.addEventListener("mousemove", function (e) {
+    if (!wordDrag) { return; }
+    if (!(e.buttons & 1)) { endWordDrag(); return; }
+    var x = e.clientX, y = e.clientY, past = y < editorViewportTop() ? -1 : y >= window.innerHeight ? 1 : 0;
+    clearInterval(wordDrag.scrolling);
+    if (past) {
+      wordDrag.scrolling = setInterval(function () { pageScroller().scrollTop += past * 24; dragWords(x, y); }, 50);
+    }
+    dragWords(x, y);
   }, true);
 
   document.addEventListener("mouseup", function (e) {
     // When the first click landed in selected text, WebKit would clear the selection here.
     if (wordDrag) { e.preventDefault(); }
-    wordDrag = null;
+    endWordDrag();
   }, true);
 
   // Track the heading nearest the top of the viewport so the outline can
