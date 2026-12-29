@@ -563,6 +563,11 @@
         returnOverSelection();
         return;
       }
+      // At the start of a paragraph, Vditor takes selected words for a cursor there and joins the paragraph to the one above.
+      if (e.key === "Backspace" && !e.shiftKey && state.mode === "sv" && !window.getSelection().isCollapsed) {
+        e.stopImmediatePropagation();
+        return;
+      }
       var selected = selectedText();
       if (selected) {
         var close = WRAP_PAIRS[e.key];
