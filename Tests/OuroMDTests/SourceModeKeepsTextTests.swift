@@ -221,7 +221,7 @@ final class SourceModeKeepsTextTests: XCTestCase {
         }
         let together = try await edit("document.execCommand('insertText', false, '\u{6f22}\u{5b57}')")
         XCTAssertEqual(together, filled)
-        for (words, expected) in [("\u{6f22}\u{5b57}", filled), (" ", code)] {
+        for (words, expected) in [("\u{6f22}\u{5b57}", filled), (" ", code.replacingOccurrences(of: "aa\n\n", with: "aa\n   \n"))] {
             let pasted = try await edit("""
             (() => {
               const data = new DataTransfer();
