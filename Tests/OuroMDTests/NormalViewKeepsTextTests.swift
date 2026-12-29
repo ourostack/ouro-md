@@ -78,6 +78,7 @@ final class NormalViewKeepsTextTests: XCTestCase {
 
         \tcode tab
         \t\tdeeper
+            spaces \t
 
         > Quoted.
         >
@@ -90,7 +91,10 @@ final class NormalViewKeepsTextTests: XCTestCase {
 
         ```html
         <p>&nbsp;fenced</p>
+        \tsame
         ```
+
+            same
 
         <p>&copy; words</p>
 
@@ -108,14 +112,14 @@ final class NormalViewKeepsTextTests: XCTestCase {
     }
 
     func testTablesKeepTheSpaceBeforeAnEscapedBar() async throws {
-        for table in ["a \\| b | c\n--- | ---\nd | e", "- | a \\| b | c |\n  | --- | --- |\n  | d | e |"] {
+        for table in ["a \\| b | c\n--- | ---\nd | e", "- | a \\| b | c |\n  | --- | --- |\n  | d | e |", "| a \\| b |\n:---:\n| c |"] {
             let result = try await typing("X", after: "First.", in: "First.\n\n\(table)\n")
-            XCTAssertTrue(result.contains("| a \\| b | c |"), result)
+            XCTAssertTrue(result.contains("| a \\| b |"), result)
         }
     }
 
     func testTypingAClosingBracketStepsOverTheAddedOne() async throws {
-        for typed in [" (a) b", " [a](b) c", " \"a\" b", " [a (b)] c"] {
+        for typed in [" (a) b", " [a](b) c", " \"a\" b", " [a (b)] c", " (**a**) b", " \"`a`\" b"] {
             let result = try await typing(typed, after: "First.", in: "First.\n\nLast.\n")
             XCTAssertEqual(result, "First.\(typed)\n\nLast.\n")
         }

@@ -485,12 +485,16 @@
 
   // The page is drawn again after each letter, which can leave the next character in a piece of text of its own.
   var BLOCK_TAGS = /^(?:P|LI|UL|OL|TD|TH|TR|TABLE|DIV|PRE|BLOCKQUOTE|H[1-6]|HR|BR)$/;
-  function nextTextInBlock(node) {
-    var block = node.parentElement;
+  function nextTextInBlock(node, offset) {
+    var block = node.nodeType === 1 ? node : node.parentElement;
     while (block && !BLOCK_TAGS.test(block.tagName)) { block = block.parentElement; }
     if (!block) { return null; }
     var walk = document.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     walk.currentNode = node;
+    if (node.nodeType === 1 && offset > 0) {
+      walk.currentNode = node.childNodes[offset - 1];
+      while (walk.currentNode.lastChild) { walk.currentNode = walk.currentNode.lastChild; }
+    }
     while (walk.nextNode()) {
       var next = walk.currentNode;
       if (next.nodeType === 1) {
@@ -501,21 +505,21 @@
   }
 
   // Caret neighbours for auto-pairing. Null unless the caret is a collapsed
-  // selection sitting in a text node. `after` is at `afterOffset` in `afterNode`.
+  // selection. `after` is at `afterOffset` in `afterNode`. Behind bold, code or
+  // a link the caret is between two nodes, where `before` is empty.
   function caretContext() {
     var sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) { return null; }
     var range = sel.getRangeAt(0);
-    var node = range.startContainer;
-    if (node.nodeType !== 3) { return null; }
-    var text = node.nodeValue || "", afterNode = node, afterOffset = range.startOffset;
-    if (!/[^\u200b]/.test(text.slice(afterOffset))) {
-      afterNode = nextTextInBlock(node);
+    var node = range.startContainer, inText = node.nodeType === 3;
+    var text = inText ? node.nodeValue || "" : "", afterNode = node, afterOffset = range.startOffset;
+    if (!inText || !/[^\u200b]/.test(text.slice(afterOffset))) {
+      afterNode = nextTextInBlock(node, afterOffset);
       afterOffset = afterNode ? afterNode.data.search(/[^\u200b]/) : 0;
     }
     return {
-      sel: sel, node: node, offset: range.startOffset, afterNode: afterNode, afterOffset: afterOffset,
-      before: range.startOffset > 0 ? text.charAt(range.startOffset - 1) : "",
+      sel: sel, node: node, offset: range.startOffset, inText: inText, afterNode: afterNode, afterOffset: afterOffset,
+      before: inText && range.startOffset > 0 ? text.charAt(range.startOffset - 1) : "",
       after: afterNode ? afterNode.data.charAt(afterOffset) : ""
     };
   }
@@ -554,7 +558,7 @@
     }
 
     var close = AUTO_OPEN[e.key];
-    if (close !== undefined) {
+    if (close !== undefined && ctx.inText) {
       // Don't auto-close a quote that's hugging a word (closing quote, not opening).
       if (e.key === '"' && /\w/.test(ctx.before)) { return false; }
       document.execCommand("insertText", false, e.key + close);
@@ -1585,17 +1589,22 @@
   // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways.
   var CELL_BAR = "\ufdd0";
 
-  // The table's own lines are found from the row of dashes: a table can start with no bar, or behind a list's marker.
+  // The table's own lines are found from the row of dashes: a table can start with no bar, or behind a list's marker. It
+  // ends at an empty line, or where another block starts.
   function holdTableBars(text) {
     if (text.indexOf("\\|") < 0) { return text; }
     var lines = text.split("\n"), dashes = /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t\r]*$/;
+    var quotes = function (line) { return /^[ \t>]*/.exec(line)[0].replace(/[ \t]/g, "").length; };
+    var row = function (line, depth) {
+      return quotes(line) === depth && /[^ \t\r>]/.test(line) && !/^[ \t>]*(?:#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|`{3}|~{3})/.test(line);
+    };
     var hold = function (at) {
       lines[at] = lines[at].replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + CELL_BAR; });
     };
     for (var i = 1; i < lines.length; i++) {
-      if (lines[i].indexOf("|") < 0 || !dashes.test(lines[i])) { continue; }
+      if (!/[|:]/.test(lines[i]) || !dashes.test(lines[i])) { continue; }
       hold(i - 1);
-      while (i + 1 < lines.length && /[^ \t\r>]/.test(lines[i + 1])) { hold(++i); }
+      for (var depth = quotes(lines[i]); i + 1 < lines.length && row(lines[i + 1], depth);) { hold(++i); }
     }
     return lines.join("\n");
   }
@@ -1616,85 +1625,120 @@
   }
 
   // Lute draws code that is only indented, but writes it back without its indent, as ordinary words. So each such block
-  // is marked with its indent, goes to Lute as a fenced block with a letter for its language, and is taken out again.
-  var INDENTS = { space: "\ufdd2", tab: "\ufdd3" };
-  var INDENTED = /(<div(?=[^>]* data-type="code-block")[^>]* data-indent="(space|tab)"[^>]*>)(\s*(?:<wbr>)?\s*<pre[^>]* class="[^"]*vditor-ir__marker--pre[^>]*><code[^>]*>)([\s\S]*?)(<\/code><\/pre>)/g;
+  // carries the indent it had, goes to Lute as a fenced block with a letter for its language, and is taken out again.
+  var INDENTED = "\ufdd2";
+  var CODE_TEXT = /(<pre[^>]* class="[^"]*vditor-ir__marker--pre[^>]*>\s*<code[^>]*>)([\s\S]*?)(?=<\/code>)/g;
 
   // Lute reads a code, math or HTML block's own text as HTML twice, which turns a written `&lt;` or `&nbsp;` into the
   // character itself. So each & is written once more.
   function holdBlocks(html) {
-    return fenceIndented(html.replace(/(<pre[^>]* class="[^"]*vditor-ir__marker--pre[^>]*>\s*<code(?![^>]*yaml-front-matter)[^>]*>)([\s\S]*?)(?=<\/code>)/g, function (all, open, code) {
-      return open + code.replace(/&amp;/g, "&amp;amp;");
-    }));
+    return html.replace(CODE_TEXT, function (all, open, code) {
+      return open + (/yaml-front-matter[^>]*>$/.test(open) ? code : code.replace(/&amp;/g, "&amp;amp;"));
+    });
+  }
+
+  function codeLines(html) {
+    return html.replace(/<wbr>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;|&#34;/g, '"').replace(/&#39;/g, "'")
+      .replace(/&nbsp;/g, "\u00a0").replace(/&amp;/g, "&").replace(/\n$/, "").split("\n");
+  }
+
+  // A line without the spaces and tabs around it, or the invisible spaces Lute takes out.
+  function bareWords(line) { return line.replace(/\u200b/g, "").replace(/^[ \t]+|[ \t\r]+$/g, ""); }
+
+  // Where a block's lines are in the file, from line `from` on. An indented block can't come right after a paragraph.
+  function findCode(code, lines, from, indented) {
+    var words = code.map(bareWords);
+    for (var at = from; at + words.length <= lines.length; at++) {
+      if (indented && at && !/^[ \t>]*(?:$|#|`{3}|~{3}|[-*_|<[:]|\d+[.)])/.test(lines[at - 1])) { continue; }
+      var found = words.every(function (word, index) {
+        var line = lines[at + index].replace(/\u200b/g, "").replace(/[ \t]+$/, ""), lead = line.slice(0, line.length - word.length);
+        return line.slice(lead.length) === word && (!indented || /^(?:[ \t>]|[-*+]|\d+[.)])*$/.test(lead));
+      });
+      if (found) { return at; }
+    }
+    return -1;
   }
 
   function keepBlockText(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md, page = engine.VditorIRDOM2HTML;
     engine.Md2VditorIRDOM = function (text) {
-      var html = read.apply(this, arguments), lines = null, from = 0;
-      return html.replace(/(<div data-block="0" data-type="code-block")([^>]*><pre[^>]*><code[^>]*>)([\s\S]*?)(?=<\/code>)/g, function (all, start, rest, code) {
-        lines = lines || text.split(/\r?\n/);
-        var words = code.replace(/<wbr>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;|&#34;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
-        var tab = false, wanted = words.split("\n").filter(function (line) { return line.trim(); });
-        wanted.forEach(function (line, index) {
-          for (var at = from; at < lines.length; at++) {
-            var lead = lines[at].slice(0, lines[at].length - line.length);
-            if (lines[at].slice(lead.length) === line && /^(?:[ \t>]|[-*+]|\d+[.)])*(?: {4}|\t)$/.test(lead)) {
-              from = at + 1;
-              tab = (tab || !index) && /\t$/.test(lead);
-              return;
-            }
-          }
-          tab = false;
-        });
-        return start + ' data-indent="' + (tab ? "tab" : "space") + '"' + rest + code;
+      var html = read.apply(this, arguments), from = 0;
+      if (!/<div data-block="0" data-type="code-block"[^>]*><pre/.test(html)) { return html; }
+      var lines = text.split(/\r?\n/);
+      return html.replace(/(?:(<div data-block="0" data-type="code-block")([^>]*>))?(<pre[^>]* class="[^"]*vditor-ir__marker--pre[^>]*>\s*<code[^>]*>)([\s\S]*?)(?=<\/code>)/g, function (all, start, rest, open, text) {
+        var code = codeLines(text), at = code.some(bareWords) ? findCode(code, lines, from, Boolean(start)) : -1;
+        if (at >= 0) { from = at + code.length; }
+        if (!start) { return all; }
+        var source = at < 0 ? [] : lines.slice(at, from);
+        var plain = function (indent) { return code.every(function (line, index) { return source[index] === (line && indent + line); }); };
+        var indent = at < 0 || plain("    ") ? "space" : plain("\t") ? "tab" : encodeURIComponent(JSON.stringify([code, source]));
+        return start + ' data-indent="' + indent + '"' + rest + open + text;
       });
     };
     engine.SpinVditorIRDOM = function (html) {
-      return redraw.call(this, holdBlocks(html)).replace(/<div(?: data-block="0")? data-type="code-block"[^>]*><span data-type="code-block-open-marker">`+<\/span><span[^>]*data-type="code-block-info"[^>]*>[^<]*[\ufdd2\ufdd3][\s\S]*?<span data-type="code-block-close-marker">`+<\/span>/g, function (block) {
-        var kind = block.indexOf(INDENTS.tab) >= 0 ? "tab" : "space";
-        return block.replace(/<span data-type="code-block-(?:open|close)-marker">`+<\/span>|<span[^>]*data-type="code-block-info"[^>]*>[^<]*<\/span>| class="language-[\ufdd2\ufdd3][^"]*"/g, "")
-          .replace(' data-type="code-block"', ' data-type="code-block" data-indent="' + kind + '"');
+      var blocks = [];
+      return redraw.call(this, holdBlocks(fenceIndented(html, blocks))).replace(/<div(?: data-block="0")? data-type="code-block"[^>]*><span data-type="code-block-open-marker">`+<\/span><span[^>]*data-type="code-block-info"[^>]*>[^<]*\ufdd2(\d+)[\s\S]*?<span data-type="code-block-close-marker">`+<\/span>/g, function (drawn, index) {
+        return drawn.replace(/<span data-type="code-block-(?:open|close)-marker">`+<\/span>|<span[^>]*data-type="code-block-info"[^>]*>[^<]*<\/span>| class="language-\ufdd2[^"]*"/g, "")
+          .replace(' data-type="code-block"', ' data-type="code-block" data-indent="' + blocks[index].indent + '"')
+          .replace(CODE_TEXT, function (all, open) { return open + blocks[index].code; });
       });
     };
     engine.VditorIRDOM2Md = function (html) {
-      return indentAgain(write.call(this, holdBlocks(html)));
+      var blocks = [];
+      return indentAgain(write.call(this, holdBlocks(fenceIndented(html, blocks, true))), blocks);
     };
     engine.VditorIRDOM2HTML = function (html) {
-      return page.call(this, holdBlocks(html)).replace(/ class="language-[\ufdd2\ufdd3][^"]*"/g, "");
+      return page.call(this, holdBlocks(fenceIndented(html, []))).replace(/ class="language-\ufdd2[^"]*"/g, "");
     };
   }
 
-  function fenceIndented(html) {
+  // `blocks` gets each block's indent and text. `away` leaves the text itself out of what Lute sees.
+  function fenceIndented(html, blocks, away) {
     if (html.indexOf("data-indent=") < 0) { return html; }
-    return html.replace(INDENTED, function (all, start, kind, open, code, end, at) {
+    return html.replace(/(<div(?=[^>]* data-type="code-block")[^>]* data-indent="([^"]*)"[^>]*>)(\s*(?:<wbr>)?\s*<pre[^>]* class="[^"]*vditor-ir__marker--pre[^>]*><code[^>]*>)([\s\S]*?)(<\/code><\/pre>)/g, function (all, start, indent, open, code, end, at) {
       var longest = (code.match(/`+/g) || []).reduce(function (most, run) { return Math.max(most, run.length); }, 2), fence = "`".repeat(longest + 1);
       // Right behind a list, an indent would make it part of the list.
-      var name = /<\/[ou]l>\s*$/.test(html.slice(Math.max(0, at - 20), at)) ? "" : INDENTS[kind];
+      var stays = !/<\/[ou]l>\s*$/.test(html.slice(Math.max(0, at - 20), at));
+      var name = stays ? INDENTED + (blocks.push({ indent: indent, code: code }) - 1) : "";
       return start + '<span data-type="code-block-open-marker">' + fence + '</span><span class="vditor-ir__marker vditor-ir__marker--info" data-type="code-block-info">\u200b' + name + "</span>" +
-        open + code + end + '<span data-type="code-block-close-marker">' + fence + "</span>";
+        open + (stays && away ? "x\n" : code) + end + '<span data-type="code-block-close-marker">' + fence + "</span>";
     });
   }
 
-  function indentAgain(text) {
-    if (!/[\ufdd2\ufdd3]/.test(text)) { return text; }
-    var lines = text.split("\n"), out = [];
-    for (var i = 0; i < lines.length; i++) {
-      var fence = /^(.*?)(`{3,})([\ufdd2\ufdd3])\s*$/.exec(lines[i]), end = i + 1, close = null;
-      while (fence && end < lines.length && !((close = /^([ \t>]*)(`+)\s*$/.exec(lines[end])) && close[2] === fence[2])) { end++; }
-      if (!fence || end === lines.length) { out.push(lines[i]); continue; }
-      // Behind a list's or a quote's own spaces, a tab isn't wide enough.
-      var indent = fence[3] === INDENTS.tab && !close[1] ? "\t" : "    ", start = fence[1], code = lines.slice(i + 1, end);
-      while (code.length && !code[0].slice(close[1].length).trim()) { code.shift(); }
-      while (code.length && !code[code.length - 1].slice(close[1].length).trim()) { code.pop(); }
-      code.forEach(function (line, index) {
-        var words = line.slice(close[1].length);
-        out.push(words.trim() ? (index ? close[1] : start) + indent + words : line);
-      });
-      if (!code.length && start.trim()) { out.push(start); }
-      i = end;
+  function indentAgain(text, blocks) {
+    if (!blocks.length) { return text; }
+    return text.replace(/^(.*?)`{3,}\ufdd2(\d+)[ \t]*\n([ \t>]*)x\n[ \t>]*`{3,}[ \t]*$/gm, function (all, start, index, inside, at) {
+      var code = indentedLines(blocks[index], start, inside);
+      // Lute puts nothing between a link's address and what follows, which would then be the link's title.
+      var link = /(?:^|\n)[ \t>]*\[[^\n]*\]:[^\n]*\n$/.test(text.slice(Math.max(0, at - 2000), at));
+      return (link ? inside.trimEnd() + "\n" : "") + (code.length ? code.join("\n") : start.trimEnd());
+    });
+  }
+
+  // The block's lines for the file: as they were there, unless they were edited or the block has moved.
+  function indentedLines(block, start, inside) {
+    var code = codeLines(block.code), was = /^(?:space|tab)$/.test(block.indent) ? null : JSON.parse(decodeURIComponent(block.indent));
+    var same = 0, end = 0;
+    if (was) {
+      while (same < code.length && code[same] === was[0][same]) { same++; }
+      while (end < code.length - same && end < was[0].length - same && code[code.length - 1 - end] === was[0][was[0].length - 1 - end]) { end++; }
     }
-    return out.join("\n");
+    var width = function (lead) {
+      return lead.split("").reduce(function (at, letter) { return letter === "\t" ? at + 4 - at % 4 : at + 1; }, 0);
+    };
+    var bare = function (lead) { return lead.replace(/[ \t]/g, ""); };
+    // Behind a list's or a quote's own spaces, a tab isn't wide enough.
+    var tab = !inside && (was ? /^\t/.test(was[1][0]) : block.indent === "tab");
+    var blank = code.map(function (line) { return !bareWords(line); }), first = blank.indexOf(false), last = blank.lastIndexOf(false);
+    return code.map(function (line, index) {
+      var before = index === first ? start : inside, ownIndent = /^[ \t]*/.exec(line)[0];
+      var source = !was ? null : index < same ? was[1][index] : index >= code.length - end ? was[1][was[1].length - code.length + index] : null;
+      if (source !== null && blank[index]) { if (bare(source) === bare(before)) { return source; } } else if (source !== null) {
+        var shown = source.replace(/\u200b/g, "").replace(/[ \t]+$/, ""), lead = shown.slice(0, shown.length - bareWords(line).length);
+        if (bare(lead) === bare(before) && width(lead) === width(before + "    " + ownIndent)) { return source; }
+      }
+      return blank[index] ? before.trimEnd() : before + (tab ? "\t" : "    ") + line;
+    }).slice(first, last + 1);
   }
 
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
