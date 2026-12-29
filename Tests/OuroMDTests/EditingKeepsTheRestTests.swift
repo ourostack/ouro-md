@@ -203,7 +203,11 @@ final class EditingKeepsTheRestTests: XCTestCase {
             ("- [ ] one\n- [x] two\n", "one"),
             ("1. aa\n1. bb\n1. cc\n", "bb"),
             ("- a1\n    - b1\n        - c1\n- d1\n", "b1"),
-            ("alpha  \nbeta\n\nend\n", "alpha")
+            ("alpha  \nbeta\n\nend\n", "alpha"),
+            ("alpha\\\nbeta\n\n> q\n>> r\n", "alpha"),
+            ("See [a][l]\n\n> quo\n>\n> [l]: https://e.com \"T\"\n", "quo"),
+            ("W[^n]\n\n> quo\n>\n> [^n]: note\n\nend\n", "note"),
+            ("[1]: u\nbody\n\nend\n", "body")
         ]
         for (text, word) in cases {
             try await open(text)
@@ -215,6 +219,47 @@ final class EditingKeepsTheRestTests: XCTestCase {
                 XCTAssertEqual(now, typed)
                 place = try XCTUnwrap(typed.range(of: target + letter))
             }
+        }
+    }
+
+    func testReplaceAllAndAnAssistantsEditChangeOnlyTheirWords() async throws {
+        let text = "[l]: https://e.com \"T\"\n\nalpha\\\nbeta\n\n- [ ] q\n\n|a|b|\n|-|-|\n|c|end|\n"
+        try await open(text)
+        for words in ["beta", "end"] {
+            let edited = text.replacingOccurrences(of: words, with: words + "X")
+            _ = try await web.callAsyncJavaScript("window.ouro.replaceAll(words, words + 'X', {})", arguments: ["words": words], contentWorld: .page)
+            let replaced = try await saved()
+            XCTAssertEqual(replaced, edited)
+            _ = try await web.callAsyncJavaScript("window.ouro.replaceAll(words + 'X', words, {})", arguments: ["words": words], contentWorld: .page)
+        }
+        let edited = text.replacingOccurrences(of: "beta", with: "gamma")
+        _ = try await web.callAsyncJavaScript("window.ouro.applyEdit(text)", arguments: ["text": edited], contentWorld: .page)
+        let assisted = try await saved()
+        XCTAssertEqual(assisted, edited)
+        _ = try await web.evaluateJavaScript("window.ouro.undo()")
+        let undone = try await saved()
+        XCTAssertEqual(undone, text)
+    }
+
+    /// Source mode puts a blank line of its own above some lines, and shows two blank lines as one.
+    func testSourceModeSavesAnEditedLineOnce() async throws {
+        model.setMode("sv")
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript("window.__ouroEditor.vditor.currentMode") as? String == "sv" { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        for text in ["# Head\nbody\n\n\nend\n", "Buy:\r\n- body\r\n\r\n\r\n- milk\r\n"] {
+            try await open(text)
+            _ = try await web.callAsyncJavaScript("""
+            const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+            while (walk.nextNode() && !walk.currentNode.data.includes('body')) {}
+            side.focus();
+            getSelection().collapse(walk.currentNode, walk.currentNode.data.indexOf('body') + 4);
+            document.execCommand('insertText', false, 'X');
+            await new Promise(done => setTimeout(done, 100));
+            """, contentWorld: .page)
+            let now = try await saved()
+            XCTAssertEqual(now, text.replacingOccurrences(of: "body", with: "bodyX"))
         }
     }
 }

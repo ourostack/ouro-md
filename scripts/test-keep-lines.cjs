@@ -163,6 +163,26 @@ test("several addresses each go back to their own place, and the first of two al
   }
 });
 
+test("an address or footnote stays in its quote or list, once, with its latest text", () => {
+  const cases = [
+    // The file, what Vditor writes after the edit, and what's saved.
+    ["See [a][l]\n\n> quo\n>\n> [l]: u \"T\"\n", "SeeQ [a][l]\n\n> quo\n\n[l]: u \"T\"\n", ["See", "SeeQ"]],
+    ["See [a][l]\n\n> quo\n>\n> [l]: u \"T\"\n", "See [a][l]\n\n> quoQ\n\n[l]: u \"T\"\n[l]: u \"T\"\n", ["quo", "quoQ"]],
+    ["- one\n\n  [l]: u\n- two\n\nend [a][l]\n", "- one\n- twoQ\n\nend [a][l]\n\n[l]: u\n[l]: u\n", ["two", "twoQ"]],
+    ["W[^n]\n\n> quo\n>\n> [^n]: note\n\nend\n", "W[^n]\n\n> quo\n\nend\n\n[^n]: noteQ\n    \n[^n]: note\n", ["note", "noteQ"]],
+    ["W[^n]\n\n> quo\n>\n> [^n]: note\n", "W[^n]\n\n> quo\n\n[^n]: noteQ\n    \n[^n]: note\n", ["note", "noteQ"]],
+  ];
+  for (const [file, now, [from, to]] of cases) { assert.equal(create(file, written(file), write)(now), file.replace(from, to)); }
+});
+
+test("addresses and footnotes keep their order, and one right above a line stays above it", () => {
+  const both = "[^n]: note\n\n[l]: u\n";
+  assert.equal(create(both, written(both), write)("[l]: u\n[^n]: noteQ\n"), both.replace("note", "noteQ"));
+  const above = "[1]: u\nbody\n\nend\n";
+  assert.equal(create(above, written(above), write)("bodyQ\n\nend\n\n[1]: u\n"), above.replace("body", "bodyQ"));
+  assert.equal(create(above, written(above), write)("body\n\nendQ\n\n[1]: u\n"), above.replace("end", "endQ"));
+});
+
 test("text that only looks like an address isn't one", () => {
   for (const example of ["<pre>\n[1]: https://e.com\n</pre>", "<!--\n[1]: https://old.com\n-->", "$$\n[1]: a\n$$", "text\n[1]: https://e.com"]) {
     for (const end of ["Last\n\n[1]: https://e.com\n", "[1]: https://e.com\n\nLast\n"]) {
@@ -203,7 +223,29 @@ test("Source mode changes only the lines typed on", () => {
   const file = "alpha\r\n\r\n\r\nbeta\r\n\r\n| a|b |\r\n|-|-|\r\n";
   const keep = create(file, "alpha\n\nbeta\n\n| a|b |\n|-|-|\n\n");
   assert.equal(keep("alphaQ\n\nbeta\n\n| a|b |\n|-|-|\n\n"), file.replace("alpha", "alphaQ"));
+  assert.equal(keep("alpha\n\n| a|b |\n|-|-|\n\n"), file.replace("beta\r\n\r\n", ""));
   assert.equal(keep("alpha\n\nbeta\n\n| a |b |\n|-|-|\n\n"), file.replace("| a|", "| a |"));
+});
+
+test("Source mode never doubles an edited line or brings a deleted one back", () => {
+  // Vditor puts a blank line of its own between these and the block below, and takes one of two away.
+  for (const [top, middle] of [["# Head", "body"], ["Buy:", "- eggs"], ["---\nt: x\n---", "alpha"], ["- one", "body"]]) {
+    for (let blanks = 1; blanks < 4; blanks++) {
+      for (const end of ["\nend\n", ""]) {
+        for (const line of ["\n", "\r\n"]) {
+          const text = (body) => top + "\n" + body + "\n".repeat(blanks) + end;
+          const base = (body) => top + "\n\n" + body + (end ? "\n\nend\n\n" : "\n\n");
+          const file = text(middle).replace(/\n/g, line), keep = create(file, base(middle));
+          assert.equal(keep(base(middle)), file);
+          assert.equal(keep(base(middle + "Q")), file.replace(middle, middle + "Q"));
+          assert.equal(keep(base("new words")), file.replace(middle, "new words"));
+          if (!end) { continue; }
+          const without = keep(top + "\n\nend\n\n");
+          assert.ok(!without.includes(middle) && /\r?\n\r?\nend\r?\n$/.test(without), JSON.stringify(without));
+        }
+      }
+    }
+  }
 });
 
 test("Windows line ends stay, on the edited line too", () => {

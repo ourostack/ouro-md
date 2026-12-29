@@ -1622,6 +1622,12 @@
 
   function keepHiddenText(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
+    // Lute joins the two lines of a line break into one word when a list or quote is in the same document.
+    engine.VditorIRDOM2Md = function (html) {
+      return write.call(this, html.replace(/<br\s*\/?>(?=(?:<wbr>)?(?:[^<\s]|<(?:span|strong|em|a|code|s|del|img)\b))/gi, function (tag, at) {
+        return html.lastIndexOf("<td", at) > html.lastIndexOf("</td", at) || html.lastIndexOf("<th", at) > html.lastIndexOf("</th", at) ? tag : "\n";
+      }));
+    };
     engine.Md2VditorIRDOM = function (text) { return withHiddenText(read.apply(this, arguments), function () { return text; }); };
     engine.SpinVditorIRDOM = function (html) {
       var lute = this;
@@ -2035,11 +2041,11 @@
   // The normal view writes the document its own way: tables padded, and without the spaces in front of a line, a
   // reference's title and more. So take only the edited lines from it, and the others from the text it was given.
   // `state.value` won't do: typing puts the normal view's own version there.
-  var keeper = null, sourceBase = null, drawn = null;
+  var keeper = null, sourceBase = null, drawn = null, beforeEdit = null;
   function show(text, clearStack) {
     // Drawing a long document can take seconds, so the first save uses what's drawn here.
     var lute = vditor.vditor.lute, own = Object.prototype.hasOwnProperty.call(lute, "Md2VditorIRDOM"), draw = lute.Md2VditorIRDOM;
-    drawn = null;
+    drawn = beforeEdit = null;
     lute.Md2VditorIRDOM = function (markdown) {
       var html = draw.apply(this, arguments);
       if (markdown === text) { drawn = { text: text, html: html }; }
@@ -2055,6 +2061,8 @@
   function fileText(now) {
     var isSource = vditor.vditor.currentMode !== "ir";
     if (now === state.given) { return now; }
+    // An undo that takes back an assistant's edit brings back the text that was there.
+    if (beforeEdit && now === beforeEdit.now) { return beforeEdit.text; }
     try {
       if (!keeper || keeper.given !== state.given || keeper.isSource !== isSource) {
         var base = isSource ? sourceBase : normalViewText(state.given);
@@ -3759,7 +3767,10 @@
       try {
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; if (undo) { undo.addToUndoStack(inner); } }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
+      var old = null;
+      try { old = { now: editorText() }; old.text = fileText(old.now); } catch (e) { old = null; }
       show(next, false);
+      beforeEdit = old;
       try {
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; }
         if (undo && typeof undo.addToUndoStack === "function") { undo.addToUndoStack(inner); }
@@ -4039,14 +4050,15 @@
     if (!query || !vditor || !state.editable) { return 0; }
     var re = buildSearchRegex(query, opts, all);
     if (!re) { return 0; }
-    var md = vditor.getValue();
+    // The engine's own text can lack a line break, and has link addresses in other places.
+    var md = fileText(editorText());
     var count = 0;
     var out = md.replace(re, function () { count++; return replacement; });
     if (count > 0 && out !== md) {
       var scroller = pageScroller();
       var y = scroller ? scroller.scrollTop : 0;
-      state.value = out;
-      if (ready) { vditor.setValue(out, true); }
+      state.value = state.given = out;
+      if (ready) { show(out, true); }
       setDirty(true);
       postCount(out);
       requestAnimationFrame(function () { if (scroller) { scroller.scrollTop = y; } });
