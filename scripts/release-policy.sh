@@ -639,6 +639,21 @@ freshness_mode() {
   latest_version="$(strip_v "$latest_tag")"
 
   if semver_lt "$version" "$latest_version"; then
+    if [[ "$mode" == "main" ]]; then
+      local release_sha shallow ancestry_status
+      release_sha="$(git rev-parse --verify --quiet "refs/tags/${latest_tag}^{commit}")" \
+        || fail "could not resolve latest release tag $latest_tag to a commit"
+      shallow="$(git rev-parse --is-shallow-repository)" \
+        || fail "could not determine whether release history is shallow"
+      [[ "$shallow" == "false" ]] || fail "cannot check release ancestry with shallow history"
+      if git merge-base --is-ancestor HEAD "$release_sha"; then
+        echo "release freshness: latest release $latest_tag already contains this commit"
+        return 0
+      else
+        ancestry_status=$?
+        [[ "$ancestry_status" == "1" ]] || fail "could not check ancestry of latest release $latest_tag"
+      fi
+    fi
     fail "source version $version is older than latest published release $latest_tag"
   fi
 
