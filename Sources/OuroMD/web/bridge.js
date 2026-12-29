@@ -1620,7 +1620,15 @@
   var INDENTS = { space: "\ufdd2", tab: "\ufdd3" };
   var INDENTED = /(<div(?=[^>]* data-type="code-block")[^>]* data-indent="(space|tab)"[^>]*>)(\s*(?:<wbr>)?\s*<pre[^>]* class="[^"]*vditor-ir__marker--pre[^>]*><code[^>]*>)([\s\S]*?)(<\/code><\/pre>)/g;
 
-  function keepIndentedCode(engine) {
+  // Lute reads a code, math or HTML block's own text as HTML twice, which turns a written `&lt;` or `&nbsp;` into the
+  // character itself. So each & is written once more.
+  function holdBlocks(html) {
+    return fenceIndented(html.replace(/(<pre[^>]* class="[^"]*vditor-ir__marker--pre[^>]*>\s*<code(?![^>]*yaml-front-matter)[^>]*>)([\s\S]*?)(?=<\/code>)/g, function (all, open, code) {
+      return open + code.replace(/&amp;/g, "&amp;amp;");
+    }));
+  }
+
+  function keepBlockText(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md, page = engine.VditorIRDOM2HTML;
     engine.Md2VditorIRDOM = function (text) {
       var html = read.apply(this, arguments), lines = null, from = 0;
@@ -1643,18 +1651,17 @@
       });
     };
     engine.SpinVditorIRDOM = function (html) {
-      return redraw.call(this, fenceIndented(html)).replace(/<div(?: data-block="0")? data-type="code-block"[^>]*><span data-type="code-block-open-marker">`+<\/span><span[^>]*data-type="code-block-info"[^>]*>[^<]*[\ufdd2\ufdd3][\s\S]*?<span data-type="code-block-close-marker">`+<\/span>/g, function (block) {
+      return redraw.call(this, holdBlocks(html)).replace(/<div(?: data-block="0")? data-type="code-block"[^>]*><span data-type="code-block-open-marker">`+<\/span><span[^>]*data-type="code-block-info"[^>]*>[^<]*[\ufdd2\ufdd3][\s\S]*?<span data-type="code-block-close-marker">`+<\/span>/g, function (block) {
         var kind = block.indexOf(INDENTS.tab) >= 0 ? "tab" : "space";
         return block.replace(/<span data-type="code-block-(?:open|close)-marker">`+<\/span>|<span[^>]*data-type="code-block-info"[^>]*>[^<]*<\/span>| class="language-[\ufdd2\ufdd3][^"]*"/g, "")
           .replace(' data-type="code-block"', ' data-type="code-block" data-indent="' + kind + '"');
       });
     };
     engine.VditorIRDOM2Md = function (html) {
-      var held = fenceIndented(html), text = write.call(this, held);
-      return held === html ? text : indentAgain(text);
+      return indentAgain(write.call(this, holdBlocks(html)));
     };
     engine.VditorIRDOM2HTML = function (html) {
-      return page.call(this, fenceIndented(html)).replace(/ class="language-[\ufdd2\ufdd3][^"]*"/g, "");
+      return page.call(this, holdBlocks(html)).replace(/ class="language-[\ufdd2\ufdd3][^"]*"/g, "");
     };
   }
 
@@ -1670,6 +1677,7 @@
   }
 
   function indentAgain(text) {
+    if (!/[\ufdd2\ufdd3]/.test(text)) { return text; }
     var lines = text.split("\n"), out = [];
     for (var i = 0; i < lines.length; i++) {
       var fence = /^(.*?)(`{3,})([\ufdd2\ufdd3])\s*$/.exec(lines[i]), end = i + 1, close = null;
@@ -2010,7 +2018,7 @@
         ready = true;
         keepPicturesOutOf(window.Lute);
         keepPastedBars(vditor.vditor.lute);
-        if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); keepIndentedCode(vditor.vditor.lute); }
+        if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); keepBlockText(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
         if (state.mode === "sv" || holdTableBars(state.value) !== state.value ||
             document.querySelector('#editor .vditor-ir [data-type="code-block"] > .vditor-ir__marker--pre:first-child')) {

@@ -1,0 +1,123 @@
+import AppKit
+import SwiftUI
+import WebKit
+import XCTest
+@testable import OuroMD
+
+/// Typing in the normal view changed text elsewhere in the file, or added to what was typed (ourostack/ouro-md#428, #429, #431).
+@MainActor
+final class NormalViewKeepsTextTests: XCTestCase {
+    private var model: AppModel!
+    private var window: NSWindow!
+    private var web: WKWebView!
+
+    override func setUp() async throws {
+        model = AppModel()
+        model.setMode("ir")
+        let host = NSHostingView(rootView: EditorWebView(model: model, headerInset: 52))
+        window = NonActivatingHeadlessHostWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+                                                 styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderFront(nil)
+        func editor(in view: NSView) -> WKWebView? {
+            (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
+        web = try XCTUnwrap(editor(in: host))
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
+    }
+
+    override func tearDown() async throws {
+        model?.teardown()
+        window?.close()
+    }
+
+    /// Types after `words`, with `⌫` for Backspace, and gives the whole file back.
+    private func typing(_ keys: String, after words: String, in text: String) async throws -> String {
+        let result = try await web.callAsyncJavaScript("""
+        const editor = window.__ouroEditor, pause = ms => new Promise(done => setTimeout(done, ms));
+        editor.setValue(text, true);
+        const page = document.querySelector('.vditor-ir .vditor-reset'), walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+        let node;
+        while (!node && walk.nextNode()) if (walk.currentNode.data.includes(words)) node = walk.currentNode;
+        if (!node) return 'not found: ' + words;
+        node.parentElement.closest('.vditor-ir__node')?.classList.add('vditor-ir__node--expand');
+        page.focus();
+        getSelection().collapse(node, node.data.indexOf(words) + words.length);
+        for (const typed of keys) {
+          const key = typed === '⌫' ? 'Backspace' : typed;
+          const at = getSelection().anchorNode, target = at.nodeType === 1 ? at : at.parentElement;
+          if (target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))) {
+            if (key === 'Backspace') { document.execCommand('delete'); } else { document.execCommand('insertText', false, key); }
+          }
+          await pause(10);
+        }
+        return editor.getValue();
+        """, arguments: ["text": text, "words": words, "keys": keys], contentWorld: .page) as? String
+        return try XCTUnwrap(result)
+    }
+
+    func testCodeAndHTMLBlocksKeepTheirText() async throws {
+        let text = """
+        First.
+
+            code four
+              code &lt;five&gt; <i>
+
+            after a gap
+
+        Middle.
+
+        \tcode tab
+        \t\tdeeper
+
+        > Quoted.
+        >
+        >     quoted code
+
+        - item
+
+              list code
+        - next
+
+        ```html
+        <p>&nbsp;fenced</p>
+        ```
+
+        <p>&copy; words</p>
+
+        $$
+        a &lt; b
+        $$
+
+        Last.
+
+        """
+        for words in ["First.", "code four", "code tab", "quoted code", "list code"] {
+            let result = try await typing("X", after: words, in: text)
+            XCTAssertEqual(result, text.replacingOccurrences(of: words, with: words + "X"))
+        }
+    }
+
+    func testTablesKeepTheSpaceBeforeAnEscapedBar() async throws {
+        for table in ["a \\| b | c\n--- | ---\nd | e", "- | a \\| b | c |\n  | --- | --- |\n  | d | e |"] {
+            let result = try await typing("X", after: "First.", in: "First.\n\n\(table)\n")
+            XCTAssertTrue(result.contains("| a \\| b | c |"), result)
+        }
+    }
+
+    func testTypingAClosingBracketStepsOverTheAddedOne() async throws {
+        for typed in [" (aside) more", " [link](a.b) more", " \"aside\" more", " [a (b) c] more"] {
+            let result = try await typing(typed, after: "First.", in: "First.\n\nLast.\n")
+            XCTAssertEqual(result, "First.\(typed)\n\nLast.\n")
+        }
+        let emptied = try await typing(" (a⌫⌫x", after: "First.", in: "First.\n\nLast.\n")
+        XCTAssertEqual(emptied, "First. x\n\nLast.\n")
+        // The bracket on the next line belongs to something else.
+        let nextLine = try await typing(")", after: "First.", in: "First.\n) next\n")
+        XCTAssertEqual(nextLine, "First.)\n) next\n")
+    }
+}
