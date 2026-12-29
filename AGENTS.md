@@ -8,6 +8,8 @@
 
 **[Interfaces follow Ouro UI](https://github.com/ourostack/.github/blob/main/agents/interfaces-follow-ouro-ui.md).** Every screen a person uses is built from Ouro HX, every door an agent uses is declared once with `ouro-actions` and checked by the Ouro AX X-ray in CI, Ouro is taken from its release tags (never copied by hand) and kept within a day of them, and what Ouro lacks is fixed in Ouro first.
 
+**[Privacy notices and terms](https://github.com/ourostack/.github/blob/main/agents/privacy-and-terms.md).** Read it before you write or change a policy: lasting promises and kinds of data, short, and never more privacy than there is, so people rarely have to hear that it changed.
+
 <!-- ouro-ui:bar -->
 **The bar, for people and agents alike** ([design craft](https://ui.ouroboros.bot/docs/design-craft/#the-bar)): would the people who made the Mac and the iPhone ship it? Whenever you scope or design something a person or an agent meets (a screen, a menu, a setting, a command, an action, a tool, a line of output):
 
