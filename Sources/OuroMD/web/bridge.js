@@ -3768,8 +3768,14 @@
 
   // An underscore counts as part of the word beside it, so italic text written with underscores would bring them along.
   function withoutMarks(word, node) {
-    var block = node.parentElement.closest("[data-block]");
-    if (!block || node.parentElement.closest(".vditor-ir__marker")) { return word; }
+    var block = node.parentElement.closest("[data-block]"), own = node.parentElement.closest(".vditor-ir__marker");
+    // The source of a code block is inside a mark too, and has words of its own.
+    if (!block || (own && own.matches(".vditor-ir__marker--pre"))) { return word; }
+    if (own) {
+      if (word.comparePoint(own, 0) >= 0) { word.setStart(own, 0); }
+      if (word.comparePoint(own, own.childNodes.length) <= 0) { word.setEnd(own, own.childNodes.length); }
+      return word;
+    }
     block.querySelectorAll(".vditor-ir__marker").forEach(function (mark) {
       if (!mark.getBoundingClientRect().width || !word.intersectsNode(mark)) { return; }
       if (mark.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) { word.setStartAfter(mark); } else { word.setEndBefore(mark); }

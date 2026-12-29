@@ -16,7 +16,7 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
     override func setUp() async throws {
         file = FileManager.default.temporaryDirectory.appendingPathComponent("double-click-\(UUID().uuidString).md")
         let filler = (1...60).map { "Further \($0).\n" }.joined(separator: "\n")
-        try "Some ~~loud words~~ here, then **one two three** and plain ends.\n\nThen **mmmmmmmm i** too.\n\nAnd _soft hush_ now.\n\n\(filler)".write(to: file, atomically: true, encoding: .utf8)
+        try "Some ~~loud words~~ here, then **one two three** and plain ends.\n\nThen **mmmmmmmm i** too.\n\nAnd _soft hush_ now.\n\nThen _calm_ too.\n\n\(filler)".write(to: file, atomically: true, encoding: .utf8)
         model = AppModel()
         model.autoSaveEnabled = false
         model.setMode("ir")
@@ -51,7 +51,7 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
 
     /// Presses twice on the middle of `letter` in `word`, with the cursor first in `from`, and drags on to `through`.
     /// `hold` leaves the button down. Returns what the page selected, or nil when it left the second press to WebKit.
-    private func doubleClick(_ word: String, letter: Int, from: String, through: String? = nil, hold: Bool = false) async throws -> String? {
+    private func doubleClick(_ word: String, letter: Int, from: String, through: String? = nil, throughMarkAfter: Bool = false, hold: Bool = false) async throws -> String? {
         let result = try await web.callAsyncJavaScript("""
         const page = document.querySelector('.vditor-ir .vditor-reset');
         const find = text => {
@@ -79,10 +79,14 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
         const once = getSelection().toString();
         if (hold) return once;
         if (through) send('mousemove', middle(through, 1), 0, 1);
+        if (markAfter) {
+          const mark = [...node.parentElement.closest('.vditor-ir__node').querySelectorAll('.vditor-ir__marker')].pop().getBoundingClientRect();
+          send('mousemove', [mark.left + mark.width / 2, mark.top + mark.height / 2], 0, 1);
+        }
         send('mouseup', point, 2);
         send('click', point, 2);
-        return through ? once + ' > ' + getSelection().toString() : getSelection().toString();
-        """, arguments: ["word": word, "letter": letter, "from": from, "through": through ?? NSNull(), "hold": hold], contentWorld: .page)
+        return through || markAfter ? once + ' > ' + getSelection().toString() : getSelection().toString();
+        """, arguments: ["word": word, "letter": letter, "from": from, "through": through ?? NSNull(), "markAfter": throughMarkAfter, "hold": hold], contentWorld: .page)
         return result as? String
     }
 
@@ -100,6 +104,8 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
         XCTAssertEqual(first, "soft")
         let last = try await doubleClick("hush", letter: 2, from: "plain")
         XCTAssertEqual(last, "hush")
+        let ontoTheMark = try await doubleClick("calm", letter: 1, from: "plain", throughMarkAfter: true)
+        XCTAssertEqual(ontoTheMark, "calm > calm_")
     }
 
     func testDraggingToTheBottomEdgeScrollsWhileThePointerMoves() async throws {
