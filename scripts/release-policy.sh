@@ -768,6 +768,33 @@ SH
       || { cat "$tmp/log" >&2; fail "needs-version selftest: the pull request check must say who raises the version"; }
     printf '[{"tagName":"v999.0.0","isDraft":false,"isPrerelease":false}]\n' > "$tmp/releases.json"
     if pr_check; then fail "needs-version selftest: a pull request older than the release must fail"; fi
+
+    main_check() { PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode main --repo ourostack/ouro-md >"$tmp/log" 2>&1; }
+    older="$(git rev-parse HEAD)"
+    git -c user.name=selftest -c user.email=selftest@example.test -c commit.gpgsign=false commit -q --allow-empty -m "later release"
+    git -c user.name=selftest -c user.email=selftest@example.test tag -a v999.0.0 -m "later release"
+    git checkout -q --detach "$older"
+    main_check || { cat "$tmp/log" >&2; fail "needs-version selftest: a commit contained in a newer release must pass"; }
+    if pr_check; then fail "needs-version selftest: a pull request contained in a newer release must still fail"; fi
+
+    git checkout -q --detach v999.0.0
+    git -c user.name=selftest -c user.email=selftest@example.test -c commit.gpgsign=false commit -q --allow-empty -m "after release"
+    if main_check; then fail "needs-version selftest: an older version after the release must fail"; fi
+    grep -q 'source version .* is older than latest published release' "$tmp/log" \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: expected an older-version error"; }
+
+    git tag -d v999.0.0 >/dev/null
+    if main_check; then fail "needs-version selftest: a missing release tag must fail"; fi
+    grep -q 'could not resolve latest release tag' "$tmp/log" \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: expected a missing-tag error"; }
+
+    git tag v999.0.0 HEAD^
+    git clone -q --depth 1 --branch v999.0.0 "file://$tmp/repo" "$tmp/shallow"
+    if (cd "$tmp/shallow" && main_check); then fail "needs-version selftest: shallow release history must fail"; fi
+    grep -q 'shallow' "$tmp/log" \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: expected a shallow-history error"; }
+
+    git checkout -q --detach "$older"
     printf '[{"tagName":"v%s","isDraft":false,"isPrerelease":false}]\n' "$version" > "$tmp/releases.json"
 
     # The bump that Next version makes settles it.
