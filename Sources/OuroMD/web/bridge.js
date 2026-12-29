@@ -1644,6 +1644,8 @@
 
   var SOURCE_CURSOR = "\u2038";   // Lute's mark for the cursor, which it returns as <wbr>
   var SOURCE_NEWLINE = '<span data-type="newline"><br /><span style="display: none">\n</span></span>';
+  // The same line end, but not one Vditor would split the text at.
+  var SOURCE_NEWLINE_KEPT = SOURCE_NEWLINE.replace('"newline"', '"newline" data-kept=""');
 
   function escapeSource(text) {
     return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(SOURCE_CURSOR, "<wbr>");
@@ -1804,8 +1806,8 @@
     // Whether these blank lines go in as given, because Lute drew other ones.
     function keepsBlanks(given, extra, closing, last, to) {
       if (!given.length || closing) { return false; }
-      // At the end Lute's line ends are the ones Vditor counts on, so only a line of spaces needs putting back.
-      if (last) { return given.some(function (line) { return line; }); }
+      // At the end Lute's line ends are the ones Vditor counts on, so only lines of spaces are put right.
+      if (last) { return given.concat(extra.map(function (piece) { return piece.text; })).some(function (line) { return line; }); }
       // Return in an open code block leaves an empty line beside the cursor that isn't the document's.
       var isCursor = function (line) { return /^[ \t]*\u2038[ \t]*$/.test(line); };
       if (open && from && (isCursor(lines[from - 1]) || (isCursor(lines[to]) && /^[\s>]*(?:`{3}|~{3}|\$\$)/.test(lines[from - 1])))) { return false; }
@@ -1828,8 +1830,13 @@
           for (var end = extra.length; end && extra[end - 1].blank; end--) { put(""); }
         }
       } else if (keepsBlanks(given, extra, closing, last, match.line)) {
-        // Vditor splits the text into blocks at Lute's separators.
-        given.forEach(function (line, i) { put(plainLine(line), extra[i] && extra[i].before); });
+        // Vditor redraws one of its blocks at a time, so a list or its code mustn't be split where Lute's lines wouldn't be.
+        var splits = extra.some(function (piece, i) {
+          var after = drawn[next + i + 1];
+          return !piece.html && piece.before === SOURCE_NEWLINE && after && after.before === SOURCE_NEWLINE;
+        });
+        given.forEach(function (line, i) { put(plainLine(line), splits ? extra[i] && extra[i].before : SOURCE_NEWLINE_KEPT); });
+        if (!splits && !last) { drawn[match.piece].before = SOURCE_NEWLINE_KEPT; }
       } else {
         extra.forEach(function (piece) { if (piece.blank || piece === closing) { put(piece.html, piece.before); } });
       }
