@@ -10,7 +10,9 @@
 # therefore timed once more on its own, from the already-built bundle, with its
 # coverage profile written to a throwaway path. It fails the budget only if it
 # is still over (or fails) on its own: a real slowdown repeats, a runner stall
-# does not. The stall seen is one test per run, so when more than
+# does not. A test that skips itself on its own, as some do when the runner keeps
+# their window hidden, counts by its time too, and the warning says it skipped.
+# The stall seen is one test per run, so when more than
 # OURO_TEST_STALL_RETRY_MAX (default 2) tests are over budget nothing is retried:
 # that is a slowdown, not a stall. OURO_TEST_STALL_RETRY=0 turns the retry off.
 set -euo pipefail
@@ -43,7 +45,7 @@ seconds="${STUB_RETRY_SECONDS:-2.000}"
 # testSlowAlone is genuinely slow: it is over budget on its own too.
 [[ "$test" != testSlowAlone ]] || seconds=30.000
 echo "Test Case '-[OuroMDTests.PrintTests ${test}]' ${STUB_RETRY_RESULT:-passed} (${seconds} seconds)."
-[[ "${STUB_RETRY_RESULT:-passed}" == passed ]]
+[[ "${STUB_RETRY_RESULT:-passed}" != failed ]]
 STUB
   chmod +x "$work/bin/swift" "$work/bin/xcrun"
   failures=0
@@ -70,6 +72,8 @@ STUB
   expect within-budget 0 0 "slowest XCTest cases" "budget exceeded" STUB_FIRST_SECONDS=3.000
   expect stall-then-fast-retry 0 1 "isolated retry took 2.000s" "budget exceeded" STUB_RETRY_SECONDS=2.000
   expect slow-again-on-retry 3 1 "budget exceeded" "" STUB_RETRY_SECONDS=25.000
+  expect retry-skips-itself-quickly 0 1 "isolated retry took 2.000s (skipped)" "budget exceeded" STUB_RETRY_RESULT=skipped
+  expect retry-skips-itself-slowly 3 1 "budget exceeded" "" STUB_RETRY_RESULT=skipped STUB_RETRY_SECONDS=25.000
   expect retry-fails 3 1 "budget exceeded" "" STUB_RETRY_RESULT=failed
   expect retry-crashes-without-a-result 3 1 "on its own: did not pass" "" STUB_RETRY_RESULT=crash
   expect stall-and-real-slowdown 3 2 "testSlowAlone] (on its own: 30.000)" "testStalls] (on its own" STUB_ALSO_SLOW=testSlowAlone
@@ -181,12 +185,14 @@ if [[ "$budget_status" -eq 3 ]]; then
     LLVM_PROFILE_FILE="$retry_dir/ouro-test-budget-retry-%p.profraw" \
       xcrun xctest -XCTest "$filter" "$bundle" > "$retry_log" 2>&1
     set -e
-    retry_line="$(grep -F "Test Case '${name}'" "$retry_log" | grep -E '(passed|failed) \([0-9.]+ seconds\)' | tail -1 || true)"
-    retry_seconds="$(echo "$retry_line" | sed -nE 's/.*passed \(([0-9.]+) seconds\).*/\1/p')"
+    retry_line="$(grep -F "Test Case '${name}'" "$retry_log" | grep -E '(passed|failed|skipped) \([0-9.]+ seconds\)' | tail -1 || true)"
+    retry_seconds="$(echo "$retry_line" | sed -nE 's/.*(passed|skipped) \(([0-9.]+) seconds\).*/\2/p')"
+    skipped=""
+    [[ "$retry_line" != *"' skipped ("* ]] || skipped=" (skipped)"
     if [[ -n "$retry_seconds" ]] && python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) <= float(sys.argv[2]) else 1)' "$retry_seconds" "$max_seconds"; then
-      echo "isolated retry took ${retry_seconds}s; counting the ${seconds}s suite run as a runner stall"
+      echo "isolated retry took ${retry_seconds}s${skipped}; counting the ${seconds}s suite run as a runner stall"
       if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-        echo "::warning title=XCTest runner stall::${name} took ${seconds}s in the suite run and ${retry_seconds}s on its own"
+        echo "::warning title=XCTest runner stall::${name} took ${seconds}s in the suite run and ${retry_seconds}s on its own${skipped}"
       fi
     else
       tail -20 "$retry_log" | sed 's/^/    /' >&2
