@@ -221,14 +221,16 @@ final class SourceModeKeepsTextTests: XCTestCase {
         }
         let together = try await edit("document.execCommand('insertText', false, '\u{6f22}\u{5b57}')")
         XCTAssertEqual(together, filled)
-        let pasted = try await edit("""
-        (() => {
-          const data = new DataTransfer();
-          data.setData('text/plain', '\u{6f22}\u{5b57}');
-          getSelection().anchorNode.parentElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
-        })()
-        """)
-        XCTAssertEqual(pasted, filled, "pasted")
+        for (words, expected) in [("\u{6f22}\u{5b57}", filled), (" ", code)] {
+            let pasted = try await edit("""
+            (() => {
+              const data = new DataTransfer();
+              data.setData('text/plain', '\(words)');
+              getSelection().anchorNode.parentElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+            })()
+            """)
+            XCTAssertEqual(pasted, expected, "pasted “\(words)”")
+        }
         _ = try await edit("")
         window.makeFirstResponder(web)
         let input = try XCTUnwrap(web as AnyObject as? NSTextInputClient)
@@ -243,6 +245,9 @@ final class SourceModeKeepsTextTests: XCTestCase {
         let html = "<pre>\n- item\n  ~~~\n  aa\n\n  bb\n  ~~~\n</pre>"
         let raw = try await typing("z", after: "aa", down: 1, in: html, web)
         XCTAssertEqual(raw, html.replacingOccurrences(of: "aa\n\n", with: "aa\nz\n"))
+        let afterHTML = "<pre>\n- item\n</pre>\n\n  ~~~\n  aa\n\n  bb\n  ~~~\n\nend"
+        let apart = try await typing("z", after: "aa", down: 1, in: afterHTML, web)
+        XCTAssertEqual(apart, afterHTML.replacingOccurrences(of: "aa\n\n", with: "aa\nz\n"))
         // Outside a list the letter stays where it was typed.
         let plain = try await typing("z", after: "aa", down: 1, in: "  ```\n  aa\n\n  ```\n\nend", web)
         XCTAssertEqual(plain, "  ```\n  aa\nz\n  ```\n\nend")

@@ -1693,12 +1693,9 @@
     if (line.trim() !== typed.trim() || line.slice(line.length - typed.length) !== typed) { return; }
     var after = side.textContent.slice(before.length);
     if (after.split("\n")[0].trim()) { return; }
-    var indent = codeIndentAtCursor(before.slice(0, before.length - typed.length) + SOURCE_CURSOR + after);
-    // A fence can also be the text of an HTML block, so ask what Lute drew.
-    var marker = indent && Array.from(side.querySelectorAll("[data-type$='-open-marker'],[data-type$='-close-marker']")).filter(function (one) {
-      return range.comparePoint(one, 0) === 0;
-    }).pop();
-    if (!marker || !/^(code|math)-block-open-marker$/.test(marker.dataset.type)) { return; }
+    before = before.slice(0, before.length - typed.length);
+    var indent = codeIndentAtCursor(before + SOURCE_CURSOR + after);
+    if (!indent || !isListCode(before.slice(0, before.lastIndexOf("\n") + 1) + indent, after)) { return; }
     indent = indent.slice(line.length - typed.length);
     if (node.nodeType === 3 && at >= typed.length) {
       node.insertData(at - typed.length, indent);
@@ -1709,6 +1706,14 @@
       range.insertNode(space);
       selection.collapse(space, indent.length);
     }
+  }
+
+  // Whether words typed between these two would be in a list's code. A list or a fence can also be an HTML block's text,
+  // so ask Lute.
+  function isListCode(before, after) {
+    var html = vditor.vditor.lute.Md2HTML(before + "OuroTypedHere" + after);
+    return Array.from(new DOMParser().parseFromString(html, "text/html").querySelectorAll("li pre > code, li .language-math"))
+      .some(function (code) { return code.textContent.indexOf("OuroTypedHere") >= 0; });
   }
 
   // The indent of a list's code or math when the cursor is on an empty line in it, further left than the list's text.
@@ -2621,7 +2626,11 @@
       if (!e.isComposing && e.data && /^insert/.test(e.inputType)) { indentListCode(e.data); }
     }, true);
     el.addEventListener("compositionend", function (e) { if (e.data && !writingToolsActive) { indentListCode(e.data); } }, true);
-    el.addEventListener("paste", function () { indentListCode(""); }, true);
+    el.addEventListener("paste", function (e) {
+      // Vditor leaves out a paste with no words in it.
+      var data = e.clipboardData;
+      if (data && !data.files.length && data.getData("text/plain").trim() && !writingToolsActive) { indentListCode(""); }
+    }, true);
     el.addEventListener("input", noteTyping, true);
   }
 
