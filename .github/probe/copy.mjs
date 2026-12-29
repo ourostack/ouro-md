@@ -36,4 +36,14 @@ now.forEach(([w, s, md, ok], i) => { const o = old[i]; if (ok && !o[3]) better++
   const k = s + md; if (!ok && !seen.has(k) && seen.size < 60) { seen.add(k); console.log('STILL', JSON.stringify(s), JSON.stringify(o[2]), JSON.stringify(md)); }
   if (ok && o[3] && md !== o[2] && !seen.has('c' + k) ) { seen.add('c' + k); if (seen.size < 160) console.log('CHANGED', JSON.stringify(s), JSON.stringify(o[2]), JSON.stringify(md)); } });
 console.log(`COPIES ${now.length}, right before ${old.filter(x => x[3]).length}, right now ${now.filter(x => x[3]).length}, better ${better}, worse ${worse}`);
+for (const [name, url] of [['before', process.argv[2]], ['now', process.argv[3]]]) {
+  const p = await b.newPage(); await p.addInitScript(() => { Object.defineProperty(window, 'webkit', { value: { messageHandlers: { ouro: { postMessage: () => {} } } } }); });
+  await p.goto(url); await p.waitForFunction(() => window.__ouroEditor, null, { timeout: 30000 });
+  for (const n of [500, 5000]) console.log('TIME', name, n, 'paragraphs', JSON.stringify(await p.evaluate(async n => {
+    window.ouro.setValue('a **b c** d ~~e f~~ g\n\n'.repeat(n)); await new Promise(d => setTimeout(d, 4000));
+    const page = document.querySelector('.vditor-ir .vditor-reset'), blocks = page.children, out = {}; page.focus();
+    const time = (k, a, b) => { getSelection().setBaseAndExtent(a.firstChild, 0, b.lastChild, 1); const t = performance.now(); page.dispatchEvent(new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true })); out[k] = Math.round(performance.now() - t); };
+    for (const [k, i] of [['start', 0], ['middle', n >> 1], ['end', n - 2]]) time(k, blocks[i], blocks[i + 1]);
+    time('all', blocks[0], blocks[n - 1]); return out; }, n)));
+  await p.close(); }
 await b.close();
