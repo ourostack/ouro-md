@@ -216,7 +216,8 @@ final class SourceModeKeepsTextTests: XCTestCase {
             _ = try await typing("", after: "aa", down: 1, in: code, web)
             _ = try await web.evaluateJavaScript(script + "; 1")
             try await Task.sleep(for: .milliseconds(100))
-            return try await XCTUnwrap(web.evaluateJavaScript("window.__ouroEditor.getValue().trimEnd()") as? String)
+            let now = try await web.evaluateJavaScript("window.__ouroEditor.getValue().trimEnd()") as? String
+            return try XCTUnwrap(now)
         }
         let together = try await edit("document.execCommand('insertText', false, '\u{6f22}\u{5b57}')")
         XCTAssertEqual(together, filled)
