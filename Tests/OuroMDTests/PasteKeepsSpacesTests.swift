@@ -306,7 +306,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
         """, arguments: [:], contentWorld: .page) as? [[String]]
         XCTAssertEqual(copied, [["**ud words** here.", "Some **loud**", "oud", " "],
                                 ["*ft words* here.", "Some *soft*", "oft", " "],
-                                ["~~st words~~ here.", "Some ~~lost~~", "~~ost~~", " "]])
+                                ["~~st words~~ here.", "Some ~~lost~~", "ost", " "]])
     }
 
     func testCopyAndCutUseOriginalMarkersAtSelectionEdges() async throws {
@@ -326,15 +326,16 @@ final class PasteKeepsSpacesTests: XCTestCase {
           ['**loud**', 'strong', 'inside', '**loud**'],
           ['**loud**', 'strong', 'opening', '**loud**'],
           ['***loud words***', 'strong', 'outermost', 'loud'],
-          ['~~loud words~~', 's', 'inside', '~~loud~~'],
-          ['~~loud words~~', 's', 'opening', '~~loud~~'],
-          ['~~loud words~~', 's', 'closing', '~~words~~'],
+          ['~~loud words~~', 's', 'inside', 'loud'],
+          ['~~loud words~~', 's', 'opening', 'loud'],
+          ['~~loud words~~', 's', 'closing', 'words'],
           ['~~loud words~~', 's', 'both', '~~loud words~~'],
-          ['~loud words~', 's', 'opening', '~loud~'],
+          ['~loud words~', 's', 'opening', 'loud'],
           ['``loud ` words``', 'code', 'opening', 'loud'],
           ['``loud ` words``', 'code', 'inside', 'loud'],
-          ['``loud ` words``', 'code', 'both', '``loud ` words``'],
-          ['````loud ``` words````', 'code', 'both', '````loud ``` words````']
+          ['~loud words~', 's', 'both', '~loud words~'],
+          ['``loud ` words``', 'code', 'both', 'loud ` words'],
+          ['````loud ``` words````', 'code', 'both', 'loud ``` words']
         ];
         const result = [];
         for (const [source, type, part, expected] of cases) {
@@ -369,16 +370,16 @@ final class PasteKeepsSpacesTests: XCTestCase {
         const editor = window.__ouroEditor, page = document.querySelector('.vditor-ir .vditor-reset');
         const result = [];
         for (const action of ['copy', 'cut']) for (const reverse of [false, true]) {
-          for (const part of ['opening', 'closing', 'code', 'partialCode']) {
+          for (const part of ['opening', 'closing', 'closingFromWords', 'code', 'partialCode']) {
             editor.setValue(part.includes('Code') || part === 'code'
               ? 'Some `` `x` `` here.\\n' : 'Some ~~lost words~~ here.\\n');
             const node = page.querySelector(part.includes('Code') || part === 'code' ? '[data-type="code"]' : '[data-type="s"]');
             const open = node.firstElementChild.firstChild, text = node.children[1].firstChild;
             const close = node.lastElementChild.firstChild;
-            const start = part === 'closing' ? close : part === 'partialCode' ? text : open;
-            const from = part === 'partialCode' ? 0 : part === 'code' ? 1 : 0;
+            const start = part === 'closing' ? close : part === 'partialCode' || part === 'closingFromWords' ? text : open;
+            const from = part === 'closingFromWords' ? text.length : part === 'code' ? 1 : 0;
             const end = part === 'opening' ? open : close;
-            const to = part === 'opening' || part === 'closing' ? 2 : 1;
+            const to = part === 'opening' || part.startsWith('closing') ? 2 : 1;
             page.focus();
             if (reverse) getSelection().setBaseAndExtent(end, to, start, from);
             else getSelection().setBaseAndExtent(start, from, end, to);
@@ -390,7 +391,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
         return result;
         """, arguments: [:], contentWorld: .page) as? [[String]]
         for row in try XCTUnwrap(rows) {
-            XCTAssertEqual(row[3], row[0].contains("Code") || row[0] == "code" ? "`` `x` ``" : "~~",
+            XCTAssertEqual(row[3], row[0].contains("Code") || row[0] == "code" ? "`x`" : "~~",
                            "\(row[0]) \(row[1]) reversed=\(row[2])")
         }
     }
@@ -410,19 +411,60 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(copied, "~~loud words~~ and ~soft words~")
     }
 
-    func testCopyingPartOfItalicInsideStrikeKeepsTheStrike() async throws {
-        model.bridge?.setMarkdown("A ~~one *two three* four~~ end.\n")
-        try await Task.sleep(for: .seconds(1))
+    /// Selects the words from one text to another, counting only the letters people see, and copies them.
+    private func copy(_ from: String, to: String, in markdown: String) async throws -> [String] {
         let copied = try await web.callAsyncJavaScript("""
-        const page = document.querySelector('.vditor-ir .vditor-reset');
-        const italic = page.querySelector('[data-type="em"]');
+        const editor = window.__ouroEditor, page = document.querySelector('.vditor-ir .vditor-reset');
+        editor.setValue(markdown);
+        const find = words => {
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) if (!walk.currentNode.parentElement.closest('.vditor-ir__marker') && walk.currentNode.data.includes(words)) return walk.currentNode;
+        };
+        const start = find(from), end = find(to);
         page.focus();
-        getSelection().setBaseAndExtent(italic.firstElementChild.firstChild, 0, italic.querySelector('em').firstChild, 3);
+        const box = start.parentElement.closest('li')?.querySelector('input');
+        if (box) getSelection().setBaseAndExtent(box.parentElement, 0, end, end.data.indexOf(to) + to.length);
+        else getSelection().setBaseAndExtent(start, start.data.indexOf(from), end, end.data.indexOf(to) + to.length);
         const data = new DataTransfer();
-        italic.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
-        return data.getData('text/plain');
-        """, arguments: [:], contentWorld: .page) as? String
-        XCTAssertEqual(copied, "~~two~~")
+        page.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+        const drawn = document.createElement('div');
+        drawn.innerHTML = data.getData('text/html');
+        return [data.getData('text/plain'), data.getData('text/html'), drawn.textContent.trim()];
+        """, arguments: ["from": from, "to": to, "markdown": markdown + "\n"], contentWorld: .page) as? [String]
+        return try XCTUnwrap(copied)
+    }
+
+    func testCopyingFromCodeKeepsItsCharacters() async throws {
+        for (code, part) in [("<div> tag", "<div>"), ("*x* y", "*x*"), ("&amp; b", "&amp;"), ("[a](b) c", "[a](b)"), ("ls -la", "ls")] {
+            let some = try await copy(part, to: part, in: "Run `\(code)` now.")
+            XCTAssertEqual([some[0], some[2]], [part, part], code)
+            XCTAssertFalse(some[1].contains("<code>"), some[1])
+            let all = try await copy(code, to: code, in: "Run `\(code)` now.")
+            XCTAssertEqual([all[0], all[2]], [code, code])
+            XCTAssertTrue(all[1].contains("<code>"), all[1])
+        }
+        // A whole command is plain in a terminal or in other code, and still code in a sentence.
+        let command = try await copy("ls -la", to: "ls -la", in: "Run `ls -la` now.")
+        let sentence = try await paste(command[0], html: command[1], after: "Use ", in: "Use  now.", at: "Use", typing: "")
+        XCTAssertTrue(sentence.contains("`ls -la`"), sentence)
+        let code = try await paste(command[0], html: command[1], after: "one ", in: "Say `one two` now.", typing: "")
+        XCTAssertEqual(code.replacingOccurrences(of: "\u{200b}", with: "").trimmingCharacters(in: .newlines), "Say `one ls -latwo` now.")
+    }
+
+    func testCopyingToDoItemsKeepsTheirBoxes() async throws {
+        let list = "- [ ] one\n- [x] **two** words\n- [ ] three"
+        let some = try await copy("two", to: "three", in: list)[0]
+        XCTAssertTrue(some.lowercased().contains("[x]") && some.contains("[ ]") && some.contains("**two**"), some)
+        let all = try await copy("one", to: "three", in: list)[0]
+        XCTAssertEqual(all.components(separatedBy: "[ ]").count, 3, all)
+    }
+
+    /// Two tildes in front of two more would start a code block.
+    func testAWordMovedWithinStruckTextLeavesOneStruckPhrase() async throws {
+        let word = try await copy("three", to: "three", in: "~~one two three~~ x")
+        XCTAssertEqual(word[0], "three")
+        let moved = try await paste(word[0], html: word[1], after: "", through: "one", in: "~~one two~~ x", typing: "")
+        XCTAssertEqual(moved.trimmingCharacters(in: .newlines), "~~three two~~ x")
     }
 
     /// The hidden stars around bold text can be half inside a selection made with the keys.
