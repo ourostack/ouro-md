@@ -1902,7 +1902,7 @@
         changeMarks.update();
         postCount(state.value);
         window.__ouroEditor = vditor;   // exposed for headless undo/redo verification
-        returnToPlace();
+        try { returnToPlace(); } catch (e) { /* the document is there, at its top */ }
         post("ready", {});
       }
     });
@@ -1935,7 +1935,7 @@
     while (walk.nextNode()) {
       var node = walk.currentNode, parent = node.parentElement;
       if (!source) {
-        if (parent.closest(".vditor-ir__preview")) { continue; }
+        if (parent.closest(".vditor-ir__preview, .vditor-ir__marker--hide")) { continue; }
         var now = parent.closest("p, h1, h2, h3, h4, h5, h6, li, td, th, pre, [data-block]");
         if (block && now !== block) { text += "\n"; }
         block = now;
@@ -1950,16 +1950,34 @@
     return { pieces: pieces, text: text, words: words };
   }
 
-  function offsetInPieces(all, node, offset) {
-    var caret = document.createRange(), at = 0;
-    caret.setStart(node, offset);
-    for (var i = 0; i < all.pieces.length; i++) {
-      var piece = all.pieces[i];
-      if (piece.node === node) { return piece.start + offset; }
-      if (caret.comparePoint(piece.node, 0) > 0) { break; }
-      at = piece.start + piece.node.length;
+  // The normal view keeps a code block's text hidden beside the coloured copy it shows. Given a spot in one, this is it in the other.
+  function spotInOtherCopy(node, offset) {
+    var el = node.nodeType === 1 ? node : node.parentElement, here = el.closest("pre > code"), pre = here && here.parentElement;
+    var other = pre && (pre.classList.contains("vditor-ir__preview") ? pre.previousElementSibling : pre.nextElementSibling);
+    other = other && other.querySelector("code");
+    if (!other || other.textContent !== here.textContent) { return null; }
+    var before = document.createRange(), walk = document.createTreeWalker(other, NodeFilter.SHOW_TEXT);
+    before.selectNodeContents(here);
+    before.setEnd(node, offset);
+    for (var left = before.toString().length; walk.nextNode(); left -= walk.currentNode.length) {
+      if (left < walk.currentNode.length) { return { node: walk.currentNode, offset: left }; }
     }
-    return at;
+    return null;
+  }
+
+  function offsetInPieces(all, node, offset) {
+    var el = node.nodeType === 1 ? node : node.parentElement, spot = el.closest(".vditor-ir__preview") && spotInOtherCopy(node, offset);
+    if (spot) { node = spot.node; offset = spot.offset; }
+    var same = all.pieces.find(function (piece) { return piece.node === node; });
+    if (same) { return same.start + offset; }
+    // WebKit takes long to compare two places in a long document, so ask it as few times as possible.
+    var caret = document.createRange(), low = 0, high = all.pieces.length;
+    caret.setStart(node, offset);
+    while (low < high) {
+      var middle = (low + high) >> 1;
+      if (caret.comparePoint(all.pieces[middle].node, 0) > 0) { high = middle; } else { low = middle + 1; }
+    }
+    return low ? all.pieces[low - 1].start + all.pieces[low - 1].node.length : 0;
   }
 
   function placeInPieces(all, at, beforeWord) {
@@ -1975,7 +1993,7 @@
 
   function lettersIn(text) {
     var found = { letters: [], at: [] };
-    text.replace(/[\p{L}\p{N}]/gu, function (letter, at) { found.letters.push(letter); found.at.push(at); });
+    text.replace(/[\p{L}\p{N}\p{Extended_Pictographic}]/gu, function (letter, at) { found.letters.push(letter); found.at.push(at); });
     return found;
   }
 
@@ -2002,13 +2020,15 @@
     var end = before ? a.at[before - 1] + a.letters[before - 1].length : 0;
     var next = best < b.at.length ? b.at[best] : to.text.length;
     var between = from.text.slice(end, at), restOfLine = from.text.slice(at).split("\n")[0];
-    if (best < b.at.length && (a.at[before] === at || (/\n/.test(between) && /[\p{L}\p{N}]/u.test(restOfLine)))) {
+    if (best < b.at.length && (a.at[before] === at || ((!before || /\n/.test(between)) && /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(restOfLine)))) {
       return { at: next, beforeWord: true };
     }
     var place = best ? b.at[best - 1] + b.letters[best - 1].length : 0;
     Array.from(between.split("\n")[0]).forEach(function (mark) {
       if (place < next && to.text.startsWith(mark, place)) { place += mark.length; }
     });
+    // The normal view ends a footnote's number and the like with an empty character, and typing goes after it.
+    if (to.text.charAt(place) === "\u200b") { place += 1; }
     return { at: place, beforeWord: false };
   }
 
@@ -2023,6 +2043,8 @@
         var drawn = letter.getBoundingClientRect();
         if (drawn.height) { return drawn; }
       }
+      var shown = node.parentElement.closest(".vditor-ir__marker--pre") && spotInOtherCopy(node, offset);
+      if (shown) { return lineRect(root, shown.node, shown.offset); }
     }
     for (var el = node.nodeType === 1 ? node : node.parentElement; el && el !== root; el = el.parentElement) {
       var rect = el.getBoundingClientRect();
@@ -2088,7 +2110,7 @@
   // unless the person or the app has moved since.
   function keepLineAt(root, line, place) {
     var scroller = pageScroller(), preview = document.querySelector("#editor .vditor-preview");
-    var put = null, drawn = 0, until = Date.now() + 2000, stopped = false;
+    var put = null, tall = 0, drawn = 0, until = Date.now() + 2000, stopped = false;
     var stop = function () {
       stopped = true;
       ["wheel", "keydown", "mousedown"].forEach(function (type) { window.removeEventListener(type, stop, true); });
@@ -2097,10 +2119,12 @@
     var step = function () {
       if (stopped || root !== editingSurface() || !root.contains(line.node)) { stop(); return; }
       var now = scroller.scrollTop;
-      if (put !== null && Math.abs(now - put) > 1 && now < scroller.scrollHeight - scroller.clientHeight - 1) { stop(); return; }
+      if (put !== null && Math.abs(now - put) > 1 &&
+          (scroller.scrollHeight === tall || now < scroller.scrollHeight - scroller.clientHeight - 1)) { stop(); return; }
       var rect = lineRect(root, line.node, line.offset);
       if (rect && !(place.atTop && now < 2 && isShown(root, rect))) { scroller.scrollTop += rect.top - place.top; }
       put = scroller.scrollTop;
+      tall = scroller.scrollHeight;
       if (state.mode === "sv" && preview && preview.scrollHeight !== drawn) {
         // Vditor moves the preview along when the typing side scrolls.
         drawn = preview.scrollHeight;
