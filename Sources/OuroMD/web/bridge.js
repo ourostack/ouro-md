@@ -1829,8 +1829,10 @@
         if (closing && given.some(function (line) { return /^[\s>]*(?:`{3,}|~{3,}|\$\$)\s*$/.test(line.replace(SOURCE_CURSOR, "")); })) { closing = null; }
         if (last) { while (given.length && isBlank(given[given.length - 1])) { given.pop(); } }
         closeSpans(extra.filter(function (piece) { return piece !== closing; }));
-        given.forEach(function (line) { put(plainLine(line), splits ? "" : SOURCE_NEWLINE_KEPT); });
-        if (!splits && !last) { drawn[match.piece].before = SOURCE_NEWLINE_KEPT; }
+        // Only a list's lines: code outside one that loses its opening line would be closed again if it stayed whole.
+        var whole = !splits && !last && /^[ \t]/.test(lines[match.line]);
+        given.forEach(function (line) { put(plainLine(line), whole ? SOURCE_NEWLINE_KEPT : ""); });
+        if (whole) { drawn[match.piece].before = SOURCE_NEWLINE_KEPT; }
         if (closing) { put(closing.html); }
         if (last) {
           for (var end = extra.length; end && extra[end - 1].blank; end--) { put(""); }
@@ -1839,7 +1841,11 @@
         given.forEach(function (line, i) { put(plainLine(line), splits ? extra[i] && extra[i].before : SOURCE_NEWLINE_KEPT); });
         if (!splits && !last) { drawn[match.piece].before = SOURCE_NEWLINE_KEPT; }
       } else {
-        extra.forEach(function (piece) { if (piece.blank || piece === closing) { put(piece.html, piece.before); } });
+        extra.forEach(function (piece) {
+          // A list's spaces on a line of their own that the document doesn't have: the next redraw would take them for its own.
+          if (from && !given.length && piece.blank && piece.text) { return; }
+          if (piece.blank || piece === closing) { put(piece.html, piece.before); }
+        });
       }
       if (last) { break; }
       put(match.html, drawn[match.piece].before);

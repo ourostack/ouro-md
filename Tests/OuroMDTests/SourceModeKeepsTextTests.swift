@@ -158,6 +158,13 @@ final class SourceModeKeepsTextTests: XCTestCase {
             let saved = try await web.evaluateJavaScript("window.__ouroEditor.getValue()") as? String
             XCTAssertEqual(saved, "onez" + tail)
         }
+        // Lute draws lines of spaces here that the file doesn't have.
+        let table = "- one\n\n  | A |\n  | --- |\n  | cell |"
+        _ = try await typing("z", after: "one", in: table, web)
+        let saved = try await web.evaluateJavaScript("window.__ouroEditor.getValue()") as? String ?? ""
+        XCTAssertEqual(saved.trimmingCharacters(in: .newlines), table.replacingOccurrences(of: "one", with: "onez"))
+        let under = try await typing("z", after: "one", in: "- one\n  ~~~\n  code\n  ~~~\n  under\n\nend", web)
+        XCTAssertEqual(under, "- onez\n  ~~~\n  code\n  ~~~\n  under\n\nend")
     }
 
     /// After the first letter the editor redraws one block at a time, so splitting a list in half would add fences or spaces.
