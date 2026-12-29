@@ -306,7 +306,48 @@ final class PasteKeepsSpacesTests: XCTestCase {
         """, arguments: [:], contentWorld: .page) as? [[String]]
         XCTAssertEqual(copied, [["**ud words** here.", "Some **loud**", "oud", " "],
                                 ["*ft words* here.", "Some *soft*", "oft", " "],
-                                ["~~st words~~ here.", "Some ~~lost~~", "ost", " "]])
+                                ["~~st words~~ here.", "Some ~~lost~~", "~~ost~~", " "]])
+    }
+
+    func testCopyAndCutUseOriginalMarkersAtSelectionEdges() async throws {
+        let rows = try await web.callAsyncJavaScript("""
+        const editor = window.__ouroEditor, page = document.querySelector('.vditor-ir .vditor-reset');
+        const cases = [
+          ['**loud words**', 'strong', 'inside', 'loud'],
+          ['**loud words**', 'strong', 'opening', 'loud'],
+          ['__loud words__', 'strong', 'opening', 'loud'],
+          ['~~loud words~~', 's', 'inside', '~~loud~~'],
+          ['~~loud words~~', 's', 'opening', '~~loud~~'],
+          ['~~loud words~~', 's', 'closing', '~~words~~'],
+          ['~~loud words~~', 's', 'both', '~~loud words~~'],
+          ['~loud words~', 's', 'opening', '~loud~'],
+          ['``loud ` words``', 'code', 'opening', '``loud``'],
+          ['``loud ` words``', 'code', 'both', '``loud ` words``']
+        ];
+        const result = [];
+        for (const [source, type, part, expected] of cases) {
+          for (const action of ['copy', 'cut']) for (const reverse of [false, true]) {
+            editor.setValue('Some ' + source + ' here.\\n');
+            const node = page.querySelector(`[data-type="${type}"]`);
+            const open = node.firstElementChild.firstChild, text = node.children[1].firstChild;
+            const close = node.lastElementChild.firstChild;
+            const start = part === 'inside' || part === 'closing' ? text : open;
+            const from = part === 'closing' ? text.data.lastIndexOf('words') : part === 'inside' ? 0 : 1;
+            const end = part === 'closing' || part === 'both' ? close : text;
+            const to = part === 'closing' || part === 'both' ? 1 : 4;
+            page.focus();
+            if (reverse) getSelection().setBaseAndExtent(end, to, start, from);
+            else getSelection().setBaseAndExtent(start, from, end, to);
+            const data = new DataTransfer();
+            node.dispatchEvent(new ClipboardEvent(action, { clipboardData: data, bubbles: true, cancelable: true }));
+            result.push([source, part, action, String(reverse), data.getData('text/plain'), expected]);
+          }
+        }
+        return result;
+        """, arguments: [:], contentWorld: .page) as? [[String]]
+        for row in try XCTUnwrap(rows) {
+            XCTAssertEqual(row[4], row[5], "\(row[0]) \(row[1]) \(row[2]) reversed=\(row[3])")
+        }
     }
 
     /// The hidden stars around bold text can be half inside a selection made with the keys.
