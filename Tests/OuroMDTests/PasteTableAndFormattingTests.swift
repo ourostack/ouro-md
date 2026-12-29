@@ -102,6 +102,69 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    /// Opens `markdown` as a file and checks the rules and properties each view draws, before and after an
+    /// edit in front of `target`.
+    private func openAndEdit(_ markdown: String, at target: String, rules: Int, properties: Int,
+                             saves edited: String) async throws {
+        try (markdown + "\n").write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertTrue(model.loadInitialFile(file.path))
+        var expected = edited.replacingOccurrences(of: "x" + target, with: target)
+        for mode in ["ir", "sv", "ir"] {
+            model.setMode(mode)
+            let drawn = try await web.callAsyncJavaScript("""
+            for (let i = 0; i < 200; i++) {
+              const page = document.querySelector(mode === 'sv' ? '.vditor-preview .vditor-reset' : '.vditor-ir .vditor-reset');
+              if (window.__ouroEditor.vditor.currentMode === mode && page && page.textContent.includes(target)) {
+                return [page.querySelectorAll('hr').length,
+                        page.querySelector('.vditor-yml-front-matter,[data-type="yaml-front-matter"]') ? 1 : 0];
+              }
+              await new Promise(done => setTimeout(done, 20));
+            }
+            return null;
+            """, arguments: ["mode": mode, "target": target], contentWorld: .page) as? [Int]
+            XCTAssertEqual(drawn, [rules, properties], "\(mode): \(markdown)")
+            if expected != edited {
+                XCTAssertFalse(model.isDirty, markdown)
+                XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), markdown + "\n")
+                let text = try await paste("x", in: markdown, at: target, replacingDocument: false)
+                XCTAssertEqual(text, edited)
+                expected = edited
+            } else {
+                let kept = try await web.evaluateJavaScript("window.ouro.getValue()") as? String
+                // Blank lines are left out: Vditor tidies those.
+                let lines: (String) -> [Substring]? = { $0.split(separator: "\n") }
+                XCTAssertEqual(kept.flatMap(lines), lines(edited), "\(mode): \(markdown)")
+            }
+        }
+    }
+
+    /// ourostack/ouro-md#456
+    func testWordsBetweenTwoRulesAreShown() async throws {
+        try await openAndEdit("---\n\nBoat harbour here\n\n---\n\nAfter", at: "harbour", rules: 2, properties: 0,
+                              saves: "---\n\nBoat xharbour here\n\n---\n\nAfter")
+    }
+
+    /// A colon in a heading or a list item names no property.
+    func testHeadingsAndListsBetweenTwoRulesAreShown() async throws {
+        let markdown = "---\n\n# Plan: harbour\n\n- item: one\n\n---\n\nAfter"
+        try await openAndEdit(markdown, at: "harbour", rules: 2, properties: 0,
+                              saves: markdown.replacingOccurrences(of: "harbour", with: "xharbour"))
+    }
+
+    func testTwoRulesWithNothingBetweenThemAreShown() async throws {
+        try await openAndEdit("---\n\n---\n\nAfter", at: "After", rules: 2, properties: 0, saves: "---\n\n---\n\nxAfter")
+    }
+
+    func testAFileWithPropertiesKeepsThem() async throws {
+        try await openAndEdit("---\ntitle: Boats\ntags:\n  - harbour\n---\n\nAfter", at: "After", rules: 0, properties: 1,
+                              saves: "---\ntitle: Boats\ntags:\n  - harbour\n---\nxAfter")
+    }
+
+    func testPropertiesMixedWithWordsStayProperties() async throws {
+        try await openAndEdit("---\ntitle: Boats\nharbour words\n---\n\nAfter", at: "After", rules: 0, properties: 1,
+                              saves: "---\ntitle: Boats\nharbour words\n---\nxAfter")
+    }
+
     /// The editor draws the whole page again when a link's address is edited.
     func testAnOpeningRuleStaysOneWhenALinksAddressIsEdited() async throws {
         let markdown = "---\n\n````text\n---\n````\n\nBoat harbour here\n\n[id]: https://example.com/a"
