@@ -393,11 +393,18 @@
     }, 250);
   }
 
+  // A heading as the preview draws it. The normal view keeps its Markdown in the page, hidden.
+  function headingWords(heading) {
+    var words = heading.cloneNode(true);
+    words.querySelectorAll(".vditor-ir__marker").forEach(function (marker) { marker.remove(); });
+    return words.textContent.replace(/\u200b/g, "").trim();
+  }
+
   function postOutline() {
     var hs = outlineHeadings();
     var items = [];
     for (var i = 0; i < hs.length; i++) {
-      items.push({ index: i, level: parseInt(hs[i].tagName.slice(1), 10), text: (hs[i].textContent || "").trim() });
+      items.push({ index: i, level: parseInt(hs[i].tagName.slice(1), 10), text: headingWords(hs[i]) });
     }
     post("outline", { items: items });
   }
@@ -1895,6 +1902,7 @@
         changeMarks.update();
         postCount(state.value);
         window.__ouroEditor = vditor;   // exposed for headless undo/redo verification
+        returnToPlace();
         post("ready", {});
       }
     });
@@ -1915,9 +1923,198 @@
     return inner.lute.VditorIRDOM2Md(given.innerHTML) === now ? state.given : now;
   }
 
+  // --- Keeping your place when the editor is rebuilt ----------------------
+  // The two views hold the same words in a different page, so a place is found again by the words around it.
+
+  var placeToKeep = null;
+
+  // The editor's text, with a line end between blocks, and where each piece of it is in the page.
+  function textPieces(root) {
+    var walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), pieces = [], text = "", block = null;
+    var source = root.classList.contains("vditor-sv");
+    while (walk.nextNode()) {
+      var node = walk.currentNode, parent = node.parentElement;
+      if (!source) {
+        if (parent.closest(".vditor-ir__preview")) { continue; }
+        var now = parent.closest("p, h1, h2, h3, h4, h5, h6, li, td, th, pre, [data-block]");
+        if (block && now !== block) { text += "\n"; }
+        block = now;
+      }
+      pieces.push({ node: node, start: text.length });
+      text += node.data;
+    }
+    // The normal view draws a list's markers and boxes, so they aren't in its text.
+    var words = source ? text.replace(/^([ \t>]*)((?:[-*+]|\d{1,9}[.)])(?:[ \t]+\[[ xX]\])?)(?=[ \t])/gm, function (all, indent, marker) {
+      return indent + " ".repeat(marker.length);
+    }) : text;
+    return { pieces: pieces, text: text, words: words };
+  }
+
+  function offsetInPieces(all, node, offset) {
+    var caret = document.createRange(), at = 0;
+    caret.setStart(node, offset);
+    for (var i = 0; i < all.pieces.length; i++) {
+      var piece = all.pieces[i];
+      if (piece.node === node) { return piece.start + offset; }
+      if (caret.comparePoint(piece.node, 0) > 0) { break; }
+      at = piece.start + piece.node.length;
+    }
+    return at;
+  }
+
+  function placeInPieces(all, at, beforeWord) {
+    var found = null;
+    for (var i = 0; i < all.pieces.length; i++) {
+      var piece = all.pieces[i], length = piece.node.length;
+      if (beforeWord && at < piece.start + length) { return { node: piece.node, offset: Math.max(0, at - piece.start) }; }
+      if (piece.start >= at && found) { break; }
+      if (length) { found = { node: piece.node, offset: Math.min(length, Math.max(0, at - piece.start)) }; }
+    }
+    return found;
+  }
+
+  function lettersIn(text) {
+    var found = { letters: [], at: [] };
+    text.replace(/[\p{L}\p{N}]/gu, function (letter, at) { found.letters.push(letter); found.at.push(at); });
+    return found;
+  }
+
+  // The place in `to` that has the same words around it as `at` has in `from`.
+  function samePlace(from, at, to) {
+    var a = lettersIn(from.words), b = lettersIn(to.words), before = 0, reach = 24;
+    while (before < a.at.length && a.at[before] < at) { before += 1; }
+    var alike = function (there) {
+      var count = 0, i;
+      for (i = 1; i <= reach && i <= before && i <= there && a.letters[before - i] === b.letters[there - i]; i++) { count += 1; }
+      for (i = 0; i < reach && before + i < a.at.length && a.letters[before + i] === b.letters[there + i]; i++) { count += 1; }
+      return count;
+    };
+    // A box, an emoji's name or a footnote is in one view only or somewhere else, so the count of letters can be out.
+    var most = Math.min(reach, before) + Math.min(reach, a.at.length - before);
+    var best = Math.min(before, b.at.length), score = alike(best);
+    for (var away = 1; score < most && away <= Math.max(before, b.at.length); away++) {
+      [before + away, before - away].forEach(function (there) {
+        if (there < 0 || there > b.at.length) { return; }
+        var now = alike(there);
+        if (now > score) { score = now; best = there; }
+      });
+    }
+    var end = before ? a.at[before - 1] + a.letters[before - 1].length : 0;
+    var next = best < b.at.length ? b.at[best] : to.text.length;
+    var between = from.text.slice(end, at), restOfLine = from.text.slice(at).split("\n")[0];
+    if (best < b.at.length && (a.at[before] === at || (/\n/.test(between) && /[\p{L}\p{N}]/u.test(restOfLine)))) {
+      return { at: next, beforeWord: true };
+    }
+    var place = best ? b.at[best - 1] + b.letters[best - 1].length : 0;
+    Array.from(between.split("\n")[0]).forEach(function (mark) {
+      if (place < next && to.text.startsWith(mark, place)) { place += mark.length; }
+    });
+    return { at: place, beforeWord: false };
+  }
+
+  // Where the letter beside a place is drawn. WebKit gives a cursor on an empty line no size.
+  function lineRect(root, node, offset) {
+    var letter = document.createRange(), sides = [[offset - 1, offset], [offset, offset + 1]];
+    if (node.nodeType === 3) {
+      for (var i = 0; i < 2; i++) {
+        if (sides[i][0] < 0 || sides[i][1] > node.length || node.data.charAt(sides[i][0]) === "\n") { continue; }
+        letter.setStart(node, sides[i][0]);
+        letter.setEnd(node, sides[i][1]);
+        var drawn = letter.getBoundingClientRect();
+        if (drawn.height) { return drawn; }
+      }
+    }
+    for (var el = node.nodeType === 1 ? node : node.parentElement; el && el !== root; el = el.parentElement) {
+      var rect = el.getBoundingClientRect();
+      if (rect.height) { return rect; }
+    }
+    return null;
+  }
+
+  function shownBetween(root) {
+    var side = root.classList.contains("vditor-sv") ? root.getBoundingClientRect() : null;
+    return { top: Math.max(editorViewportTop(), side ? side.top : 0), bottom: Math.min(window.innerHeight, side ? side.bottom : window.innerHeight) };
+  }
+
+  function isShown(root, rect) {
+    var shown = shownBetween(root);
+    return !!rect && rect.top >= shown.top - 1 && rect.bottom <= shown.bottom + 1;
+  }
+
+  function currentPlace() {
+    var root = editingSurface(), selection = window.getSelection();
+    if (!root) { return null; }
+    var all = textPieces(root), place = { from: all };
+    if (selection.rangeCount && root.contains(selection.focusNode)) {
+      var rect = lineRect(root, selection.focusNode, selection.focusOffset);
+      place.cursor = offsetInPieces(all, selection.focusNode, selection.focusOffset);
+      if (isShown(root, rect)) { place.line = place.cursor; place.top = rect.top; }
+    }
+    var scroller = root.classList.contains("vditor-sv") ? root : document.scrollingElement;
+    place.atTop = scroller.scrollTop < 2;
+    // With the cursor out of view, it's the lines being read that stay.
+    if (place.line === undefined && !place.atTop) {
+      var shown = shownBetween(root), left = root.getBoundingClientRect().left + parseFloat(getComputedStyle(root).paddingLeft) + 4;
+      for (var y = shown.top + 10; y < shown.bottom; y += 10) {
+        var spot = document.caretRangeFromPoint(left, y);
+        if (!spot || !root.contains(spot.startContainer) || spot.startContainer === root) { continue; }
+        var line = lineRect(root, spot.startContainer, spot.startOffset);
+        if (!line || line.top < shown.top - 1) { continue; }
+        place.line = offsetInPieces(all, spot.startContainer, spot.startOffset);
+        place.top = line.top;
+        break;
+      }
+    }
+    return place;
+  }
+
+  function returnToPlace() {
+    var place = placeToKeep, root = editingSurface();
+    placeToKeep = null;
+    if (!place || !root) { return; }
+    var all = textPieces(root);
+    var find = function (at) {
+      if (at === undefined) { return null; }
+      var same = samePlace(place.from, at, all);
+      return placeInPieces(all, same.at, same.beforeWord);
+    };
+    var cursor = find(place.cursor), line = place.line === place.cursor ? cursor : find(place.line);
+    if (cursor) { putCursorIn(root, cursor.node, cursor.offset); } else { root.focus({ preventScroll: true }); }
+    if (!line) { return; }
+    keepLineAt(root, line, place);
+  }
+
+  // Pictures, diagrams and the preview are drawn a little later and move the lines, so put the line back until then,
+  // unless the person or the app has moved since.
+  function keepLineAt(root, line, place) {
+    var scroller = pageScroller(), preview = document.querySelector("#editor .vditor-preview");
+    var put = null, drawn = 0, until = Date.now() + 2000, stopped = false;
+    var stop = function () {
+      stopped = true;
+      ["wheel", "keydown", "mousedown"].forEach(function (type) { window.removeEventListener(type, stop, true); });
+    };
+    ["wheel", "keydown", "mousedown"].forEach(function (type) { window.addEventListener(type, stop, true); });
+    var step = function () {
+      if (stopped || root !== editingSurface() || !root.contains(line.node)) { stop(); return; }
+      var now = scroller.scrollTop;
+      if (put !== null && Math.abs(now - put) > 1 && now < scroller.scrollHeight - scroller.clientHeight - 1) { stop(); return; }
+      var rect = lineRect(root, line.node, line.offset);
+      if (rect && !(place.atTop && now < 2 && isShown(root, rect))) { scroller.scrollTop += rect.top - place.top; }
+      put = scroller.scrollTop;
+      if (state.mode === "sv" && preview && preview.scrollHeight !== drawn) {
+        // Vditor moves the preview along when the typing side scrolls.
+        drawn = preview.scrollHeight;
+        root.dispatchEvent(new Event("scroll"));
+      }
+      if (Date.now() < until) { setTimeout(step, 60); } else { stop(); }
+    };
+    step();
+  }
+
   // Vditor has no live mode switch; recreate while preserving content.
   function rebuild() {
     if (vditor) {
+      if (ready) { try { placeToKeep = currentPlace(); } catch (e) { placeToKeep = null; } }
       try {
         var text = currentText();
         // Undone edits may have been saved in the normal view's version meanwhile, so have the file written again.
