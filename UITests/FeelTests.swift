@@ -38,8 +38,7 @@ final class FeelTests: XCTestCase {
     }
 
     func testTheDocument() {
-        let feel = feel()
-        look(feel, "document")
+        look(feel(), "document", sign: heading)
     }
 
     func testTheOutline() {
@@ -67,7 +66,7 @@ final class FeelTests: XCTestCase {
     }
 
     func testFindAndReplace() {
-        app.typeKey("f", modifierFlags: .command)
+        choose("Edit", "Find", "Find…")
         let toggle = app.descendants(matching: .any)["Toggle Replace"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 10), "the find bar never opened")
         toggle.click()
@@ -78,10 +77,13 @@ final class FeelTests: XCTestCase {
     func testKeyboardShortcuts() { lookAlone("Help", "Keyboard Shortcuts…", window: "Keyboard Shortcuts") }
     func testAbout() { lookAlone("Ouro MD", "About Ouro MD", window: "About Ouro MD") }
 
-    private func choose(_ menu: String, _ item: String) {
-        XCTAssertTrue(app.webViews.staticTexts["The first line of the page"].waitForExistence(timeout: 30), "the page never opened")
-        app.menuBars.menuBarItems[menu].click()
-        app.menuBars.menuItems[item].firstMatch.click()
+    private var heading: XCUIElement { app.webViews.staticTexts["The first line of the page"].firstMatch }
+
+    private func choose(_ menu: String, _ items: String...) {
+        XCTAssertTrue(heading.waitForExistence(timeout: 30), "the page never opened")
+        let menu = app.menuBars.menuBarItems[menu]
+        menu.click()
+        for item in items { menu.menuItems[item].firstMatch.click() }
     }
 
     /// Feel reads every window the app has open, so a window of its own is looked at with the document closed.
@@ -89,8 +91,9 @@ final class FeelTests: XCTestCase {
         choose(menu, item)
         let window = app.windows[title]
         XCTAssertTrue(window.waitForExistence(timeout: 10), "\(title) never opened")
-        let document = app.windows.containing(.webView, identifier: nil).firstMatch
-        document.buttons[XCUIIdentifierCloseWindow].click()
+        // The close button by its place: XCUITest finds none in a window behind another.
+        let document = app.windows["A long page.md"]
+        document.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 26, dy: 26)).click()
         XCTAssertTrue(document.waitForNonExistence(timeout: 10), "the document never closed")
         look(OuroFeel(app), title, sign: window)
     }
