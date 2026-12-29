@@ -113,6 +113,12 @@ final class PasteKeepsSpacesTests: XCTestCase {
           };
           const end = textIn(first, 'a', true), start = textIn(second, 'b c');
           getSelection().setBaseAndExtent(end, end.length, start, 0);
+        } else if (selected === 'between inline runs') {
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          let text;
+          while (walk.nextNode()) if (walk.currentNode.data === 'Z') { text = walk.currentNode; break; }
+          if (!text) return 'separator not found';
+          getSelection().setBaseAndExtent(text, 0, text, 1);
         } else if (selected === 'closing marker') {
           const markers = wrapper.querySelectorAll('.vditor-ir__marker'), marker = markers[markers.length - 1].firstChild;
           getSelection().setBaseAndExtent(marker, 0, marker, marker.length);
@@ -137,6 +143,9 @@ final class PasteKeepsSpacesTests: XCTestCase {
           while (walk.nextNode()) if (walk.currentNode.data.includes('b c')) { text = walk.currentNode; break; }
           if (!text) return 'text after deletion not found';
           getSelection().collapse(text, text.data.indexOf('b c'));
+          document.execCommand('insertText', false, 'X');
+        } else if (action === 'delete and type at caret') {
+          document.execCommand('delete');
           document.execCommand('insertText', false, 'X');
         } else if (action === 'delete hidden marker') {
           const event = new InputEvent('beforeinput', { inputType: 'deleteContentForward', bubbles: true, cancelable: true });
@@ -270,6 +279,14 @@ final class PasteKeepsSpacesTests: XCTestCase {
         let edited = try await editFormatted("**a**\n\n**b c**", type: "strong", selected: "between formatted runs", action: "delete and type")
         XCTAssertTrue(edited.contains("**aXb c**"), edited)
         XCTAssertFalse(edited.contains("****"), edited)
+    }
+
+    func testDeletingSeparatorBetweenInlineRunsJoinsOnlyThoseRuns() async throws {
+        let edited = try await editFormatted("**a**Z**b c**", type: "strong", selected: "between inline runs", action: "delete")
+        XCTAssertEqual(edited, "**ab c**")
+        let typed = try await editFormatted("**a**Z**b c**", type: "strong", selected: "between inline runs",
+                                            action: "delete and type at caret")
+        XCTAssertEqual(typed, "**aXb c**")
     }
 
     func testOneUndoTakesTheWholePasteBack() async throws {

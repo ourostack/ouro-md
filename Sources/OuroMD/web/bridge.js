@@ -1884,10 +1884,7 @@
         if (state.mode === "sv") {
           vditor.getValue = function () { return (this.vditor.sv.element.textContent + "\n").replace(/\n\n$/, "\n"); };
           keepSourceText(vditor.vditor.lute);
-        } else {
-          keepBarsInCells(vditor.vditor.lute);
-          keepAdjacentFormattingRuns(vditor.vditor.lute);
-        }
+        } else { keepBarsInCells(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
         if (state.mode === "sv") { vditor.setValue(state.value, true); }   // Vditor put the text in before this
         applyHeaderFlowPadding();
@@ -2116,10 +2113,7 @@
         return;
       }
       if (e.defaultPrevented) {
-        if (!window.getSelection().isCollapsed) {
-          editingSelection = true;
-          try { document.execCommand("delete"); } finally { editingSelection = false; }
-        }
+        if (!window.getSelection().isCollapsed) { document.execCommand("delete"); }
       }
     }, true);
     var replacing = false;
@@ -2132,45 +2126,44 @@
       e.stopImmediatePropagation();
       if (selection === "cancel") { return; }
       replacing = true;
-      editingSelection = true;
       try {
         if (typed) { document.execCommand("insertText", false, typed); }
         else if (!window.getSelection().isCollapsed) { document.execCommand("delete"); }
-      } finally { replacing = false; editingSelection = false; }
+      } finally { replacing = false; }
     }, true);
   }
 
   // The rendered editor hides formatting markers, so a selection can remove only one side of them.
   var PAIRED = '[data-type="strong"],[data-type="em"],[data-type="s"],[data-type="code"],[data-type="a"]';
-  var editingSelection = false;
 
-  function mergeAdjacentFormattingRuns(root) {
-    Array.from(root.querySelectorAll('[data-type="strong"],[data-type="em"],[data-type="s"]')).reverse().forEach(function (node) {
-      var type = node.dataset.type, selector = type === "strong" ? "strong" : type === "em" ? "em" : "s";
-      var words = Array.from(node.children).find(function (child) { return child.matches(selector); });
+  // WebKit can send input without beforeinput for execCommand. Join only the two runs at the resulting caret.
+  function joinFormattingAtCaret(e) {
+    if (state.mode !== "ir" || !/^delete(?!ByComposition)/.test(e.inputType)) { return; }
+    var sel = window.getSelection(), page = vditor && vditor.vditor.ir.element;
+    if (!page || !sel.rangeCount || !sel.isCollapsed || !page.contains(sel.anchorNode)) { return; }
+    var element = sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement;
+    var block = element.closest("[data-block]");
+    if (!block || !page.contains(block)) { return; }
+    var nodes = block.querySelectorAll('[data-type="strong"],[data-type="em"],[data-type="s"]');
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i], type = node.dataset.type, selector = type === "strong" ? "strong" : type === "em" ? "em" : "s";
       var next = node.nextSibling;
       while (next && next.nodeType === Node.TEXT_NODE && !next.data) { next = next.nextSibling; }
-      while (words && next && next.nodeType === Node.ELEMENT_NODE && next.dataset.type === type) {
-        var following = Array.from(next.children).find(function (child) { return child.matches(selector); });
-        if (!following) { break; }
-        while (following.firstChild) { words.appendChild(following.firstChild); }
-        var after = next.nextSibling;
-        next.remove();
-        next = after;
-        while (next && next.nodeType === Node.TEXT_NODE && !next.data) { next = next.nextSibling; }
-      }
-    });
-  }
-
-  function keepAdjacentFormattingRuns(engine) {
-    var convert = engine.VditorIRDOM2Md;
-    engine.VditorIRDOM2Md = function (html) {
-      if (!editingSelection || typeof html !== "string") { return convert.apply(this, arguments); }
-      var root = vditor && vditor.vditor && vditor.vditor.ir.element;
-      if (!root) { return convert.apply(this, arguments); }
-      mergeAdjacentFormattingRuns(root);
-      return convert.call(this, root.innerHTML);
-    };
+      if (!next || next.nodeType !== Node.ELEMENT_NODE || next.dataset.type !== type) { continue; }
+      var words = Array.from(node.children).find(function (child) { return child.matches(selector); });
+      var following = Array.from(next.children).find(function (child) { return child.matches(selector); });
+      var close = words && words.nextElementSibling, open = following && following.previousElementSibling;
+      if (!words || !following || !close || !open || close.textContent !== open.textContent) { continue; }
+      var between = document.createRange();
+      between.setStart(words, words.childNodes.length);
+      between.setEnd(following, 0);
+      if (between.comparePoint(sel.anchorNode, sel.anchorOffset) !== 0) { continue; }
+      var at = words.childNodes.length;
+      while (following.firstChild) { words.appendChild(following.firstChild); }
+      next.remove();
+      sel.collapse(words, at);
+      break;
+    }
   }
 
   function selectWholeMarkers(typed) {
@@ -2608,6 +2601,7 @@
     // After the guard, which stops the events it holds back from reaching these.
     el.addEventListener("input", keepLineEnds, true);
     el.addEventListener("input", noteTyping, true);
+    el.addEventListener("input", joinFormattingAtCaret, true);
   }
 
   // --- Change highlight -------------------------------------------------
