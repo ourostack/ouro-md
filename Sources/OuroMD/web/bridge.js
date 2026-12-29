@@ -97,20 +97,42 @@
     return previewEndShownAt !== null && Math.abs(preview.scrollTop - previewEndShownAt) < 2;
   }
 
+  // The first code in a window gets its styles after it's drawn, which makes it taller and pushes the end down too.
+  var lastCode = null, lastCodeShownAt = 0, lastCodeGrowth = new ResizeObserver(function () {
+    var preview = document.querySelector("#editor .vditor-preview");
+    if (state.mode === "sv" && preview && lastCode && Math.abs(lastCode.scrollTop - lastCodeShownAt) < 2 &&
+        previewIsWhereItsEndWasShown(preview)) { showPreviewEnd(); }
+  });
+
+  function followGrowthOf(code) {
+    if (code === lastCode) { return; }
+    lastCodeGrowth.disconnect();
+    lastCode = code;
+    if (code) { lastCodeGrowth.observe(code, { box: "border-box" }); }
+  }
+
   function showPreviewEnd() {
     var preview = document.querySelector("#editor .vditor-preview");
     if (!preview) { return; }
-    var below = endBelow(preview, preview.querySelector(".vditor-reset"));
-    if (below > 0) {
-      preview.scrollTop += below + 24;
-      previewEndShownAt = preview.scrollTop;
+    var drawn = preview.querySelector(".vditor-reset"), below = endBelow(preview, drawn);
+    if (below > 0) { preview.scrollTop += below + 24; }
+    previewEndShownAt = preview.scrollTop;
+    // Vditor makes code taller than the window scroll inside its own box, in a quote or a list too.
+    var last = drawn && drawn.lastElementChild;
+    while (last && last.tagName !== "PRE") { last = last.lastElementChild; }
+    var code = last && last.querySelector("code");
+    if (code) {
+      code.scrollTop = code.scrollHeight;
+      lastCodeShownAt = code.scrollTop;
     }
+    followGrowthOf(code || null);
   }
 
   // Vditor places the preview in proportion as the typing side scrolls, which can leave out the end.
   function keepPreviewEndInView() {
     var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
     previewEndShownAt = null;
+    followGrowthOf(null);
     if (!side) { return; }
     side.addEventListener("scroll", function () {
       if (state.mode === "sv" && typingSideShowsEnd(side)) { showPreviewEnd(); }
@@ -2885,18 +2907,85 @@
     return inner && inner[inner.currentMode] && inner[inner.currentMode].element;
   }
 
+  // WebKit gives a caret beside an element, or in an empty one, no size. It's drawn where that element begins or the one before it ends.
+  function caretRect(selection) {
+    var rect = selection.getRangeAt(0).getBoundingClientRect(), node = selection.focusNode, at = selection.focusOffset;
+    if (rect.height) { return rect; }
+    var next = node.nodeType === 1 && node.childNodes[at], back = !next;
+    var beside = next || (node.nodeType === 1 && node.childNodes[at - 1]) || node;
+    while (beside && beside !== editingSurface()) {
+      var range = document.createRange();
+      range.selectNode(beside);
+      var rects = Array.from(range.getClientRects()).filter(function (one) { return one.height; });
+      if (rects.length) {
+        var edge = rects[back ? rects.length - 1 : 0], height = Math.min(edge.height, 24);
+        return back ? new DOMRect(edge.left, edge.bottom - height, 0, height) : new DOMRect(edge.left, edge.top, 0, height);
+      }
+      if (beside.previousSibling) { beside = beside.previousSibling; back = true; } else { beside = beside.parentNode; }
+    }
+    return null;
+  }
+
   // Vditor inserts and restores text itself, so WebKit does not scroll to the resulting caret as it does for typing.
   function revealCaret(root) {
     var selection = window.getSelection();
     if (!root || root !== editingSurface() || !root.contains(document.activeElement) ||
         !selection || !selection.isCollapsed || !selection.rangeCount || !root.contains(selection.focusNode)) { return; }
-    var caret = selection.getRangeAt(0).getBoundingClientRect();
-    if (!caret.height) { return; }
+    var caret = caretRect(selection);
+    if (!caret) { return; }
     var scroller = pageScroller(), bounds = state.mode === "sv" ? scroller.getBoundingClientRect() : null;
     var top = Math.max(editorViewportTop(), bounds ? bounds.top : 0);
     var bottom = Math.min(window.innerHeight, bounds ? bounds.bottom : window.innerHeight);
     var delta = caret.top < top ? caret.top - top - 8 : caret.bottom > bottom - 24 ? caret.bottom - bottom + 24 : 0;
     if (delta) { scroller.scrollBy({ top: delta, behavior: "auto" }); }
+  }
+
+  // Vditor marks the caret's place inside the last thing pasted, and a table or a rule can't hold the mark. The caret
+  // ends up in front of a table, or stays in the words above a rule.
+  function caretAfterPastedBlock(root, before) {
+    var selection = window.getSelection(), at = selection.focusNode;
+    var block = at === root ? root.childNodes[selection.focusOffset] : at;
+    if (!block || block.nodeName !== "TABLE") {
+      var rules = Array.from(root.querySelectorAll("hr"));
+      if (!at || rules.length <= before.rules) { return; }
+      block = rules.filter(function (rule) { return before.blocks.indexOf(rule) < 0; }).pop();
+      if (!block || !(at.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)) { return; }
+    }
+    if (block && root.contains(block) && before.blocks.indexOf(block) < 0) { caretOnLineAfter(block); }
+  }
+
+  function caretOnLineAfter(block) {
+    var line = document.createElement("p");
+    line.setAttribute("data-block", "0");
+    line.textContent = "\u200b";
+    block.after(line);
+    window.getSelection().collapse(line.firstChild, 1);
+  }
+
+  // Vditor puts the caret where it was after the edit before, or as the document opened. Put it where the text changed.
+  function caretAtChange(root, changed) {
+    var text = root.textContent, at = 0, same = 0, sel = window.getSelection(), front = document.createRange();
+    if (text === changed) { return; }
+    while (at < text.length && text[at] === changed[at]) { at += 1; }
+    while (same < text.length && text[text.length - 1 - same] === changed[changed.length - 1 - same]) { same += 1; }
+    // The caret goes behind words that came back. Text that repeats what's beside it, such as a doubled letter, could
+    // have changed at any place from first to last. A line end most likely belongs to what was pasted after it.
+    var first = text.length - same, last = Math.max(first, at + Math.max(0, text.length - changed.length));
+    front.selectNodeContents(root);
+    if (sel.focusNode && root.contains(sel.focusNode)) {
+      front.setEnd(sel.focusNode, sel.focusOffset);
+      var caret = front.toString().length;
+      if (caret >= first && caret <= last) { return; }
+    }
+    at = last;
+    while (at > first && text[at - 1] === "\n") { at -= 1; }
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), node = null, next;
+    while ((next = walker.nextNode())) {
+      node = next;
+      if (at <= node.length) { break; }
+      at -= node.length;
+    }
+    if (node) { sel.collapse(node, Math.min(at, node.length)); }
   }
 
   function installPasteCaretReveal() {
@@ -2905,6 +2994,8 @@
     document.addEventListener("paste", function (event) {
       var root = editingSurface();
       if (!root || !root.contains(event.target)) { return; }
+      var before = { blocks: Array.from(root.querySelectorAll("table,hr")), rules: root.querySelectorAll("hr").length };
+      setTimeout(function () { caretAfterPastedBlock(root, before); }, 0);
       afterEditorSettles(function () { revealCaret(root); }, root);
     }, true);
   }
@@ -3240,6 +3331,57 @@
     return !!last && /^(P|LI|H[1-6])$/.test(last.tagName);
   }
 
+  // Pasting into a list item, Vditor puts a bulleted list's items below it and drops whatever came after that list.
+  function keepAfterList(dt) {
+    var root = editingSurface(), at = window.getSelection().focusNode, near = at && (at.nodeType === 1 ? at : at.parentElement);
+    var item = near && near.closest("li");
+    if (!item || near.closest("code,[data-type$='-block']")) { return; }
+    var blocks = pastedBlocks(dt.getData("text/plain"), dt.getData("text/html"));
+    if (blocks.length < 2 || blocks[0].tagName !== "UL") { return; }
+    // Vditor writes the list anew as it pastes, along with any list right after it, so go by what stands below.
+    var below = item;
+    while (below.parentElement !== root) { below = below.parentElement; }
+    do { below = below.nextElementSibling; } while (below && /^[UO]L$/.test(below.tagName));
+    setTimeout(function () {
+      var behind = splitListBehind(root, blocks[0].childElementCount);
+      if (behind !== undefined) { below = behind; }
+      var rest = document.createElement("div");
+      rest.innerHTML = Lute.Sanitize(blocks.slice(1).map(function (block) { return block.outerHTML; }).join(""));
+      var last = rest.lastElementChild;
+      Array.from(rest.childNodes).forEach(function (node) {
+        root.insertBefore(node, below && below.parentElement === root ? below : null);
+      });
+      if (/^(P|H[1-6]|UL|OL|BLOCKQUOTE)$/.test(last.tagName)) {
+        window.getSelection().selectAllChildren(last);
+        window.getSelection().collapseToEnd();
+      } else {
+        caretOnLineAfter(last);
+      }
+      root.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    }, 0);
+  }
+
+  // The pasted items follow the caret's item, in a list of their own if their bullets differ. Ends the list after them
+  // and returns what now stands below it.
+  function splitListBehind(root, pasted) {
+    var at = window.getSelection().focusNode, near = at && root.contains(at) && (at.nodeType === 1 ? at : at.parentElement);
+    var item = near && near.closest("li");
+    for (; item && pasted; pasted -= 1) {
+      var next = item.nextElementSibling, following = item.parentElement.nextElementSibling;
+      item = next || (following && /^[UO]L$/.test(following.tagName) ? following.firstElementChild : null);
+    }
+    while (item && item.parentElement && item.parentElement.parentElement !== root) { item = item.parentElement; }
+    var list = item && item.parentElement;
+    if (!list || item.nodeName !== "LI" || !/^[UO]L$/.test(list.tagName)) { return undefined; }
+    if (item.nextElementSibling) {
+      var behind = list.cloneNode(false);
+      if (list.tagName === "OL") { behind.start = list.start + Array.from(list.children).indexOf(item) + 1; }
+      while (item.nextSibling) { behind.appendChild(item.nextSibling); }
+      list.after(behind);
+    }
+    return list.nextElementSibling;
+  }
+
   function pastedBlocks(text, html) {
     var lute = vditor.vditor.lute;
     return blocksOf(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text));
@@ -3293,7 +3435,7 @@
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
         if (!e.defaultPrevented) { pasteTyped(e, dt); }
-        if (!e.defaultPrevented && state.mode !== "sv") { countPaste(); }
+        if (!e.defaultPrevented && state.mode !== "sv") { keepAfterList(dt); countPaste(); }
       }
       return;
     }
@@ -3320,6 +3462,47 @@
     var sel = window.getSelection();
     var selected = sel ? sel.toString() : "";
     document.execCommand("insertText", false, prefix + selected + suffix);
+  }
+
+  // Typing several lines would lose their line ends in Source mode and add blank lines in the normal view, so those are
+  // pasted, once the words they replace are gone: Vditor would make a link of an address put over them.
+  function pastePlain(text) {
+    var sel = window.getSelection(), root = editingSurface();
+    if (!state.editable) { return; }
+    if (!root || !sel || !root.contains(sel.focusNode) || !/[\r\n]/.test(text) || !/\S/.test(text)) {
+      if (root) { afterEditorSettles(function () { revealCaret(root); }, root); }
+      insertAtCursor(text);
+      return;
+    }
+    if (!sel.isCollapsed) { document.execCommand("delete"); }
+    if (state.mode !== "sv") { splitParagraph(root, text); }
+    var at = window.getSelection().focusNode;
+    var plain = new DataTransfer();
+    plain.setData("text/plain", text);
+    (at.nodeType === 1 ? at : at.parentElement).dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: plain }));
+  }
+
+  // Vditor puts several blocks below the paragraph they're pasted into, so the words behind the caret go below them
+  // first. It puts a single paragraph in among the words there and drops the line ends around it.
+  function splitParagraph(root, text) {
+    var sel = window.getSelection(), single = isOneParagraph(text, "");
+    function paragraph() {
+      var at = sel.focusNode, found = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
+      return found && found.parentElement === root ? found : null;
+    }
+    function hasWords(ahead) {
+      var line = paragraph(), side = document.createRange();
+      if (!line) { return false; }
+      side.selectNodeContents(line);
+      if (ahead) { side.setEnd(sel.focusNode, sel.focusOffset); } else { side.setStart(sel.focusNode, sel.focusOffset); }
+      return /[^\s\u200b]/.test(side.toString());
+    }
+    if (single && /^[^\S\r\n]*[\r\n]/.test(text) && hasWords(true)) { document.execCommand("insertParagraph"); }
+    if ((single && !/[\r\n]\s*$/.test(text)) || !hasWords(false)) { return; }
+    document.execCommand("insertParagraph");
+    var above = paragraph();
+    above = above && above.previousElementSibling;
+    if (above) { sel.selectAllChildren(above); sel.collapseToEnd(); }
   }
 
   function insertAtCursor(text) {
@@ -3770,7 +3953,10 @@
       try {
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
+        var root = editingSurface(), changed = root.textContent;
         vditor.vditor.undo.undo(vditor.vditor);
+        caretAtChange(root, changed);
+        afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
         setDirty(true);
         postCount(state.value);
@@ -3791,7 +3977,7 @@
       } catch (e) { /* ignore */ }
     },
     focus: function () { if (vditor) { try { vditor.focus(); } catch (e) { /* ignore */ } } },
-    insertText: function (text) { if (text) { insertAtCursor(text); } },
+    insertText: function (text) { if (text) { pastePlain(text); } },
     // Explicit Edit ▸ Copy as ▸ {markdown, plain, html}. Sets the mode for the
     // unified copy handler above, then fires a synthetic copy so that handler
     // writes the requested flavor to the clipboard.
