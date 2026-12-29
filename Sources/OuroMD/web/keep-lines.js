@@ -2,11 +2,13 @@
   "use strict";
 
   // The normal view writes the whole document its own way: a table's columns padded, a list's indents and a file's blank
-  // lines changed. So only the lines somebody edited come from it, and every other line stays as the file has it.
+  // lines changed. So only what somebody edited comes from it, and everything else stays as the file has it.
 
   var DELIMITER = /^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
   // A line whose place depends on the lines around it.
   var NESTS = /^(?:[ \t>]|[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|`{3}|~{3}|\$\$|<)/;
+  // What a line starts with before its words: spaces, quote and list marks, a task's box.
+  var LEAD = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)*/;
 
   // Says of each line in turn whether it's in a code block, its fences included.
   function codeBlocks() {
@@ -20,6 +22,28 @@
       if (fence && fence[1].charAt(0) === open.charAt(0) && fence[1].length >= open.length && !fence[2].trim()) { open = null; }
       return true;
     };
+  }
+  // The same for all text that isn't read as Markdown: code, math and HTML.
+  function literals(lines) {
+    var inCode = codeBlocks(), end = null;
+    return lines.map(function (line) {
+      if (end) {
+        if (end.test(line)) { end = null; }
+        return true;
+      }
+      if (inCode(line)) { return true; }
+      var words = line.replace(/^[ \t>]*/, ""), tag;
+      if (/^\$\$/.test(words)) {
+        if (!/^\$\$.*\$\$[ \t]*$/.test(words)) { end = /\$\$[ \t]*$/; }
+        return true;
+      }
+      if (/^<!--/.test(words)) { end = /-->/; }
+      else if ((tag = /^<(pre|script|style|textarea)\b/i.exec(words))) { end = new RegExp("</" + tag[1] + ">", "i"); }
+      else if (/^<\/?[a-z][a-z0-9-]*(?:[\s>\/]|$)/i.test(words)) { end = /^[ \t>]*$/; }
+      else { return false; }
+      if (end.test(words)) { end = null; }
+      return true;
+    });
   }
   function isBlank(line) { return !/[^\s>]/.test(line); }
 
@@ -40,25 +64,53 @@
     var tables = lines.map(function () { return -1; }), code = lines.map(codeBlocks());
     for (var i = 0; i < lines.length; i++) {
       if (code[i] || !i || tables[i] >= 0 || lines[i].indexOf("|") < 0 || !DELIMITER.test(lines[i])) { continue; }
+      if (cellsOf(lines[i - 1]).length !== cellsOf(lines[i]).length) { continue; }
       if (lines[i - 1].indexOf("|") < 0 || /^[ >]*(?: {4}|\t)/.test(lines[i - 1].replace(/^(?: {0,3}> ?)+/, ""))) { continue; }
       for (var row = i - 1; row < lines.length && lines[row].indexOf("|") >= 0; row++) { tables[row] = i - 1; }
     }
     return tables;
   }
 
-  // Two lines with one key say the same: a table's rows whatever their spacing, any other line letter for letter.
+  // The line of dashes or equals signs under a heading. The normal view makes it as long as the heading.
+  var UNDERLINE = /^([ \t>]*)(?:-+|=+)[ \t]*$/;
+  function isUnderline(lines, i) { return i > 0 && UNDERLINE.test(lines[i]) && !isBlank(lines[i - 1]) && !UNDERLINE.test(lines[i - 1]); }
+
+  function partsOf(line) {
+    var lead = LEAD.exec(line)[0], rest = line.slice(lead.length), tail = /[ \t]*$|\\$/.exec(rest)[0];
+    return { lead: lead, words: rest.slice(0, rest.length - tail.length), tail: tail };
+  }
+
+  // Two lines with one key say the same: a table's rows whatever their spacing, a list's items whatever their indent and
+  // number. Lines that aren't Markdown match letter for letter.
   function keysOf(lines, tables) {
+    var literal = literals(lines);
     return lines.map(function (line, i) {
-      if (tables[i] < 0) { return line; }
-      var cells = cellsOf(line);
-      if (i === tables[i] + 1) { cells = cells.map(function (cell) { return cell.replace(/-+/, "-"); }); }
-      return "\ufdd2" + /^[ \t>]*/.exec(line)[0].replace(/[ \t]/g, "") + cells.join("\ufdd2");
+      if (tables[i] >= 0) {
+        var cells = cellsOf(line);
+        if (i === tables[i] + 1) { cells = cells.map(function (cell) { return cell.replace(/-+/, "-"); }); }
+        return "\ufdd2" + /^[ \t>]*/.exec(line)[0].replace(/[ \t]/g, "") + cells.join("\ufdd2");
+      }
+      if (literal[i]) { return line; }
+      if (isUnderline(lines, i)) { return "\ufdd5" + line.replace(/[ \t]/g, "").replace(/([-=])[-=]*$/, "$1"); }
+      var parts = partsOf(line);
+      return parts.lead.replace(/[ \t]/g, "").replace(/\d+(?=[.)])/g, "1").toLowerCase() + "\ufdd4" + parts.words;
     });
   }
 
   // Pairs of matching lines, in order. `matches` pairs only the lines found once when both texts are long, so look again
   // between those.
   function align(before, after) {
+    var top = 0, end = 0, most = Math.min(before.length, after.length), out = [];
+    while (top < most && before[top] === after[top]) { out.push([top, top]); top++; }
+    while (end < most - top && before[before.length - 1 - end] === after[after.length - 1 - end]) { end++; }
+    between(before.slice(top, before.length - end), after.slice(top, after.length - end)).forEach(function (pair) {
+      out.push([pair[0] + top, pair[1] + top]);
+    });
+    for (; end > 0; end--) { out.push([before.length - end, after.length - end]); }
+    return out;
+  }
+  function between(before, after) {
+    if (!before.length || !after.length) { return []; }
     var pairs = window.OuroChangeMarks.matches(before.map(function (key) { return { signature: key }; }), after);
     if (!pairs.length || before.length * after.length <= 250000) { return pairs; }
     var out = [], a = 0, b = 0;
@@ -93,94 +145,189 @@
     return out.join("\n");
   }
 
-  // Where each link address or footnote's text starts and ends, such as `[1]: https://example.com`.
-  // One can be in a list or a quote too, behind its spaces or marks.
+  // Where each link address or footnote's text starts and ends, such as `[1]: https://example.com`. One can be in a list
+  // or a quote too, behind its spaces or marks.
   function definitions(lines) {
-    var found = [], code = lines.map(codeBlocks());
+    if (!lines.some(function (line) { return line.indexOf("]:") > 0; })) { return []; }
+    var found = [], literal = literals(lines), last = 0;
     for (var i = 0; i < lines.length; i++) {
-      var start = code[i] ? null : /^([ \t>]*)(\[(?:\\.|[^\]\\])+\]:)/.exec(lines[i]);
-      if (!start) { continue; }
-      var end = i + 1;
-      for (var next = end; next < lines.length && (!lines[next].trim() || /^(?: {4}|\t)/.test(lines[next])); next++) {
+      var start = literal[i] ? null : /^([ \t>]*)(\[(?:\\.|[^\]\\])+\]:)[ \t]*(.*)$/.exec(lines[i]);
+      if (!start || (i > last && !isBlank(lines[i - 1]))) { continue; }
+      var isNote = start[2].charAt(1) === "^", end = i + 1;
+      if (!isNote && !/^(?:<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:"[^]*"|'[^]*'|\([^]*\)))?[ \t]*$/.test(start[3])) { continue; }
+      for (var next = end; isNote && next < lines.length && (!lines[next].trim() || /^(?: {4}|\t)/.test(lines[next])); next++) {
         if (lines[next].trim()) { end = next + 1; }
       }
       found.push({ from: i, end: end, lead: start[1], label: start[2], text: lines.slice(i, end).join("\n").slice(start[1].length) });
+      last = end;
       i = end - 1;
     }
     return found;
   }
 
-  // Vditor moves those to the end of the document at the first edit. Put them back where they were.
-  function withDefinitionsBack(before, after) {
-    function atEnd(lines, blocks) {
-      var isOther = lines.map(function (line) { return !!line.trim(); });
-      blocks.forEach(function (block) { for (var i = block.from; i < block.end; i++) { isOther[i] = false; } });
-      return blocks.filter(function (block) { return block.from > isOther.lastIndexOf(true); });
-    }
-    var blocks = definitions(before), settled = atEnd(before, blocks), ends = atEnd(after, definitions(after));
-    var pairs = [];
-    var moved = blocks.filter(function (block) { return settled.indexOf(block) < 0; }), extra = [];
-    function pairUp(name) {
-      moved = moved.filter(function (block) {
-        var at = ends.findIndex(function (end) { return end[name] === block[name]; });
-        if (at >= 0) { pairs.push({ was: block, now: ends.splice(at, 1)[0] }); }
-        return at < 0;
-      });
-    }
-    pairUp("text");
-    pairUp("label");   // one that was edited
-    if (!pairs.length) { return after; }
-    // Vditor writes one in a list twice after an edit to the list.
-    ends = ends.filter(function (end) {
-      var twice = pairs.some(function (pair) { return pair.now.text === end.text; }) && !settled.some(function (block) { return block.text === end.text; });
-      if (twice) { extra.push(end); }
-      return !twice;
-    });
-    // Where the words that came after each one are now.
-    var words = before.slice(), left = after.slice();
-    blocks.forEach(function (block) { for (var i = block.from; i < block.end; i++) { words[i] = "\ufdd3"; } });
-    var place = {}, put = {};
-    align(words, after).forEach(function (pair) { place[pair[0]] = pair[1]; });
-    pairs.sort(function (one, other) { return one.was.from - other.was.from; }).forEach(function (pair) {
-      var next = pair.was.end;
-      while (next < before.length && (place[next] === undefined || !before[next].trim())) { next++; }
-      if (next === before.length) { return; }
-      var at = place[next], end = pair.was.end;
-      while (!before[end].trim()) { end++; }
-      var gap = before.slice(pair.was.end, end);
-      put[at] = (put[at] || []).concat(pair.was.text === pair.now.text ? before.slice(pair.was.from, pair.was.end) : (pair.was.lead + pair.now.text).split("\n"), gap);
-      extra.concat(pair.now).forEach(function (block) {
-        if (block.text !== pair.now.text) { return; }
-        for (var i = block.from; i < block.end; i++) { left[i] = null; }
-        if (block.from && !after[block.from - 1].trim()) { left[block.from - 1] = null; }
-      });
-    });
+  // Lute puts nothing between one of those and the paragraph below it.
+  function withGaps(lines) {
+    var gaps = {};
+    definitions(lines).forEach(function (block) { if (!block.lead) { gaps[block.end] = true; } });
+    var isStart = {};
+    definitions(lines).forEach(function (block) { isStart[block.from] = true; });
     var out = [];
-    left.forEach(function (line, i) {
-      if (put[i]) { out = out.concat(put[i]); }
-      if (line !== null) { out.push(line); }
+    lines.forEach(function (line, i) {
+      if (gaps[i] && !isStart[i] && line.trim()) { out.push(""); }
+      out.push(gaps[i] && !line.trim() ? "" : line);
     });
     return out;
   }
 
-  // `given` is the file's text, and `base` is what the normal view writes for it before anybody edits it. Returns a
-  // function that puts what the normal view writes later into the file's own lines. `write(text)` is what the normal view
-  // writes for a text.
+  // Vditor moves those to the end of the document at the first edit. Put each back in the gap between the lines it was
+  // between. One with no such gap left stays at the end, where it works too.
+  function withDefinitionsBack(before, after) {
+    var blocks = definitions(before);
+    if (!blocks.length) { return after; }
+    function endOf(lines, found) {
+      var isOther = lines.map(function (line) { return !isBlank(line); });
+      found.forEach(function (block) { for (var i = block.from; i < block.end; i++) { isOther[i] = false; } });
+      return isOther.lastIndexOf(true) + 1;
+    }
+    function count(lines, end) {
+      var found = {};
+      for (var i = 0; i < end; i++) { var key = "$" + lines[i].replace(/^[ \t>]*/, ""); found[key] = (found[key] || 0) + 1; }
+      return found;
+    }
+    var tail = definitions(after), oldEnd = endOf(before, blocks), newEnd = endOf(after, tail);
+    var was = count(before, oldEnd), is = count(after, newEnd), byText = {}, byLabel = {};
+    tail = tail.filter(function (block) { return block.from >= newEnd; });
+    if (!tail.length) { return after; }
+    tail.forEach(function (block) {
+      (byText["$" + block.text] = byText["$" + block.text] || []).push(block);
+      (byLabel["$" + block.label] = byLabel["$" + block.label] || []).push(block);
+    });
+    function take(from, key) {
+      var list = from["$" + key] || [];
+      while (list.length && list[0].taken) { list.shift(); }
+      if (!list.length) { return null; }
+      list[0].taken = true;
+      return list.shift();
+    }
+    var settled = {}, moved = [];
+    blocks.forEach(function (block) {
+      if (block.from >= oldEnd) { settled["$" + block.text] = true; take(byText, block.text); return; }
+      // Text that only looks like one is still where it was.
+      var key = "$" + block.text.split("\n")[0];
+      if ((was[key] || 0) <= (is[key] || 0)) { return; }
+      was[key]--;
+      moved.push(block);
+    });
+    moved.forEach(function (block) { block.now = take(byText, block.text); });
+    moved.forEach(function (block) { block.now = block.now || take(byLabel, block.label); });   // one that was edited
+    moved = moved.filter(function (block) { return block.now; });
+    if (!moved.length) { return after; }
+
+    var isGone = {}, texts = {};
+    moved.forEach(function (block) { texts["$" + block.now.text] = true; });
+    tail.forEach(function (block) {
+      // Vditor writes one in a list twice after an edit to the list.
+      var isTwice = !block.taken && texts["$" + block.text] && !settled["$" + block.text];
+      if (!isTwice && !moved.some(function (one) { return one.now === block; })) { return; }
+      for (var i = block.from; i < block.end; i++) { isGone[i] = true; }
+    });
+    var left = [];
+    after.forEach(function (line, i) {
+      if (isGone[i] || (i > newEnd && isBlank(line) && left.length && isBlank(left[left.length - 1]))) { return; }
+      left.push(line);
+    });
+
+    // Each gap one was in, as the lines above and below it.
+    var isMoved = {}, slots = [];
+    moved.forEach(function (block) { for (var i = block.from; i < block.end; i++) { isMoved[i] = block; } });
+    moved.forEach(function (block) {
+      if (slots.length && block.from < slots[slots.length - 1].end) { return; }
+      var from = block.from, end = block.end;
+      while (from && isBlank(before[from - 1])) { from--; }
+      while (end < before.length && (isBlank(before[end]) || isMoved[end])) { end++; }
+      slots.push({ from: from, end: end });
+    });
+    var oldKeys = keysOf(before, tablesIn(before)), literal = literals(left), place = {};
+    Object.keys(isMoved).forEach(function (i) { oldKeys[i] = "\ufdd3"; });
+    align(oldKeys, keysOf(left, tablesIn(left))).forEach(function (pair) { if (!isBlank(before[pair[0]])) { place[pair[0]] = pair[1]; } });
+
+    function gapFrom(at, slot) {
+      var end = at;
+      while (end < left.length && isBlank(left[end])) { end++; }
+      if ((end === at && at && at < left.length) || (at && end > at && literal[at] && literal[at - 1] && literal[end])) { return null; }
+      return end === left.length || !/^[ \t]/.test(left[end]) || left[end] === before[slot.end] ? { from: at, end: end } : null;
+    }
+    function gapBefore(at, slot) {
+      while (at > 0 && isBlank(left[at - 1])) { at--; }
+      return gapFrom(at, slot);
+    }
+    // Both lines were edited, so count the gaps from the nearest line that wasn't.
+    function gapByCount(slot) {
+      var up = slot.from - 1, down = slot.end;
+      while (up >= 0 && place[up] === undefined) { up--; }
+      while (down < before.length && place[down] === undefined) { down++; }
+      function starts(lines, from, end) {
+        var found = [];
+        for (var i = from; i < end; i++) {
+          if ((isBlank(lines[i]) || (lines === before && isMoved[i])) && !(i > from && (isBlank(lines[i - 1]) || (lines === before && isMoved[i - 1])))) { found.push(i); }
+        }
+        return found;
+      }
+      var old = starts(before, up + 1, down), now = starts(left, up < 0 ? 0 : place[up] + 1, down < before.length ? place[down] : left.length);
+      return old.length === now.length && old.indexOf(slot.from) >= 0 ? gapFrom(now[old.indexOf(slot.from)], slot) : null;
+    }
+    var put = {}, ends = {}, over = [];
+    slots.forEach(function (slot) {
+      var up = slot.from ? place[slot.from - 1] : -1, down = place[slot.end];
+      var gap = (up !== undefined && gapFrom(up + 1, slot)) || (down !== undefined && gapBefore(down, slot)) || gapByCount(slot);
+      var lines = [];
+      for (var i = slot.from; i < slot.end; i++) {
+        var block = isMoved[i];
+        if (!block) { lines.push(before[i]); continue; }
+        lines = lines.concat(block.text === block.now.text ? before.slice(block.from, block.end) : (block.lead + block.now.text).split("\n"));
+        i = block.end - 1;
+      }
+      if (!gap) {
+        over = over.concat(lines.filter(function (line) { return !isBlank(line); }).map(function (line) { return line.replace(/^[ \t>]*(?=\[)/, ""); }));
+        return;
+      }
+      if (put[gap.from] && isBlank(put[gap.from][put[gap.from].length - 1]) && isBlank(lines[0])) { lines.shift(); }
+      put[gap.from] = (put[gap.from] || []).concat(lines);
+      ends[gap.from] = gap.end;
+    });
+    var out = [];
+    for (var i = 0; i <= left.length; i++) {
+      if (put[i]) {
+        out = out.concat(put[i]);
+        if (ends[i] > i) { i = ends[i] - 1; continue; }
+      }
+      if (i < left.length) { out.push(left[i]); }
+    }
+    if (over.length) {
+      while (out.length && isBlank(out[out.length - 1])) { out.pop(); }
+      out = out.concat([""], over, [""]);
+    }
+    return out;
+  }
+
+  // `given` is the file's text, and `base` is what the editor writes for it before anybody edits it. Returns a function
+  // that puts what the editor writes later into the file's own lines. `write(text)` is what the editor writes for a text.
+  // Source mode writes what's typed, so it has no `write`, and its lines match letter for letter.
   function create(given, base, write) {
-    var G = given.split("\n"), B = tidy(base).split("\n");
+    var G = given.split("\n"), B = linesOf(base);
     var ending = /\r$/.test(G[0]) ? "\r" : "";
     var bare = G.map(function (line) { return line.replace(/\r$/, ""); });
-    var tables = tablesIn(B), keys = keysOf(B, tables);
+    var tables = write ? tablesIn(B) : B.map(function () { return -1; }), keys = write ? keysOf(B, tables) : B, literal = literals(B);
+    function linesOf(text) { return write ? withGaps(tidy(text).split("\n")) : tidy(text, true).split("\n"); }
     // The two texts in pieces: a pair of matching lines, or a run of lines with no match.
     var pieces = [], owner = [], g = 0, b = 0;
-    align(keysOf(bare, tablesIn(bare)), keys).concat([[G.length, B.length]]).forEach(function (pair) {
+    align(write ? keysOf(bare, tablesIn(bare)) : bare, keys).concat([[G.length, B.length]]).forEach(function (pair) {
       if (pair[0] > g || pair[1] > b) { pieces.push({ g: g, gEnd: pair[0], b: b, bEnd: pair[1] }); }
       if (pair[0] < G.length) { pieces.push({ g: pair[0], gEnd: pair[0] + 1, b: pair[1], bEnd: pair[1] + 1, pair: true }); }
       g = pair[0] + 1;
       b = pair[1] + 1;
     });
     pieces.forEach(function (piece, at) { for (var i = piece.b; i < piece.bEnd; i++) { owner[i] = at; } });
-    var code = B.map(codeBlocks());
     // The tables whose own spacing isn't the normal view's, by the line they start on.
     var respaced = {};
     B.forEach(function (line, i) {
@@ -189,38 +336,73 @@
 
     // Whether the normal view makes one document of both, blank lines aside.
     function same(text, now) {
-      function squash(markdown) { return tidy(markdown).replace(/(?:^[ \t>]*\n)+/gm, "\n").trim(); }
+      function squash(markdown) { return withGaps(tidy(markdown).split("\n")).join("\n").replace(/(?:^[ \t>]*\n)+/gm, "\n").trim(); }
+      if (text === now || !write) { return true; }
       var written = squash(write(text));
       return written === squash(now) || written === squash(write(now));
     }
 
     function untouched(i) { return pieces[owner[i]].pair && bare[pieces[owner[i]].g] === B[i]; }
 
-    return function (now) {
-      var N = withDefinitionsBack(B, tidy(now).split("\n")), rows = tablesIn(N);
-      now = N.join("\n");
-      var kept = B.map(function () { return -1; }), from = N.map(function () { return -1; });
-      align(keys, keysOf(N, rows)).forEach(function (pair) { kept[pair[0]] = pair[1]; from[pair[1]] = pair[0]; });
+    // An edited line with the file's own indent, mark and line break around its words.
+    function inFileStyle(i, line, isWhole) {
+      if (!pieces[owner[i]].pair || literal[i]) { return line; }
+      if (keys[i].charAt(0) === "\ufdd5" && UNDERLINE.test(line)) { return bare[pieces[owner[i]].g]; }
+      var file = partsOf(bare[pieces[owner[i]].g]), old = partsOf(B[i]), now = partsOf(line), lead = now.lead;
+      if (now.lead === old.lead) { lead = file.lead; }
+      else if (now.lead.replace(/\[[ xX]\]/, "") === old.lead.replace(/\[[ xX]\]/, "")) {
+        lead = file.lead.replace(/\[[ xX]\]/, /\[ \]/.test(now.lead) ? "[ ]" : "[x]");
+      } else if (now.lead.replace(/\d+(?=[.)])/, "") === old.lead.replace(/\d+(?=[.)])/, "")) {
+        // The items below a new one have new numbers. A list that numbers them all alike keeps doing so.
+        var number = /\d+(?=[.)])/;
+        lead = number.exec(file.lead)[0] === number.exec(old.lead)[0] ? file.lead.replace(number, number.exec(now.lead)[0]) : file.lead;
+      }
+      return lead + now.words + (isWhole && now.tail === old.tail ? file.tail : now.tail);
+    }
 
-      // Every edit, as the lines that stayed on either side of it.
-      var edits = [], last = -1;
+    // Whether these lines open with the file's own properties.
+    function startsAlike(lines) {
+      var close = /^---\s*$/.test(bare[0]) ? bare.findIndex(function (line, i) { return i && /^---\s*$/.test(line); }) : -1;
+      return close > 0 && G.slice(0, close + 1).every(function (line, i) { return lines[i] === line; });
+    }
+
+    return function (now) {
+      var N = linesOf(now), rows;
+      if (write) { N = withDefinitionsBack(B, N); }
+      rows = write ? tablesIn(N) : N.map(function () { return -1; });
+      var kept = B.map(function () { return -1; }), from = N.map(function () { return -1; });
+      align(keys, write ? keysOf(N, rows) : N).forEach(function (pair) { kept[pair[0]] = pair[1]; from[pair[1]] = pair[0]; });
+
+      // Every edit, as the lines that stayed on either side of it. `was` is the line that each edited one came from.
+      var edits = [], last = -1, was = {}, isWhole = {};
       for (var i = 0; i <= B.length; i++) {
         if (i < B.length && kept[i] < 0) { continue; }
         var top = last < 0 ? -1 : kept[last], end = i < B.length ? kept[i] : N.length;
-        if (i - last > 1 || end - top > 1) { edits.push({ b: last, bEnd: i, n: top, nEnd: end }); }
+        if (i - last > 1 || end - top > 1) {
+          edits.push({ b: last, bEnd: i, n: top, nEnd: end });
+          for (var k = 1; k < Math.min(i - last, end - top); k++) {
+            was[top + k] = last + k;
+            isWhole[top + k] = i - last === end - top;
+          }
+        }
+        // The words are the same, but the normal view wrote them another way.
+        if (i < B.length && N[kept[i]] !== B[i]) {
+          edits.push({ b: i - 1, bEnd: i + 1, n: kept[i] - 1, nEnd: kept[i] + 1, isSpacing: true });
+          was[kept[i]] = i;
+          isWhole[kept[i]] = true;
+        }
         last = i;
       }
-      // The normal view spaced a row again. Look at the whole document before calling that no edit.
-      var spaced = B.some(function (line, i) { return kept[i] >= 0 && N[kept[i]] !== line; });
-      if (!edits.length && !spaced) { return given; }
+      if (!edits.length) { return given; }
 
       // An edit to a paragraph, a heading or a table's rows, between lines the normal view leaves alone, can't change
       // what the lines around it are.
       function isPlain(edit) {
         var old = B.slice(edit.b + 1, edit.bEnd), next = N.slice(edit.n + 1, edit.nEnd), inTable = true;
-        if (!old.length || !next.length) { return false; }
+        if (edit.isSpacing || !old.length || !next.length) { return false; }
         for (var i = edit.b + 1; i < edit.bEnd; i++) {
-          if (!pieces[owner[i]].pair || code[i]) { return false; }
+          if (!untouched(i) && tables[i] < 0) { return false; }
+          if (!pieces[owner[i]].pair || literal[i]) { return false; }
           inTable = inTable && tables[i] >= 0;
         }
         for (var j = edit.n + 1; j < edit.nEnd; j++) { inTable = inTable && rows[j] >= 0; }
@@ -236,55 +418,70 @@
       var plain = {};
       N.forEach(function (line, j) { if (rows[j] >= 0 && from[j] >= 0 && respaced[tables[from[j]]]) { plain[rows[j]] = true; } });
 
-      function put(isTheirs) {
-        var out = [], n = 0;
-        function type(line) { out.push(line + ending); }
-        function takeUpTo(end) {
-          for (; n < end; n++) { type(rows[n] >= 0 && plain[rows[n]] ? plainRow(N[n]) : N[n]); }
+      // The lines from `up` to `down`. `way` says how much of them is the file's: 0 its lines and the style of the edited
+      // ones, 1 its lines, 2 nothing.
+      function put(up, down, way) {
+        var out = [], n = up < 0 ? 0 : kept[up], stop = down < B.length ? kept[down] + 1 : N.length;
+        function wayOf(n) { return typeof way === "number" ? way : way[n] || 0; }
+        function lineAt(n) {
+          var line = write && was[n] !== undefined && !wayOf(n) ? inFileStyle(was[n], N[n], isWhole[n]) : N[n];
+          // Words behind the last bar aren't a cell.
+          return rows[n] >= 0 && plain[rows[n]] && cellsOf(line).length <= cellsOf(N[rows[n]]).length ? plainRow(line) : line;
         }
-        pieces.forEach(function (piece) {
-          var i = piece.b, own = piece.bEnd > i;
+        function takeUpTo(end) { for (; n < end; n++) { out.push(lineAt(n) + ending); } }
+        for (var at = up < 0 ? 0 : owner[up], to = down < B.length ? owner[down] : pieces.length - 1; at <= to; at++) {
+          var piece = pieces[at], i = piece.b, own = piece.bEnd > i;
           if (!own) {
             // The normal view left these out. They go with the lines around them.
             var above = i > 0 && kept[i - 1] >= 0, below = i < B.length && kept[i] >= 0;
-            if ((i > 0 && isTheirs[i - 1]) || isTheirs[i] || !(above || below)) { return; }
+            if (!(above || below) || (above && wayOf(kept[i - 1]) > 1) || (below && wayOf(kept[i]) > 1)) { continue; }
             if (!above && below) { takeUpTo(kept[i]); }
-            G.slice(piece.g, piece.gEnd).forEach(function (line) { out.push(line); });
-            return;
+            out.push.apply(out, G.slice(piece.g, piece.gEnd));
+            continue;
           }
           for (var k = i; k < piece.bEnd; k++) {
-            if (kept[k] < 0 || isTheirs[k] || (k > i && kept[k] !== kept[k - 1] + 1)) { own = false; }
+            if (kept[k] < 0 || wayOf(kept[k]) > 1 || (k > i && kept[k] !== kept[k - 1] + 1) || (N[kept[k]] !== B[k] && tables[k] < 0)) { own = false; }
           }
           if (!own) {
             for (; i < piece.bEnd; i++) { if (kept[i] >= 0) { takeUpTo(kept[i] + 1); } }
-            return;
+            continue;
           }
           takeUpTo(kept[i]);
-          G.slice(piece.g, piece.gEnd).forEach(function (line) { out.push(line); });
+          out.push.apply(out, G.slice(piece.g, piece.gEnd));
           n = kept[piece.bEnd - 1] + 1;
-        });
-        takeUpTo(N.length);
-        // The file's last line has no line end to add.
-        if (out.length) { out[out.length - 1] = out[out.length - 1].replace(/\r$/, ""); }
-        return out.join("\n");
+        }
+        takeUpTo(stop);
+        return out;
       }
 
-      var text = put([]);
-      if ((!spaced && edits.every(isPlain)) || same(text, now)) { return text; }
-
-      // Some of those lines mean something else beside the edit, such as a list's with another indent. Take the whole
-      // list, quote or paragraph around it, up to a blank line and words that start a line.
+      // Some lines mean something else beside an edit, such as a list's with another indent. So see what the normal view
+      // makes of the whole list, quote or paragraph around it, from one untouched paragraph to the next.
       function isEdge(i) {
-        return !code[i] && untouched(i) && kept[i] >= 0 && !B[i].trim() && i + 1 < B.length && B[i + 1].trim() &&
-          untouched(i + 1) && kept[i + 1] === kept[i] + 1 && !NESTS.test(B[i + 1]);
+        return !literal[i] && untouched(i) && kept[i] >= 0 && !B[i].trim() && i + 1 < B.length && B[i + 1].trim() && !literal[i + 1] &&
+          untouched(i + 1) && kept[i + 1] === kept[i] + 1 && N[kept[i + 1]] === B[i + 1] && !NESTS.test(B[i + 1]);
       }
-      var theirs = [];
+      var ways = {}, done = -1;
       edits.forEach(function (edit) {
-        for (var up = edit.b; up >= 0 && !isEdge(up); up--) { theirs[up] = true; }
-        for (var down = edit.bEnd; down < B.length && !isEdge(down); down++) { theirs[down] = true; }
+        if (isPlain(edit) || edit.b < done) { return; }
+        var up = edit.b, down = edit.bEnd;
+        while (up >= 0 && !isEdge(up)) { up--; }
+        // An edit further down can be in the same list.
+        while (down < B.length && !isEdge(down)) { down++; }
+        done = down;
+        var first = up < 0 ? 0 : kept[up], stop = down < B.length ? kept[down] + 1 : N.length, theirs = N.slice(first, stop).join("\n");
+        var way = 0;
+        while (way < 2 && !same(put(up, down, way).join("\n").replace(/\r/g, ""), theirs)) { way++; }
+        for (var n = first; way && n < stop; n++) { ways[n] = way; }
       });
-      text = put(theirs);
-      return same(text, now) ? text : now.split("\n").join(ending + "\n");
+      var out = put(-1, B.length, ways);
+      // A rule that now opens the file could turn the text above another line of dashes into properties.
+      var first = out.findIndex(function (line) { return line.trim(); });
+      if (write && first >= 0 && /^---\s*$/.test(out[first]) && !startsAlike(out) && !same(out.join("\n").replace(/\r/g, ""), N.join("\n"))) {
+        out = N.map(function (line) { return line + ending; });
+      }
+      // The file's last line has no line end to add.
+      if (out.length) { out[out.length - 1] = out[out.length - 1].replace(/\r$/, ""); }
+      return out.join("\n");
     };
   }
 

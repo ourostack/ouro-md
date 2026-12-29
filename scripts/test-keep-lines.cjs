@@ -127,6 +127,85 @@ test("an edited address stays in its place, and one in a list isn't written twic
   assert.equal(create(list, written(list), write)("- itemX\n\nSee [one][1].\n\nLast words\n\n[1]: a\n[1]: a\n"), list.replace("item", "itemX"));
 });
 
+// What Vditor has once `from` became `to`: it moves every address and footnote to the end.
+function vditorEdit(file, from, to) {
+  const base = written(file), blocks = [];
+  const rest = base.replace(/^\[(?:\^\d|\d)\]:.*\n(?: {4}.*\n)*/gm, (block, at) => {
+    if (/(?:<pre>|<!--|\$\$|text)\n$/.test(base.slice(0, at))) { return block; }
+    blocks.push(block.trimEnd());
+    return "";
+  });
+  const now = written(rest.replace(from, to)).trimEnd() + "\n\n" + blocks.join("\n") + "\n";
+  return create(file, base, write)(now);
+}
+
+test("an address or footnote never lands in the block beside it", () => {
+  const blocks = { "first line\nsecond line": ["first line", "second line"], "first": ["first"], "- one\n- two": ["one", "two"],
+    "- one\n\n  more\n- two": ["one", "more", "two"], "> one\n> two": ["one", "two"], "# Head\n\nbody": ["Head", "body"],
+    "first\n\n\"Hello there\"": ["first", "Hello"], "1. aa\n1. bb": ["aa", "bb"], "```\ncode\n```": ["code"] };
+  for (const [block, words] of Object.entries(blocks)) {
+    for (const start of ["See [a][1].\n\n[1]: https://e.com \"T\"\n\n", "See[^1].\n\n[^1]: note words\n\n"]) {
+      for (const end of ["\n\nThe end\n", "\n"]) {
+        const file = start + block + end;
+        for (const word of words) { assert.equal(vditorEdit(file, word, word + "Q"), file.replace(word, word + "Q")); }
+        // Both neighbours at once, as Replace All does.
+        const both = (text) => text.replace("See", "Now").replace(words[0], words[0] + "Q");
+        assert.equal(vditorEdit(file, /^[^]*$/, both), both(file));
+      }
+    }
+  }
+});
+
+test("several addresses each go back to their own place, and the first of two alike stays first", () => {
+  for (const second of ["[2]: https://f.com", "[1]: https://f.com"]) {
+    const file = `See [a][1].\n\n[1]: https://e.com\n\nmid\n\n${second}\n\nlast\n`;
+    for (const word of ["See", "mid", "last"]) { assert.equal(vditorEdit(file, word, word + "Q"), file.replace(word, word + "Q")); }
+  }
+});
+
+test("text that only looks like an address isn't one", () => {
+  for (const example of ["<pre>\n[1]: https://e.com\n</pre>", "<!--\n[1]: https://old.com\n-->", "$$\n[1]: a\n$$", "text\n[1]: https://e.com"]) {
+    for (const end of ["Last\n\n[1]: https://e.com\n", "[1]: https://e.com\n\nLast\n"]) {
+      const file = `See [a][1].\n\n${example}\n\n${end}`;
+      for (const word of ["See", "Last"]) { assert.equal(vditorEdit(file, word, word + "Q"), file.replace(word, word + "Q")); }
+    }
+  }
+});
+
+test("an edited list item keeps its own mark, indent and box, and so do the others", () => {
+  for (const file of ["- [ ] one\n- [x] two\n", "1. one\n1. two\n1. three\n", "- one\n    - two\n        - three\n- four\n"]) {
+    for (const word of file.match(/[a-z]{3,}/g)) { assert.equal(edit(file, word, word + "Q"), file.replace(word, word + "Q")); }
+  }
+  assert.equal(edit("- [ ] one\n- [x] two\n", "[ ]", "[X]"), "- [x] one\n- [x] two\n");
+  assert.equal(edit("1. one\n2. two\n", "1. one\n", "1. one\n2. new\n"), "1. one\n2. new\n3. two\n");
+});
+
+test("an edited heading keeps the file's own line under it", () => {
+  for (const line of ["---", "===", "--------------------"]) {
+    const file = `First\n\nTide\n${line}\n\nHarbour\n${line}\nend\n`;
+    for (const word of ["First", "Tide", "Harbour", "end"]) { assert.equal(edit(file, word, word + "Q"), file.replace(word, word + "Q")); }
+  }
+  assert.equal(edit("Tide\n---\n\nend\n", "Tide\n----", "Tide\n===="), "Tide\n====\n\nend\n");
+});
+
+test("a line break written as spaces stays", () => {
+  for (const word of ["alpha", "beta"]) { assert.equal(edit("alpha  \nbeta\n\nend\n", word, word + "Q"), "alpha  \nbeta\n\nend\n".replace(word, word + "Q")); }
+});
+
+test("a rule moved to the top doesn't turn the text into properties", () => {
+  for (const [rule, saved] of [["***", "***\n\nBoat\n\nTitle\n---\n\nend\n"], ["---", "---\n\nBoat\n\nTitle\n-----\n\nend\n"]]) {
+    const file = `Boat\n\n${rule}\n\nTitle\n---\n\nend\n`;
+    assert.equal(create(file, written(file), write)("---\n\nBoat\n\nTitle\n-----\n\nend\n"), saved);
+  }
+});
+
+test("Source mode changes only the lines typed on", () => {
+  const file = "alpha\r\n\r\n\r\nbeta\r\n\r\n| a|b |\r\n|-|-|\r\n";
+  const keep = create(file, "alpha\n\nbeta\n\n| a|b |\n|-|-|\n\n");
+  assert.equal(keep("alphaQ\n\nbeta\n\n| a|b |\n|-|-|\n\n"), file.replace("alpha", "alphaQ"));
+  assert.equal(keep("alpha\n\nbeta\n\n| a |b |\n|-|-|\n\n"), file.replace("| a|", "| a |"));
+});
+
 test("Windows line ends stay, on the edited line too", () => {
   const file = files.two.replace(/\n/g, "\r\n");
   only(file, "Middle words", "Middle wordsX");

@@ -67,6 +67,9 @@ final class EditingKeepsTheRestTests: XCTestCase {
         _ = try await web.callAsyncJavaScript("""
         const page = document.querySelector('.vditor-ir .vditor-reset'), walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
         while (walk.nextNode() && !walk.currentNode.data.includes(target)) {}
+        if (!walk.currentNode?.data.includes(target)) { throw new Error('not on the page: ' + target); }
+        // A click opens a block of code or a link, whose own text is hidden until then.
+        walk.currentNode.parentElement.closest('.vditor-ir__node')?.classList.add('vditor-ir__node--expand');
         page.focus();
         getSelection().collapse(walk.currentNode, walk.currentNode.data.indexOf(target) + target.length);
         document.execCommand('insertText', false, words);
@@ -146,7 +149,11 @@ final class EditingKeepsTheRestTests: XCTestCase {
     }
 
     /// ourostack/ouro-md#442: titles, ids and addresses that Lute draws as HTML, or doesn't draw.
-    func testHiddenTextStaysOnOtherLinesAndOnTheEditedOne() async throws {
+    func testHiddenTextStaysOnOtherLines() async throws { try await checkHiddenText { _ in "First line." } }
+
+    func testHiddenTextStaysOnTheEditedLine() async throws { try await checkHiddenText { $0 } }
+
+    private func checkHiddenText(at target: (String) -> String) async throws {
         let cases: [(text: String, word: String)] = [
             ("See [one][1].\n\n[1]: https://example.com \"Title <b>x</b> &amp; y\"", "See "),
             ("See [one][1].\n\n[1]: https://example.com \"Title\"", "Title"),
@@ -157,29 +164,56 @@ final class EditingKeepsTheRestTests: XCTestCase {
             ("See ![pic](p.png \"<b>t</b>\") and ![q](<x y.png> \"t\") here.", "here"),
             ("| a | b |\n| --- | --- |\n| [a](u \"<b>t</b>\") | word |", "word"),
             ("## Harbour {#<b>x</b>}", "Harbour"),
+            ("Harbour {#<b>x</b>}\n---", "Harbour"),
             ("```a<br>b\ncode\n```", "code")
         ]
         for (part, word) in cases {
             let text = "First line.\n\n\(part)\n\nLast words\n"
-            for target in ["First line.", word] {
-                try await open(text)
-                _ = try await web.evaluateJavaScript("""
-                (() => { const editor = window.__ouroEditor.vditor; editor.undo.addToUndoStack(editor); editor.undo.addToUndoStack(editor);
-                  window.ouro.undo(); return 1; })()
-                """)
-                model.setDirty(true)
-                let undone = try await saved()
-                XCTAssertEqual(undone, text, "undo with nothing typed")
-                let place = try XCTUnwrap(text.range(of: target))
-                try await type("X", after: target)
-                // Vditor draws the lines around the edit again, from what it wrote.
-                try await Task.sleep(for: .milliseconds(1000))
-                let once = try await saved()
-                XCTAssertEqual(once, text.replacingCharacters(in: place, with: target + "X"))
-                try await type("Y", after: target + "X")
-                try await Task.sleep(for: .milliseconds(1000))
-                let twice = try await saved()
-                XCTAssertEqual(twice, text.replacingCharacters(in: place, with: target + "XY"))
+            let target = target(word)
+            try await open(text)
+            _ = try await web.evaluateJavaScript("""
+            (() => { const editor = window.__ouroEditor.vditor; editor.undo.addToUndoStack(editor); editor.undo.addToUndoStack(editor);
+              window.ouro.undo(); return 1; })()
+            """)
+            model.setDirty(true)
+            let undone = try await saved()
+            XCTAssertEqual(undone, text, "undo with nothing typed")
+            let place = try XCTUnwrap(text.range(of: target))
+            try await type("X", after: target)
+            let once = try await saved()
+            XCTAssertEqual(once, text.replacingCharacters(in: place, with: target + "X"))
+            // Vditor drew the lines around that edit again, from what it wrote.
+            try await type("Y", after: target + "X")
+            let twice = try await saved()
+            XCTAssertEqual(twice, text.replacingCharacters(in: place, with: target + "XY"))
+        }
+    }
+
+    /// Vditor moves every link address and footnote to the end of the document, and writes a list its own way.
+    func testAddressesListsAndLineBreaksStayAsWritten() async throws {
+        let address = "See [a][1].\n\n[1]: https://e.com\n\n"
+        let cases: [(text: String, word: String)] = [
+            (address + "first line\nsecond line\n\nend\n", "first line"),
+            (address + "- one\n- two\n\nend\n", "one"),
+            (address + "first\n\n\"Hello there\"\n\nend\n", "first"),
+            (address + "mid\n\n[2]: https://f.com\n\nlast\n", "last"),
+            ("See[^1].\n\n[^1]: note words\n\n> one\n> two\n", "one"),
+            ("> See [a][1]\n>\n> [1]: https://e.com \"T\"\n\nother\n\nlast\n", "other"),
+            ("See [a][1].\n\n<pre>\n[1]: https://e.com\n</pre>\n\nLast\n\n[1]: https://e.com\n", "Last"),
+            ("- [ ] one\n- [x] two\n", "one"),
+            ("1. aa\n1. bb\n1. cc\n", "bb"),
+            ("- a1\n    - b1\n        - c1\n- d1\n", "b1"),
+            ("alpha  \nbeta\n\nend\n", "alpha")
+        ]
+        for (text, word) in cases {
+            try await open(text)
+            var place = try XCTUnwrap(text.range(of: word)), typed = text
+            for (letter, target) in [("X", word), ("Y", word + "X")] {
+                try await type(letter, after: target)
+                let now = try await saved()
+                typed.replaceSubrange(place, with: target + letter)
+                XCTAssertEqual(now, typed)
+                place = try XCTUnwrap(typed.range(of: target + letter))
             }
         }
     }

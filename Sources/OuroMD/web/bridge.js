@@ -1637,7 +1637,7 @@
   function withHiddenText(html, source) {
     html = html.replace(/(<span class="vditor-ir__marker vditor-ir__marker--title">")([\s\S]*?)(?="<\/span><span class="vditor-ir__marker vditor-ir__marker--paren">\))/g, function (all, open, title) {
       return open + asWords(title.replace(/\\[\s\S]|"/g, function (part) { return part === '"' ? '\\"' : part; }));
-    }).replace(/(<span data-type="heading-id" class="vditor-ir__marker">)([\s\S]*?)(?=<\/span><\/h[1-6]>)|( data-type="code-block-info">)([\s\S]*?)(?=<\/span><pre)/g, function (all, id, words, info, first) {
+    }).replace(/(<span data-type="heading-id" class="vditor-ir__marker">)([\s\S]*?)(?=<\/span>(?:<\/h[1-6]>|<span class="vditor-ir__marker vditor-ir__marker--heading"))|( data-type="code-block-info">)([\s\S]*?)(?=<\/span><pre)/g, function (all, id, words, info, first) {
       return id ? id + asWords(words) : info + asWords(first);
     }).replace(/(<span class="vditor-ir__marker vditor-ir__marker--link">)((?:[^<]|<wbr>)*[ \t](?:[^<]|<wbr>)*)(?=<\/span> ?<span class="vditor-ir__marker vditor-ir__marker--(?:title|paren)">)/g, function (all, open, address) {
       return open + "&lt;" + address + "&gt;";   // an address with a space in it is only a link inside <>
@@ -1645,11 +1645,17 @@
     if (html.indexOf('data-type="link-ref-defs-block"') < 0) { return html; }
     var written = null;
     return html.replace(/(<div[^>]* data-type="link-ref-defs-block"[^>]*>)([\s\S]*?)(?=<\/div>)/g, function (all, open, lines) {
-      written = written || linkAddresses(source());
+      if (!written) {
+        written = Object.create(null);
+        linkAddresses(source()).forEach(function (one) {
+          var key = one.label + "\n" + one.address;
+          (written[key] = written[key] || []).push(one.line);
+        });
+      }
       return open + lines.replace(/[^\n]+/g, function (line) {
         var drawn = linkAddresses(line.replace(/<wbr>/g, HELD_CURSOR))[0];
-        var at = drawn ? written.findIndex(function (one) { return one.label === drawn.label && one.address === drawn.address; }) : -1;
-        return asWords(at < 0 ? line : written.splice(at, 1)[0].line);
+        var list = drawn && written[drawn.label + "\n" + drawn.address];
+        return asWords(list && list.length ? list.shift() : line);
       });
     });
   }
@@ -1991,7 +1997,7 @@
         if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); keepHiddenText(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
         if (state.mode === "sv" || /^[ >]*\|.*\\\|.*$/m.test(state.value) || HAS_HIDDEN_TEXT.test(state.value)) {
-          vditor.setValue(state.value, true);   // Vditor read the text before these guards were in place
+          show(state.value, true);   // Vditor read the text before these guards were in place
         }
         applyHeaderFlowPadding();
         keepPreviewEndInView();
@@ -2028,22 +2034,29 @@
   // The normal view writes the document its own way: tables padded, and without the spaces in front of a line, a
   // reference's title and more. So take only the edited lines from it, and the others from the text it was given.
   // `state.value` won't do: typing puts the normal view's own version there.
-  var keeper = null;
+  var keeper = null, sourceBase = null;
+  function show(text, clearStack) {
+    vditor.setValue(text, clearStack);
+    noteSource();
+  }
+  // Source mode's own copy of the text, before anybody edits it.
+  function noteSource() { sourceBase = vditor.vditor.currentMode === "sv" ? vditor.getValue() : null; }
   function fileText(now) {
+    var isSource = vditor.vditor.currentMode !== "ir";
     if (now === state.given) { return now; }
-    if (vditor.vditor.currentMode !== "ir") { return window.OuroKeepLines.tidy(now, true); }
     try {
-      if (!keeper || keeper.given !== state.given) {
-        var base = normalViewText(state.given);
-        keeper = { given: state.given, base: base, keep: null, now: base, text: state.given };
+      if (!keeper || keeper.given !== state.given || keeper.isSource !== isSource) {
+        var base = isSource ? sourceBase : normalViewText(state.given);
+        if (base === null) { return window.OuroKeepLines.tidy(now, true); }
+        keeper = { isSource: isSource, given: state.given, base: base, keep: null, now: base, text: state.given };
       }
       if (now !== keeper.now) {
-        keeper.keep = keeper.keep || window.OuroKeepLines.create(keeper.given, keeper.base, normalViewText);
+        keeper.keep = keeper.keep || window.OuroKeepLines.create(keeper.given, keeper.base, isSource ? null : normalViewText);
         keeper.text = keeper.keep(now);
         keeper.now = now;
       }
       return keeper.text;
-    } catch (e) { return window.OuroKeepLines.tidy(now); }
+    } catch (e) { return window.OuroKeepLines.tidy(now, isSource); }
   }
 
   // Vditor has no live mode switch; recreate while preserving content.
@@ -3679,7 +3692,7 @@
       state.value = state.given = (md == null) ? "" : md;
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
-      if (vditor && ready) { vditor.setValue(state.value, true); }
+      if (vditor && ready) { show(state.value, true); }
       queueTableScrollReset();
       schedulePostRender();
       dirty = false;
@@ -3700,7 +3713,7 @@
       state.value = state.given = (md == null) ? "" : md;
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
-      if (vditor && ready) { vditor.setValue(state.value, true); }
+      if (vditor && ready) { show(state.value, true); }
       // Mark what the agent changed without moving the reader: an edit
       // elsewhere in the file must not pull their place away. Measured once
       // rendering settles. The ticket keeps the external replacement separate
@@ -3735,7 +3748,7 @@
       try {
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; if (undo) { undo.addToUndoStack(inner); } }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
-      vditor.setValue(next, false);
+      show(next, false);
       try {
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; }
         if (undo && typeof undo.addToUndoStack === "function") { undo.addToUndoStack(inner); }
