@@ -578,14 +578,22 @@
     return cachedMetrics;
   }
 
-  // Paper can't scroll, so a formula wider than the text is set smaller instead of being cut off.
+  // Lines break between the parts of a formula, never inside one, and paper can't scroll: a part wider than its column
+  // is made smaller until all of it is on the page.
   function fitFormulas() {
-    var formulas = Array.prototype.map.call(article().querySelectorAll(".katex-display"), function (formula) {
-      return { node: formula, room: formula.clientWidth, needs: formula.scrollWidth };
+    var formulas = Array.prototype.map.call(article().querySelectorAll(".katex"), function (formula) {
+      var column = formula.parentElement;
+      while (column.parentElement && getComputedStyle(column).display.indexOf("inline") === 0) { column = column.parentElement; }
+      var style = getComputedStyle(column);
+      var needs = Math.max.apply(null, [0].concat(Array.prototype.map.call(formula.querySelectorAll(".base"), function (part) {
+        return part.getBoundingClientRect().width;
+      })));
+      return { node: formula, needs: needs, size: parseFloat(getComputedStyle(formula).fontSize),
+        room: column.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
     });
     formulas.forEach(function (formula) {
-      if (formula.room > 0 && formula.needs > formula.room + 1) {
-        formula.node.style.fontSize = (98 * formula.room / formula.needs) + "%";
+      if (formula.room > 0 && formula.needs > formula.room) {
+        formula.node.style.fontSize = (0.98 * formula.size * formula.room / formula.needs) + "px";
       }
     });
   }

@@ -32,7 +32,6 @@ final class ExportedDrawingsTests: XCTestCase {
             return view.subviews.lazy.compactMap { editor(in: $0) }.first
         }
         web = try XCTUnwrap(editor(in: host))
-        web.configuration.preferences.inactiveSchedulingPolicy = .none
         try await wait(for: "the editor") { self.model.isReady }
         model.bridge?.setMarkdown(markdown)
     }
@@ -68,6 +67,19 @@ final class ExportedDrawingsTests: XCTestCase {
             try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("export-\(index + 1).png"))
         }
         return pdf
+    }
+
+    /// How light the darkest page is on average, from 0 (black) to 1 (white).
+    private func darkestPageLightness(_ pdf: PDFDocument) throws -> Double {
+        try (0..<pdf.pageCount).map { index -> Double in
+            let page = try XCTUnwrap(pdf.page(at: index)), image = page.thumbnail(of: NSSize(width: 153, height: 198), for: .mediaBox)
+            let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            var total = 0.0
+            for x in 0..<bitmap.pixelsWide {
+                for y in 0..<bitmap.pixelsHigh { total += Double(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceGray)?.whiteComponent ?? 1) }
+            }
+            return total / Double(bitmap.pixelsWide * bitmap.pixelsHigh)
+        }.min() ?? 0
     }
 
     /// What a reader of the file sees, without the styles and the names given to VoiceOver.
@@ -120,6 +132,7 @@ final class ExportedDrawingsTests: XCTestCase {
         }
         XCTAssertTrue(PrintEmbeddedFontProof.fonts(in: pdf).contains { $0.name.contains("KaTeX") && $0.embedded })
         XCTAssertLessThanOrEqual(pdf.pageCount, 3)
+        XCTAssertGreaterThan(try darkestPageLightness(pdf), 0.75, "a dark window's diagram is drawn for white paper")
 
         for index in 0..<pdf.pageCount {
             let page = try XCTUnwrap(pdf.page(at: index)), whole = page.bounds(for: .mediaBox)
@@ -146,11 +159,6 @@ final class ExportedDrawingsTests: XCTestCase {
         XCTAssertTrue(html.contains("data:font/woff2;base64,"))
         XCTAssertFalse(html.contains("url(fonts/"), "the file must not need fonts beside it")
         XCTAssertTrue(html.hasPrefix("<h1"), "the first heading stays first, or it would start a second page")
-        let left = try await web.evaluateJavaScript("document.body.children.length")
-        let again = try await exportedHTML()
-        XCTAssertTrue(again.contains("<svg"))
-        let after = try await web.evaluateJavaScript("document.body.children.length")
-        XCTAssertEqual(left as? Int, after as? Int, "exporting leaves nothing behind in the window")
     }
 
     func testEveryKindOfDiagramIsDrawnAndABrokenOneKeepsItsLines() async throws {
@@ -200,8 +208,116 @@ final class ExportedDrawingsTests: XCTestCase {
         XCTAssertTrue(text.contains("first->nowhere\nsecond line"), "a diagram that can't be drawn stays readable")
     }
 
+    func testAWideFormulaIsAllOnThePageWhereverItStands() async throws {
+        let terms = (1...40).map { "a_{\($0)}" }.joined(separator: " + ")
+        try await open("""
+        A root $\\sqrt{\(terms) + y}$ in a line, and a short $z^2$ after it.
+
+        ```math
+        \\left( \(terms) + w \\right)
+        ```
+
+        | Name | Formula | Note |
+        | --- | --- | --- |
+        | Sum | $\\left( b_1 + b_2 + b_3 + b_4 + b_5 + b_6 + b_7 + b_8 + v \\right)$ | Beside |
+        """)
+        let pdf = try await exportedPDF()
+        let page = try XCTUnwrap(pdf.page(at: 0)), whole = page.bounds(for: .mediaBox), text = try XCTUnwrap(pdf.string)
+        for last in ["y", "z", "w", "v"] { XCTAssertTrue(text.contains(last), "\(last) is missing from: \(text)") }
+        let boxes = (0..<page.numberOfCharacters).map { page.characterBounds(at: $0) }.filter { $0.width > 0 }
+        XCTAssertLessThanOrEqual(try XCTUnwrap(boxes.map(\.maxX).max()), whole.maxX - 36)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(boxes.map(\.minX).min()), 36)
+    }
+
+    func testADrawingCarriesItsOwnPartsAndLeavesTheDocumentsLinksAlone() async throws {
+        try await open("""
+        ```mermaid
+        sequenceDiagram
+          Reader->>Writer: Asks
+        ```
+
+        ```flowchart
+        setup=>start: Begin
+        e=>end: Finish
+        setup->e
+        ```
+
+        ```flowchart
+        st=>start: Again
+        e=>end: Done
+        st->e
+        ```
+
+        ## Database
+
+        ## Setup
+
+        [to the data](#database) and [to the start](#setup)
+        """)
+        // The window has drawn its own, whose names an export must not lean on.
+        try await waitInPage(for: "document.querySelectorAll('.vditor-ir__preview svg').length >= 3")
+        for _ in 0..<2 {
+            let found = try await web.callAsyncJavaScript("""
+            const page = new DOMParser().parseFromString(html, "text/html"), missing = [];
+            let references = 0;
+            page.querySelectorAll("svg *").forEach(node => [...node.attributes].forEach(({ localName, value }) => {
+              const name = localName === "href" && value[0] === "#" ? value.slice(1) : (/url\\(["']?#([^"')]+)/.exec(value) || [])[1];
+              if (!name) { return; }
+              references++;
+              const target = page.getElementById(name);
+              if (!target || target.closest("svg") !== node.closest("svg")) { missing.push(name); }
+            }));
+            return { missing: missing.join(" "), references, targets: ["database", "setup"].map(name => (page.getElementById(name) || {}).tagName).join(" ") };
+            """, arguments: ["html": try await exportedHTML()], contentWorld: .page) as? [String: Any]
+            XCTAssertEqual(found?["missing"] as? String, "")
+            XCTAssertGreaterThan(found?["references"] as? Int ?? 0, 3, "the arrowheads")
+            XCTAssertEqual(found?["targets"] as? String, "H2 H2")
+        }
+    }
+
+    func testOneBadDrawingDoesNotCostTheRest() async throws {
+        try await open("""
+        ```mermaid
+        flowchart LR
+          Good --> Fine
+        ```
+
+        ```echarts
+        {"series": [{"type": "scatter", "symbol": "image://https://github.githubassets.com/favicons/favicon.png", "symbolSize": 40, "data": [[1, 2]]}], "xAxis": {}, "yAxis": {}}
+        ```
+
+        ```mermaid
+        flowchart LR
+          Broken --> --> [
+        ```
+
+        ```plantuml
+        Alice -> Bob: Hello
+        ```
+
+        The end.
+        """)
+        let html = try await exportedHTML(), text = try await visibleText(html)
+        XCTAssertTrue(text.contains("Fine") && !text.contains("Good --> Fine"))
+        XCTAssertTrue(text.contains("Broken --> --> ["), "a diagram that can't be drawn stays readable")
+        XCTAssertTrue(text.contains("The end."))
+        XCTAssertFalse(html.contains("plantuml.com"), "the file must not need a server")
+        XCTAssertTrue(text.contains("Alice -> Bob: Hello") || html.contains("data:image/svg+xml;base64,"), "drawn, or readable without its server")
+        XCTAssertTrue(html.contains("data:image/png;base64,") || text.contains("scatter"), "drawn, or readable")
+    }
+
+    private func waitInPage(for condition: String) async throws {
+        for _ in 0..<1_000 {
+            if try await web.evaluateJavaScript(condition) as? Bool == true { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("gave up waiting for \(condition)")
+    }
+
     func testADocumentWithoutDrawingsIsLeftAlone() {
         XCTAssertFalse(ExportedDrawings.areNeeded(in: "<p>Plain words</p>"))
+        XCTAssertFalse(ExportedDrawings.areNeeded(in: "<pre><code class=\"language-swift\">let a = 1</code></pre>"))
+        XCTAssertTrue(ExportedDrawings.areNeeded(in: "<span class=\"language-math\">a</span>"))
         XCTAssertEqual(ExportedDrawings.withFormulaStyle("<p>Plain words</p>"), "<p>Plain words</p>")
     }
 

@@ -222,6 +222,9 @@ private func readerCSS(_ p: Palette) -> String {
     .ouro-nowrap{white-space:nowrap;}
     td code,th code{white-space:nowrap;display:inline-block;max-width:100%;overflow-x:auto;vertical-align:bottom;}
     img{max-width:100%;}
+    .ouro-drawing{margin:0.8em 0;overflow-x:auto;}
+    .katex-display,.ouro-wide-formula{overflow-x:auto;overflow-y:hidden;}
+    .ouro-wide-formula:not(:has(.katex-display)){display:inline-block;max-width:100%;vertical-align:middle;}
     """
 }
 
