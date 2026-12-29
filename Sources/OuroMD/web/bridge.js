@@ -2053,6 +2053,20 @@
     return null;
   }
 
+  // Vditor gives a code block taller than the window its own scrolling, so bring the line into view in there first.
+  function scrollCodeTo(root, line, top) {
+    var el = line.node.nodeType === 1 ? line.node : line.node.parentElement, code = el.closest("pre > code");
+    if (code && !code.offsetHeight) {
+      var spot = spotInOtherCopy(line.node, line.offset);
+      code = spot && spot.node.parentElement.closest("pre > code");
+    }
+    if (!code || code.scrollHeight <= code.clientHeight + 1) { return; }
+    var rect = lineRect(root, line.node, line.offset), box = code.getBoundingClientRect();
+    if (!rect || (rect.top >= box.top && rect.bottom <= box.bottom)) { return; }
+    var down = Math.min(top - shownBetween(root).top, code.clientHeight - 2 * rect.height);
+    code.scrollTop += rect.top - box.top - Math.max(0, down);
+  }
+
   function shownBetween(root) {
     var side = root.classList.contains("vditor-sv") ? root.getBoundingClientRect() : null;
     return { top: Math.max(editorViewportTop(), side ? side.top : 0), bottom: Math.min(window.innerHeight, side ? side.bottom : window.innerHeight) };
@@ -2121,6 +2135,7 @@
       var now = scroller.scrollTop;
       if (put !== null && Math.abs(now - put) > 1 &&
           (scroller.scrollHeight === tall || now < scroller.scrollHeight - scroller.clientHeight - 1)) { stop(); return; }
+      scrollCodeTo(root, line, place.top);
       var rect = lineRect(root, line.node, line.offset);
       if (rect && !(place.atTop && now < 2 && isShown(root, rect))) { scroller.scrollTop += rect.top - place.top; }
       put = scroller.scrollTop;
