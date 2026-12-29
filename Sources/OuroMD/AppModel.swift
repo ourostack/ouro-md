@@ -282,6 +282,14 @@ final class AppModel: ObservableObject {
         return nil
     }
 
+    /// Some Windows apps start a UTF-8 file with an invisible mark, which Swift leaves out when it reads the text. A file
+    /// that has it keeps it.
+    static func keepingOpeningMark(_ text: String, of file: URL) -> String {
+        guard !text.unicodeScalars.starts(with: ["\u{FEFF}"]), let handle = try? FileHandle(forReadingFrom: file) else { return text }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 3)) == Data([0xEF, 0xBB, 0xBF]) ? "\u{FEFF}" + text : text
+    }
+
     static let mdTypes: [UTType] = {
         var types: [UTType] = []
         for ext in ["md", "markdown", "mdown", "mkd", "mdtext"] {
@@ -911,7 +919,7 @@ final class AppModel: ObservableObject {
         completion: @escaping (Bool) -> Void
     ) {
         do {
-            try markdown.write(to: target, atomically: true, encoding: .utf8)
+            try Self.keepingOpeningMark(markdown, of: target).write(to: target, atomically: true, encoding: .utf8)
             lastLoadedContent = markdown
             markSaveSucceeded(telemetrySource: telemetrySource, result: "written")
             completion(true)

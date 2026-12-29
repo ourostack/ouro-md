@@ -208,7 +208,9 @@ final class EditingKeepsTheRestTests: XCTestCase {
             ("See [a][l]\n\n> quo\n>\n> [l]: https://e.com \"T\"\n", "quo"),
             ("W[^n]\n\n> quo\n>\n> [^n]: note\n\nend\n", "note"),
             ("[1]: u\nbody\n\nend\n", "body"),
-            ("Words[^1] and [a][2].\n\n## Notes\n[^1]: one\n[2]: https://e.com \"T\"\n\n## More\n\nend\n", "Notes")
+            ("Words[^1] and [a][2].\n\n## Notes\n[^1]: one\n[2]: https://e.com \"T\"\n\n## More\n\nend\n", "Notes"),
+            ("See [a][1] and [b][2].\n\n## Links\n[1]: https://e.com\n[2]: https://f.com\n", "See"),
+            ("Words[^1] and[^2].\n\n## Notes\n[^1]: one\n[^2]: two\n", "two")
         ]
         for (text, word) in cases {
             try await open(text)
@@ -249,6 +251,39 @@ final class EditingKeepsTheRestTests: XCTestCase {
         _ = try await web.evaluateJavaScript("window.ouro.undo()")
         let back = try await saved()
         XCTAssertEqual(back, text)
+    }
+
+    /// An assistant's edits that change only spacing can look alike in the editor, and each is still a step to undo.
+    func testUndoTakesBackAnAssistantsSpacingOneEditAtATime() async throws {
+        let texts = ["* aa\n  * bb\n\nend\n", "* aa\n    * bb\n\nend\n", "* aa\n   * bb\n\nend\n", "* aa\n  * bb\n\nend\n"]
+        try await open(texts[0])
+        for text in texts.dropFirst() {
+            _ = try await web.callAsyncJavaScript("window.ouro.applyEdit(text)", arguments: ["text": text], contentWorld: .page)
+            let edited = try await saved()
+            XCTAssertEqual(edited, text)
+        }
+        for (step, back) in [("undo", [2, 1, 0]), ("redo", [1, 2, 3])] {
+            for index in back {
+                _ = try await web.evaluateJavaScript("window.ouro.\(step)()")
+                let now = try await saved()
+                XCTAssertEqual(now, texts[index], "\(step) to \(index)")
+            }
+        }
+    }
+
+    func testTheInvisibleMarkAWindowsAppPutsFirstStays() async throws {
+        let text = "# Head\r\n\r\nbody\r\n\r\n|a|b|\r\n|-|-|\r\n|c|d|\r\n", mark = Data([0xEF, 0xBB, 0xBF])
+        try (mark + Data(text.utf8)).write(to: file)
+        model.loadInitialFile(file.path)
+        try await waitForPage(text)
+        try await type("X", after: "body")
+        _ = try await saved()
+        XCTAssertEqual(try Data(contentsOf: file), mark + Data(text.replacingOccurrences(of: "body", with: "bodyX").utf8))
+        try DocumentIntentsFileText.write("closed\n", to: file)
+        XCTAssertEqual(try Data(contentsOf: file), mark + Data("closed\r\n".utf8))
+        try Data("plain\n".utf8).write(to: file)
+        try DocumentIntentsFileText.write("closed\n", to: file)
+        XCTAssertEqual(try Data(contentsOf: file), Data("closed\n".utf8))
     }
 
     /// Source mode puts a blank line of its own above some lines, and shows two blank lines as one.

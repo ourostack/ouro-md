@@ -305,6 +305,41 @@ test("every single word taken out or added to, in every file, still comes to the
   }
 });
 
+test("a list of addresses or footnotes keeps its blank lines, wherever it is in the file", () => {
+  const lists = ["[1]: https://e.com\n[2]: https://f.com\n[3]: https://g.com", "[^1]: one\n[^2]: two", "[1]: https://e.com\n[^1]: one\n[2]: https://f.com"];
+  for (const list of lists) {
+    for (const gap of ["\n", "\n\n"]) {
+      for (const end of ["", "\n", "\n\nend\n", "\n\n## More\n\nend\n"]) {
+        const file = `See [a][1] and[^1].\n\n## Links${gap}${list}${end}`;
+        for (const word of ["See", "Links", ...(list.includes("one") ? ["one"] : [])]) {
+          assert.equal(vditorEdit(file, word, word + "Q"), file.replace(word, word + "Q"), JSON.stringify([file, word]));
+        }
+      }
+    }
+  }
+});
+
+test("a second copy of an address or footnote is saved", () => {
+  for (const line of ["[1]: https://e.com", "[^1]: one"]) {
+    for (const copy of [line, line + "x"]) {
+      const file = `${line}\n\nSee [a][1] and[^1].\n\nend\n`, saved = vditorEdit(file, /\n$/, "\n" + copy + "\n");
+      assert.deepEqual(saved.split("\n").filter((one) => one.startsWith("[")).sort(), [line, copy].sort(), saved);
+    }
+  }
+});
+
+test("a line of emoji or punctuation is saved once", () => {
+  // The editor joins the two lists and numbers them on, so these lines look new.
+  for (const [one, two] of [["🙂", "🎉"], ["w1", "w2"], ["!!!", "???"], ["![](a.png)", "![](b.png)"], ["→", "…"]]) {
+    const file = `3) one\n4) two\n\n3) ${one}\n4) ${two}`, base = `3) one\n4) two\n5) ${one}\n6) ${two}\n`;
+    for (const now of [`3) one\n4) ${one}\n5) ${two}\n`, `3) one\n\n3) ${one}\n4) ${two}\n`]) {
+      const saved = create(file, base, null)(now);
+      for (const words of [one, two]) { assert.equal(saved.split(words).length, 2, JSON.stringify([now, saved])); }
+      assert.ok(!saved.includes("two"), saved);
+    }
+  }
+});
+
 test("lines the normal view adds are tidied", () => {
   assert.equal(tidy("| A | B |\n| - | -: |\n| 1 | 2 |"), "| A | B |\n| --- | ---: |\n| 1 | 2 |");
   assert.equal(tidy("| A | B |\n|-|:-:|\n| 1 | 2 |"), "| A | B |\n| --- | :---: |\n| 1 | 2 |");

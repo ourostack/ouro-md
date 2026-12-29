@@ -304,7 +304,7 @@
       if (!stays.length || found.length !== stays.length || !stays.every(function (block) { return block.now; })) { return lines; }
       var last = [], at = oldEnd;
       stays.forEach(function (block) {
-        last = last.concat(before.slice(at, block.from), block.now.text.split("\n"));
+        last = last.concat(before.slice(at, block.from), block.isBelow ? [""] : [], block.now.text.split("\n"));
         at = block.end;
       });
       return lines.slice(0, end).concat(last, before.slice(at));
@@ -312,8 +312,7 @@
 
     var isGone = {}, texts = {};
     moved.forEach(function (block) {
-      texts["$" + block.now.text] = true;
-      if (block.lead) { texts["$" + block.text] = true; }
+      if (block.lead) { texts["$" + block.now.text] = texts["$" + block.text] = true; }
     });
     tail.forEach(function (block) {
       var isTwice = !block.taken && texts["$" + block.text] && !settled["$" + block.text];
@@ -474,10 +473,13 @@
       return close > 0 && G.slice(0, close + 1).every(function (line, i) { return lines[i] === line; });
     }
 
-    // The words of these lines, and how often each is there. The numbers of a list don't count, because an edit can change them.
+    // The words of these lines, and how often each is there. Emoji and other symbols count too, and so does a line that has
+    // only punctuation. The numbers of a list don't, because an edit can change them.
     function wordsOf(lines, by, counts) {
       lines.forEach(function (line) {
-        (line.replace(/^([ \t>]*(?:[-*+][ \t]+)*)\d{1,9}(?=[.)][ \t])/, "$1").match(/[\p{L}\p{N}]+/gu) || []).forEach(function (word) {
+        var text = line.replace(/^([ \t>]*(?:[-*+][ \t]+)*)\d{1,9}(?=[.)][ \t])/, "$1"), marks = text.replace(LEAD, "").replace(/^[.)][ \t]+/, "").trim();
+        var isMarks = marks && !/[\p{L}\p{N}|\u0080-\uffff]/u.test(marks) && !/^(?:[-=*_ \t]+|[-*+]|`{3,}|~{3,}|\$\$|\\)$/.test(marks);
+        (isMarks ? [marks] : text.match(/[\p{L}\p{N}]+|[^\p{L}\p{N}\s\u200b\x00-\x7f]/gu) || []).forEach(function (word) {
           word = word.toLowerCase();
           counts.set(word, (counts.get(word) || 0) + by);
         });

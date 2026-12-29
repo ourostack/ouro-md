@@ -2044,12 +2044,13 @@
   // The normal view writes the document its own way: tables padded, and without the spaces in front of a line, a
   // reference's title and more. So take only the edited lines from it, and the others from the text it was given.
   // `state.value` won't do: typing puts the normal view's own version there.
-  var keeper = null, sourceBase = null, drawn = null, versions = [];
+  var keeper = null, sourceBase = null, drawn = null, versions = [], version = -1;
   function show(text, clearStack) {
     // Drawing a long document can take seconds, so the first save uses what's drawn here.
     var lute = vditor.vditor.lute, own = Object.prototype.hasOwnProperty.call(lute, "Md2VditorIRDOM"), draw = lute.Md2VditorIRDOM;
     drawn = null;
     versions = [];
+    version = -1;
     lute.Md2VditorIRDOM = function (markdown) {
       var html = draw.apply(this, arguments);
       if (markdown === text) { drawn = { text: text, html: html }; }
@@ -2062,31 +2063,51 @@
   }
   // Source mode's own copy of the text, before anybody edits it.
   function noteSource() { sourceBase = vditor.vditor.currentMode === "sv" ? vditor.getValue() : null; }
-  // The text the editor holds now, with the file's text for it.
-  function noteVersion(list) {
+  // Each version is the text the editor held, with the file's text for it. `version` is the one it holds now.
+  function isVersion(i, now) { return !!versions[i] && versions[i].now === now && versions[i].text === state.given; }
+  // The versions up to now, before an assistant's edit adds one.
+  function versionsSoFar() {
     try {
-      var now = editorText();
-      return list.concat([{ now: now, text: fileText(now) }]).slice(-20);
-    } catch (e) { return list; }
+      var opening = versions.length ? null : { now: vditor.vditor.currentMode === "ir" ? normalViewText(state.given) : sourceBase, text: state.given };
+      var now = editorText(), text = fileText(now);
+      if (isVersion(version, now)) { return versions.slice(0, version + 1); }
+      return (opening && opening.now !== null && opening.now !== now ? [opening] : versions).concat([{ now: now, text: text }]);
+    } catch (e) { return versions; }
   }
-  // An assistant's edit to the spacing alone can look the same in the editor, so there's nothing there to undo.
+  // Vditor keeps 50 steps or so to undo. A long file's versions take a lot of memory, so there are fewer of those.
+  function setVersions(list) {
+    var size = 0, first = list.length;
+    while (first > 0 && list.length - first < 60 && (size < 2e7 || list.length - first < 10)) { first--; size += list[first].now.length + list[first].text.length; }
+    versions = list.slice(first);
+    version = versions.length - 1;
+  }
+  // An assistant's edit to the spacing alone can leave the editor's text as it was. Returns whether that was all there
+  // was to undo, because the page can still look different, such as with a line break.
   function stepVersion(way) {
     if (!versions.length) { return false; }
-    var now = editorText(), next = null;
-    versions.forEach(function (one, i) { if (one.now === now && one.text === state.given) { next = versions[i + way]; } });
-    if (!next || next.now !== now || next.text === state.given) { return false; }
+    var now = editorText();
+    fileText(now);
+    var next = versions[version + way];
+    if (!isVersion(version, now) || !next || next.now !== now) { return false; }
+    var isAlike = vditor.vditor.currentMode !== "ir" || vditor.vditor.lute.Md2VditorIRDOM(next.text) === vditor.vditor.lute.Md2VditorIRDOM(state.given);
     state.given = next.text;
+    version += way;
     setDirty(true);
-    return true;
+    return isAlike;
   }
   function fileText(now) {
     var isSource = vditor.vditor.currentMode !== "ir";
     if (now === state.given) { return now; }
     // Undo and redo of an assistant's edit bring back the exact text there was.
-    if (versions.some(function (one) { return one.now === now && one.text === state.given; })) { return state.given; }
-    for (var i = versions.length - 1; i >= 0; i--) {
-      if (versions[i].now !== now) { continue; }
-      state.given = versions[i].text;
+    if (isVersion(version, now)) { return state.given; }
+    // The nearest one, because undo and redo go through them in turn.
+    var nearest = -1;
+    versions.forEach(function (one, i) {
+      if (one.now === now && (nearest < 0 || Math.abs(i - version) <= Math.abs(nearest - version))) { nearest = i; }
+    });
+    if (nearest >= 0) {
+      version = nearest;
+      state.given = versions[nearest].text;
       if (isSource) { sourceBase = now; }
       return state.given;
     }
@@ -3794,14 +3815,14 @@
       try {
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; if (undo) { undo.addToUndoStack(inner); } }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
-      var known = noteVersion(versions);
+      var known = versionsSoFar();
       show(next, false);
       try {
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; }
         if (undo && typeof undo.addToUndoStack === "function") { undo.addToUndoStack(inner); }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
       state.value = state.given = next;
-      versions = known.concat([{ now: editorText(), text: next }]);
+      setVersions(known.concat([{ now: editorText(), text: next }]));
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
       queueTableScrollReset();
