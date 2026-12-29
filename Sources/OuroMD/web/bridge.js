@@ -1819,22 +1819,23 @@
       // Lute closes a code or math block that isn't closed yet.
       var closing = open && extra.filter(function (piece) { return /data-type="(?:code|math)-block-close-marker"/.test(piece.html) && !(mathClosed && piece.bare === "$$"); })[0];
       var other = extra.some(function (piece) { return !piece.blank && piece !== closing; });
+      // Vditor redraws one of its blocks at a time, so a list or its code mustn't be split where Lute's lines wouldn't be.
+      var splits = extra.some(function (piece, i) {
+        var after = drawn[next + i + 1];
+        return !piece.html && piece.before === SOURCE_NEWLINE && after && after.before === SOURCE_NEWLINE;
+      });
       if (other || given.some(function (line) { return !isBlank(line); })) {
         // Lute left some of these lines out or drew others, so they go in as they were given, blank ones too.
         if (closing && given.some(function (line) { return /^[\s>]*(?:`{3,}|~{3,}|\$\$)\s*$/.test(line.replace(SOURCE_CURSOR, "")); })) { closing = null; }
         if (last) { while (given.length && isBlank(given[given.length - 1])) { given.pop(); } }
         closeSpans(extra.filter(function (piece) { return piece !== closing; }));
-        given.forEach(function (line) { put(plainLine(line)); });
+        given.forEach(function (line) { put(plainLine(line), splits ? "" : SOURCE_NEWLINE_KEPT); });
+        if (!splits && !last) { drawn[match.piece].before = SOURCE_NEWLINE_KEPT; }
         if (closing) { put(closing.html); }
         if (last) {
           for (var end = extra.length; end && extra[end - 1].blank; end--) { put(""); }
         }
       } else if (keepsBlanks(given, extra, closing, last, match.line)) {
-        // Vditor redraws one of its blocks at a time, so a list or its code mustn't be split where Lute's lines wouldn't be.
-        var splits = extra.some(function (piece, i) {
-          var after = drawn[next + i + 1];
-          return !piece.html && piece.before === SOURCE_NEWLINE && after && after.before === SOURCE_NEWLINE;
-        });
         given.forEach(function (line, i) { put(plainLine(line), splits ? extra[i] && extra[i].before : SOURCE_NEWLINE_KEPT); });
         if (!splits && !last) { drawn[match.piece].before = SOURCE_NEWLINE_KEPT; }
       } else {

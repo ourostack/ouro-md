@@ -160,6 +160,25 @@ final class SourceModeKeepsTextTests: XCTestCase {
         }
     }
 
+    /// After the first letter the editor redraws one block at a time, so splitting a list in half would add fences or spaces.
+    func testTypingSeveralLettersKeepsListsWhole() async throws {
+        let web = try await sourceEditor()
+        let cases: [(text: String, places: [String])] = [
+            ("- one\n\n  ```\n  aa\n\n  bb\n\n  cc\n  ```\n\nend", ["one", "aa", "bb", "cc", "end"]),
+            ("- a\n\n  - bb\n\n    - cc\n\n    - dd\n\nend", ["bb", "cc", "dd", "end"]),
+            ("- one\n\n  | A | B |\n  | --- | --- |\n  | aa | bb |\n\nend", ["one", "aa", "end"])
+        ]
+        for (text, places) in cases {
+            for place in places {
+                let expected = text.replacingOccurrences(of: place, with: place + "zyx")
+                let now = try await typing("zyx", after: place, in: text, web)
+                XCTAssertEqual(now, expected, "typing after \(place)")
+            }
+        }
+        let numbered = try await typing("\nzyx", after: "aa", in: "1. aa\n\n2. bb\n\n3. cc\n\nend", web)
+        XCTAssertEqual(numbered, "1. aa\n2. zyx\n\n3. bb\n\n4. cc\n\nend")
+    }
+
     /// The normal view writes the text its own way, so Source mode has to get the file's own.
     func testSwitchingToSourceModeKeepsTheFilesOwnText() async throws {
         let web = try await sourceEditor()
