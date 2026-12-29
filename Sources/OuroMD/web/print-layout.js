@@ -179,7 +179,7 @@
 
   function shouldSkipReference(anchor) {
     if (!anchor) { return true; }
-    if (anchor.closest("pre, code")) { return true; }
+    if (anchor.closest("pre, code, svg")) { return true; }
     var href = (anchor.getAttribute("href") || "").trim();
     if (!href || href.charAt(0) === "#") { return true; }
     return false;
@@ -324,6 +324,7 @@
     for (var round = 0; round < 16; round++) {
       noteLayer.replaceChildren();
       root.style.height = (fullHeight - reserved) + "px";
+      root.style.setProperty("--ouro-page-content-height", (fullHeight - reserved) + "px");
       var rootRect = root.getBoundingClientRect();
       var pages = Object.create(null);
       // Batch geometry reads before attaching any of the footer DOM.
@@ -526,6 +527,8 @@
     });
     Array.prototype.forEach.call(geometryRoot.querySelectorAll("*"), function (node, index) {
       if (node === root || node === noteLayer) { return; }
+      // The parts of a drawing are on its page, and a root sign's line runs far past what it shows.
+      if (node.ownerSVGElement) { return; }
       if (!node.getBoundingClientRect) { return; }
       var fragments = Array.prototype.filter.call(node.getClientRects(), function (rect) { return rect.width > 0 && rect.height > 0; });
       if (!fragments.length) { return; }
@@ -551,6 +554,7 @@
       destinations: destinations
     };
     Array.prototype.forEach.call(geometryRoot.querySelectorAll("a[href]"), function (anchor) {
+      if (anchor.ownerSVGElement) { return; }
       var href = (anchor.getAttribute("href") || "").trim();
       var destination = href.charAt(0) === "#" ? destinations[href.slice(1)] : null;
       if (href.charAt(0) === "#" && !destination) { return; }
@@ -574,11 +578,24 @@
     return cachedMetrics;
   }
 
+  // Paper can't scroll, so a formula wider than the text is set smaller instead of being cut off.
+  function fitFormulas() {
+    var formulas = Array.prototype.map.call(article().querySelectorAll(".katex-display"), function (formula) {
+      return { node: formula, room: formula.clientWidth, needs: formula.scrollWidth };
+    });
+    formulas.forEach(function (formula) {
+      if (formula.room > 0 && formula.needs > formula.room + 1) {
+        formula.node.style.fontSize = (98 * formula.room / formula.needs) + "%";
+      }
+    });
+  }
+
   function applyLayout() {
     if (applied) { return pageMetrics(); }
     cachedMetrics = null;
     article().style.transform = "translateX(0px)";
     Array.prototype.forEach.call(article().querySelectorAll("details"), function (details) { details.open = true; });
+    measuredStep("fit_formulas", fitFormulas);
     if (config.pageFootnotes) { measuredStep("prepare_footnotes", preparePageFootnotes); }
     measuredStep("split_tables", splitTablesForPages);
     measuredStep("wrap_tables", wrapTablesForPagination);

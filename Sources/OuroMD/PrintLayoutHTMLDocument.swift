@@ -210,19 +210,19 @@ enum PrintLayoutHTMLDocument {
         .markdown-body kbd {
           font-family: "SFMono-Regular", Menlo, Consolas, monospace;
         }
-        .markdown-body .katex {
-          white-space: nowrap;
+        .markdown-body .ouro-drawing {
+          margin: 1em 0;
+          break-inside: avoid;
+          -webkit-column-break-inside: avoid;
+        }
+        /* A drawing taller than the page is made smaller, not cut off. */
+        .markdown-body .ouro-drawing svg,
+        .markdown-body .ouro-drawing img {
+          max-height: calc(var(--ouro-page-content-height) - 3em);
         }
         .markdown-body .katex-display {
-          display: block;
-          text-align: center;
-          margin: 1em 0;
-        }
-        .markdown-body .katex .base,
-        .markdown-body .katex .mord,
-        .markdown-body .katex .mrel,
-        .markdown-body .katex .mspace {
-          display: inline-block;
+          break-inside: avoid;
+          -webkit-column-break-inside: avoid;
         }
         .markdown-body pre {
           white-space: pre-wrap;

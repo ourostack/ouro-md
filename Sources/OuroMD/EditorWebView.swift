@@ -251,7 +251,29 @@ struct EditorWebView: NSViewRepresentable {
         }
 
         func getHTML(_ completion: @escaping (String?) -> Void) {
-            getHTML(profilePreparation: false) { body, _ in completion(body) }
+            // A page is read in the theme it is saved with.
+            getHTML(profilePreparation: false, drawingsFor: model.theme.uiMode) { body, _ in completion(body) }
+        }
+
+        /// The document's HTML, with its diagrams and formulas drawn for the light or dark page they go on.
+        private func getHTML(profilePreparation: Bool, drawingsFor uiMode: String, _ completion: @escaping (String?, [String: Double]) -> Void) {
+            getHTML(profilePreparation: profilePreparation) { [weak self] body, timings in
+                guard let body, ExportedDrawings.areNeeded(in: body), let webView = self?.webView else {
+                    completion(body, timings)
+                    return
+                }
+                webView.callAsyncJavaScript(
+                    "return await window.ouroDrawForExport(html, uiMode);",
+                    arguments: ["html": body, "uiMode": uiMode], in: nil, in: .page
+                ) { result in
+                    // Without the pictures the page would show their source, and nobody would know until somebody read it.
+                    guard case .success(let value) = result, let drawn = value as? String else {
+                        completion(nil, timings)
+                        return
+                    }
+                    completion(ExportedDrawings.withFormulaStyle(drawn), timings)
+                }
+            }
         }
 
         private func getHTML(profilePreparation: Bool, _ completion: @escaping (String?, [String: Double]) -> Void) {
@@ -473,6 +495,9 @@ struct EditorWebView: NSViewRepresentable {
             )
         }
 
+        /// Paper is white, whatever theme the window has.
+        private static let paperMode = "classic"
+
         private func activePrintTypography() throws -> PrintThemeTypography {
             // Source mode prints rendered-document type, not the raw Markdown editor's monospace UI.
             try PrintThemeTypography(theme: model.theme, editorMode: model.mode == "wysiwyg" ? .wysiwyg : .ir, onFontResourcesPrepared: profilePrintLayout ? { milliseconds in
@@ -512,7 +537,7 @@ struct EditorWebView: NSViewRepresentable {
                 return try await withCheckedThrowingContinuation { continuation in
                     guard !request.cancelled else { continuation.resume(throwing: CancellationError()); return }
                     request.continuation = continuation
-                    getHTML(profilePreparation: profilePrintLayout) { [weak self] body, timings in
+                    getHTML(profilePreparation: profilePrintLayout, drawingsFor: Self.paperMode) { [weak self] body, timings in
                         guard !request.cancelled else { return }
                         self?.printPreparationProfile.merge(timings) { _, latest in latest }
                         request.resolve(body)
@@ -532,7 +557,7 @@ struct EditorWebView: NSViewRepresentable {
                 return
             }
             onPrintPhase?(.extractingHTML)
-            getHTML { [weak self] body in
+            getHTML(profilePreparation: false, drawingsFor: Self.paperMode) { [weak self] body, _ in
                 guard let self else {
                     completion(.failure(PrintLayoutSession.SessionError.unavailable("The editor is no longer available for PDF preparation.")))
                     return
