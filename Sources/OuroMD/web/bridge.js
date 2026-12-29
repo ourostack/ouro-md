@@ -2069,7 +2069,7 @@
         keepPastedBars(vditor.vditor.lute);
         if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); keepBlockText(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
-        if (state.mode === "sv" || holdTableBars(state.value) !== state.value ||
+        if (state.mode === "sv" || /\\\|/.test(state.value) ||
             document.querySelector('#editor .vditor-ir [data-type="code-block"] > .vditor-ir__marker--pre:first-child')) {
           vditor.setValue(state.value, true);   // Vditor read the text before these guards were in place
         }
