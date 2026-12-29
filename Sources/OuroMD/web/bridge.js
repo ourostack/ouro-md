@@ -2100,9 +2100,15 @@
       after: function () {
         ready = true;
         keepPicturesOutOf(window.Lute);
-        keepOpeningRules(vditor.vditor.lute);
         keepPastedBars(vditor.vditor.lute);
-        if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); keepBlockText(vditor.vditor.lute); }
+        if (state.mode === "sv") {
+          keepOpeningRules(vditor.vditor.lute);
+          keepSourceText(vditor.vditor.lute);
+        } else {
+          keepBarsInCells(vditor.vditor.lute);
+          keepBlockText(vditor.vditor.lute);
+          keepOpeningRules(vditor.vditor.lute);   // last, so it reads the text as it will be saved
+        }
         keepPicturesOutOf(vditor.vditor.lute);
         if (state.mode === "sv" || /\\\|/.test(state.value) ||
             document.querySelector('#editor .vditor-ir [data-type="code-block"] > .vditor-ir__marker--pre:first-child')) {
@@ -2666,6 +2672,9 @@
       var r = document.createRange();
       r.setStart(startNode, startOff);
       r.setEnd(endNode, endOff);
+      // Moving the text the cursor is in would put the next words you type in front of the run.
+      var typing = window.getSelection();
+      if (typing.focusNode && r.comparePoint(typing.focusNode, typing.focusOffset) === 0) { return; }
       var span = document.createElement("span");
       span.className = "ouro-nowrap";
       r.surroundContents(span);

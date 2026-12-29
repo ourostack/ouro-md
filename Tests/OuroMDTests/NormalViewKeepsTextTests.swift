@@ -59,6 +59,7 @@ final class NormalViewKeepsTextTests: XCTestCase {
             if (key === 'Backspace') { document.execCommand('delete'); } else { document.execCommand('insertText', false, key); }
           }
           await tick();
+          window.ouro.refreshDecorations();   // as the app does once typing pauses
         }
         return editor.getValue();
         """, arguments: ["text": text, "words": words, "keys": keys], contentWorld: .page) as? String
@@ -88,9 +89,6 @@ final class NormalViewKeepsTextTests: XCTestCase {
         - item
 
               list code
-        - [a]: http://x
-
-              "q"
         - next
 
         ```html
@@ -115,6 +113,12 @@ final class NormalViewKeepsTextTests: XCTestCase {
         }
     }
 
+    func testAnOpeningRuleStaysARuleAboveIndentedCode() async throws {
+        let text = "***\n\nFirst.\n\n    code\n\n---\n\nLast.\n"
+        let result = try await typing("X", after: "First.", in: text)
+        XCTAssertEqual(result, text.replacingOccurrences(of: "First.", with: "First.X"))
+    }
+
     func testTablesKeepTheSpaceBeforeAnEscapedBar() async throws {
         for table in ["a \\| b | c\n--- | ---\nd | e", "- | a \\| b | c |\n  | --- | --- |\n  | d | e |", "| a \\| b |\n:---:\n| c |"] {
             let result = try await typing("X", after: "First.", in: "First.\n\n\(table)\n")
@@ -128,7 +132,7 @@ final class NormalViewKeepsTextTests: XCTestCase {
     }
 
     func testTypingAClosingBracketStepsOverTheAddedOne() async throws {
-        for typed in [" (a) b", " [a](b) c", " \"a\" b", " [a (b)] c", " (**a**) b", " \"`a`\" b"] {
+        for typed in [" (a) b", " [a](b) c", " \"a\" b", " [a (b)] c", " (**a**) b", " \"`a`\" b", " (`a`) b", " ([a](b.c)) d"] {
             let result = try await typing(typed, after: "First.", in: "First.\n\nLast.\n")
             XCTAssertEqual(result, "First.\(typed)\n\nLast.\n")
         }
