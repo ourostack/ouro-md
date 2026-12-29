@@ -2667,14 +2667,17 @@
     wrapRange(prev, prev.nodeValue.length - open[0].length, next, close[0].length);
   }
 
+  var glueWaits = false;
   function wrapRange(startNode, startOff, endNode, endOff) {
     try {
       var r = document.createRange();
       r.setStart(startNode, startOff);
       r.setEnd(endNode, endOff);
-      // Moving the text the cursor is in would put the next words you type in front of the run.
+      // Moving the text the cursor is in would put the next words you type in front of the run, so it waits until the cursor leaves.
       var typing = window.getSelection();
-      if (typing.focusNode && r.comparePoint(typing.focusNode, typing.focusOffset) === 0) { return; }
+      if ([[typing.anchorNode, typing.anchorOffset], [typing.focusNode, typing.focusOffset]].some(function (end) {
+        return end[0] && r.comparePoint(end[0], end[1]) === 0;
+      })) { glueWaits = true; return; }
       var span = document.createElement("span");
       span.className = "ouro-nowrap";
       r.surroundContents(span);
@@ -4145,6 +4148,7 @@
   document.addEventListener("selectionchange", function () {
     if (state.focus) { updateActiveBlock(); }
     updateAlertEditing();
+    if (glueWaits && !writingToolsActive) { glueWaits = false; annotateNoOrphanGlue(); }
   });
 
   // Putting the cursor in bold text shows its stars, and leaving it hides them, so the first click of a double-click

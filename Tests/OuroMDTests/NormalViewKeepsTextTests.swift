@@ -136,6 +136,17 @@ final class NormalViewKeepsTextTests: XCTestCase {
             let result = try await typing(typed, after: "First.", in: "First.\n\nLast.\n")
             XCTAssertEqual(result, "First.\(typed)\n\nLast.\n")
         }
+        // Brackets around code stay on one line with it once the cursor has left them.
+        _ = try await typing(" (`a`)", after: "First.", in: "First.\n\nLast.\n")
+        let kept = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const together = () => [...page.querySelectorAll('.ouro-nowrap')].map(run => run.textContent).join();
+        const typed = together(), moved = new Promise(done => document.addEventListener('selectionchange', done, { once: true }));
+        getSelection().collapse(page.lastElementChild.firstChild, 0);
+        await moved;
+        return [typed, together()];
+        """, contentWorld: .page) as? [String]
+        XCTAssertEqual(kept, ["", "(`a`)"])
         let emptied = try await typing(" (a⌫⌫x", after: "First.", in: "First.\n\nLast.\n")
         XCTAssertEqual(emptied, "First. x\n\nLast.\n")
         // The bracket on the next line belongs to something else.
