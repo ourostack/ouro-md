@@ -143,6 +143,35 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(list), kept + ["* one", "* **two**"])
     }
 
+    /// ourostack/ouro-md#418
+    func testABarInATableCellKeepsItsSpaceAfterSwitchingModes() async throws {
+        let firstRow = #"| a \| b | c |"#
+        let markdown = "\(firstRow)\n| --- | --- |\n| d | e |"
+        model.bridge?.setMarkdown(markdown + "\n")
+
+        for _ in 0..<100 {
+            let value = try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+            if value.contains(firstRow) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let opened = try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+        XCTAssertTrue(opened.contains(firstRow), opened)
+
+        for mode in ["sv", "ir"] {
+            model.setMode(mode)
+            var value: String?
+            for _ in 0..<100 {
+                value = try await web.evaluateJavaScript("""
+                window.__ouroEditor && window.__ouroEditor.vditor.currentMode === "\(mode)" ? window.ouro.getValue() : null
+                """) as? String
+                if value != nil { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let switched = try XCTUnwrap(value, "never got to \(mode)")
+            XCTAssertTrue(switched.contains(firstRow), mode)
+        }
+    }
+
     /// ourostack/ouro-md#371
     func testABarStaysInItsTableCell() async throws {
         let grid = "| a | b |\n| --- | --- |\n| Green | last |"
