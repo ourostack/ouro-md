@@ -566,6 +566,16 @@
       // At the start of a paragraph, Vditor takes selected words for a cursor there and joins the paragraph to the one above.
       if (e.key === "Backspace" && !e.shiftKey && state.mode === "sv" && !window.getSelection().isCollapsed) {
         e.stopImmediatePropagation();
+        // Across paragraphs, WebKit would leave a line end too many.
+        var side = vditor.vditor.sv.element, lines = window.getSelection().getRangeAt(0);
+        if (state.editable && /\n/.test(lines.toString()) && side.contains(lines.commonAncestorContainer)) {
+          var from = sourceOffset(lines.startContainer, lines.startOffset), all = side.textContent;
+          var rest = all.slice(0, from) + all.slice(from + lines.toString().length);
+          if (rest.trim()) {
+            e.preventDefault();
+            setSourceText(rest, from);
+          }
+        }
         return;
       }
       var selected = selectedText();
@@ -2467,14 +2477,8 @@
     if (!spot || !side.contains(spot.startContainer) || !side.contains(words.commonAncestorContainer)) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
-    var offset = function (node, at) {
-      var before = document.createRange();
-      before.selectNodeContents(side);
-      before.setEnd(node, at);
-      return before.toString().length;
-    };
-    var all = side.textContent, text = words.toString(), from = offset(words.startContainer, words.startOffset), to = from + text.length;
-    var at = offset(spot.startContainer, spot.startOffset);
+    var all = side.textContent, text = words.toString(), from = sourceOffset(words.startContainer, words.startOffset), to = from + text.length;
+    var at = sourceOffset(spot.startContainer, spot.startOffset);
     if (!text || (!e.altKey && at >= from && at <= to)) { return; }
     if (!e.altKey) {
       var before = all.slice(0, from), after = all.slice(to), whole = /^\S/.test(text) && /\S$/.test(text), later = at >= to;
@@ -2490,12 +2494,24 @@
       if (later) { at += before.length; }
       all = before + after;
     }
-    var top = side.scrollTop;
-    side.textContent = all.slice(0, at) + text + all.slice(at);
-    sel.collapse(side.firstChild, at + text.length);
+    setSourceText(all.slice(0, at) + text + all.slice(at), at + text.length);
+    side.focus();
+  }
+
+  // Vditor draws the new text and adds it to undo.
+  function setSourceText(text, cursor) {
+    var side = vditor.vditor.sv.element, top = side.scrollTop;
+    side.textContent = text;
+    window.getSelection().collapse(side.firstChild, cursor);
     side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
     side.scrollTop = top;
-    side.focus();
+  }
+
+  function sourceOffset(node, at) {
+    var before = document.createRange();
+    before.selectNodeContents(vditor.vditor.sv.element);
+    before.setEnd(node, at);
+    return before.toString().length;
   }
 
   // Capture-phase guard on the editor root: while Writing Tools is editing,
