@@ -891,11 +891,10 @@ final class AppModel: ObservableObject {
                 completion(!self.isDirty && !self.writingToolsActive)
                 return
             }
-            let tidied = MarkdownTidy.tidy(markdown)
             // Resolve symlinks so an atomic write updates the real file rather
             // than replacing the link with a regular file.
             self.writeResolvedMarkdown(
-                tidied,
+                markdown,
                 to: target,
                 displayURL: url,
                 telemetrySource: telemetrySource,

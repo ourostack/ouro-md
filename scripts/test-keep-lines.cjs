@@ -1,0 +1,172 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { test } = require("node:test");
+
+// The editor's own Markdown engine, so what the normal view writes here is what it writes in the app. `bridge.js` guards
+// a few of its conversions, which `EditingKeepsTheRestTests` covers.
+const web = path.join(__dirname, "../Sources/OuroMD/web");
+global.window = global;
+for (const file of ["vditor/dist/js/lute/lute.min.js", "change-marks.js", "keep-lines.js"]) {
+  vm.runInThisContext(fs.readFileSync(path.join(web, file), "utf8"));
+}
+const lute = Lute.New();
+lute.SetFootnotes(true);
+lute.SetGFMAutoLink(true);
+lute.SetVditorIR(true);
+const written = (text) => lute.VditorIRDOM2Md(lute.Md2VditorIRDOM(text));
+const { tidy, create } = window.OuroKeepLines;
+const squash = (text) => tidy(text).replace(/(^[ \t>]*\n)+/gm, "\n").trimEnd();
+
+let checks = 0;
+const write = (text) => { checks += 1; return written(text); };
+// What's saved when `from` becomes `to` in the normal view.
+function edit(file, from, to) {
+  const base = written(file);
+  assert.ok(tidy(base).includes(from), `${JSON.stringify(from)} isn't in ${JSON.stringify(tidy(base))}`);
+  return create(file, base, write)(written(tidy(base).replace(from, to)));
+}
+function only(file, from, to) {
+  const base = written(file);
+  assert.ok(base.includes(from), `${JSON.stringify(from)} isn't in ${JSON.stringify(base)}`);
+  assert.equal(create(file, base, write)(base.replace(from, to)), file.replace(from, to));
+}
+
+const one = "First line.\n\n| a \\| b | c |\n| --- | --- |\n| d | e |\n";
+const files = {
+  one,
+  two: one + "\nMiddle words\n\n| f | g |\n| :-- | --: |\n| long cell | k |\n\nLast words\n",
+  quote: "First line.\n\n> Quoted words.\n>\n> | a | b |\n> | --- | --- |\n> | dd | e |\n\nLast words\n",
+  "quote without spaces": "First line.\n\n>| a | b |\n>|---|---|\n>| dd | e |\n",
+  list: "First line.\n\n- item\n\n  | a | b |\n  | --- | --- |\n  | dd | e |\n\nLast words\n",
+  aligned: "First line.\n\n| Boat  | Colour |\n| :---- | ------ |\n| Swift | Green  |\n",
+  "uneven spacing": "First line.\n\n|  a|b  |\n|-|:-:|\n| dd   | e|\n",
+  "no outer bars": "First line.\n\na | b\n--- | ---\ndd | e\n",
+  "short and long rows": "First line.\n\n| a | b |\n|---|---|\n| c |\n| d | e | f |\n",
+  "no line end": "First line.\n\n| a | b |\n| --- | --- |\n| dd | e |",
+  "front matter": "---\ntitle: x\n---\n\nFirst line.\n\n| a | b |\n| --- | --- |\n| dd | e |\n",
+  "everything else": "First line.\n\n\n\n* one\n    * deeper\n\n1. a\n1. b\n\nTitle\n===\n***\nhard  \nbreak\n\n[1]: https://e.com \"Title\"\n\nLast words\n",
+};
+
+for (const [name, file] of Object.entries(files)) {
+  test(`${name}: nothing edited, or a paragraph edited, leaves every other line`, () => {
+    assert.equal(create(file, written(file), write)(written(file)), file);
+    only(file, "First line.", "First line.X");
+    if (file.includes("Last words")) { only(file, "Last words", "Last words, more"); }
+  });
+}
+
+test("a paragraph is saved without reading the document again", () => {
+  checks = 0;
+  only(files.two, "Middle words", "Middle wordsX");
+  assert.equal(checks, 0);
+});
+
+test("words beside a table in the same quote or list", () => {
+  only(files.quote, "Quoted words.", "Quoted words, more.");
+  only(files.list, "- item", "- itemX");
+});
+
+test("a cell edited changes its own row, with the table's own spacing", () => {
+  assert.equal(edit(files.two, "| e |", "| eX |"), files.two.replace("| e |", "| eX |"));
+  const bars = "| a | b |\n| --- | --- |\n| c | long |\n| d | e |\n";
+  assert.equal(edit(bars, "| d | e    |", "| dX | e |"), bars.replace("| d |", "| dX |"));
+  assert.equal(edit(files.two, "| k |", "| a longer one |").replace("| a longer one |", "| k |"), files.two);
+  assert.equal(edit(files.aligned, "Green ", "Greens"), files.aligned.replace("Green ", "Greens"));
+  only(files["uneven spacing"], "First line.", "First.");
+});
+
+test("a row added, a row deleted and a table deleted", () => {
+  assert.equal(edit(one, "| d ", "| new | row |\n| d "), one.replace("| d ", "| new | row |\n| d "));
+  const rows = "| a | b |\n| --- | --- |\n| dd | e |\n| ff | g |\n";
+  assert.equal(edit(rows, "| dd | e |\n", ""), rows.replace("| dd | e |\n", ""));
+  assert.equal(edit(files.two, tidy(written(one)).split("\n\n")[1].trimEnd() + "\n\n", ""), files.two.replace(one.split("\n\n")[1] + "\n", ""));
+});
+
+test("a new column or another alignment is kept", () => {
+  assert.match(edit("| a | b |\n| --- | --- |\n| c | d |\n", "| a | b |\n| --- | --- |\n| c | d |", "| a | b | n |\n| --- | --- | --- |\n| c | d | m |"),
+    /^\| a \| b \| n \|\n\| -+ \| -+ \| -+ \|\n\| c \| d \| m \|\n$/);
+  assert.match(edit("| a | b |\n| --- | --- |\n| c | d |\n", "| --- | --- |", "| :-: | --- |"), /\| :-+: \| -+ \|/);
+});
+
+test("an edited list whose indents the normal view changes stays one list", () => {
+  const list = "Words\n\n1. a\n    - b\n    - c\n\n| a | b |\n| --- | --- |\n| dd | e |\n";
+  const saved = edit(list, "- c", "- cX");
+  assert.equal(squash(written(saved)), squash(written(list.replace("- c", "- cX"))));
+  assert.ok(saved.endsWith("| a | b |\n| --- | --- |\n| dd | e |\n"), saved);
+});
+
+test("words added at the end of a file with no line end stay a paragraph of their own", () => {
+  const file = files["no line end"].replace("| dd | e |", "| dd | e |\n\nLast");
+  assert.equal(create(file, written(file), write)(written(file) + "\nNew\n").trimEnd(), file + "\n\nNew");
+});
+
+test("a heading that becomes words doesn't join the paragraph under it", () => {
+  assert.match(edit("# Head\nbody\n", "# Head", "Head"), /^Head\n\nbody/);
+});
+
+test("deleting everything leaves nothing", () => {
+  for (const file of Object.values(files)) { assert.equal(create(file, written(file), write)("").trim(), ""); }
+});
+
+test("a link's address and a footnote stay where they are, though the editor moves them to the end", () => {
+  const file = "First line.\n\nSee [one][1] and[^n].\n\n[1]: https://e.com \"Title\"\n\nMiddle\n\n[^n]: note\n\n    more of it\n\nLast words\n";
+  const base = written(file);
+  assert.equal(base, "First line.\n\nSee [one][1] and[^n].\n\n[1]: https://e.com\nMiddle\n\n[^n]: note\n    \n    more of it\n    \nLast words\n");
+  // What Vditor has after a letter typed in the first line.
+  const moved = "First line.X\n\nSee [one][1] and[^n].\n\nMiddle\n\nLast words\n\n[1]: https://e.com\n[^n]: note\n    \n    more of it\n";
+  assert.equal(create(file, base, write)(moved), file.replace("First line.", "First line.X"));
+  assert.ok(!create(file, base, write)(base.replace("[1]: https://e.com\n", "")).includes("[1]: "), "deleted");
+});
+
+test("Windows line ends stay, on the edited line too", () => {
+  const file = files.two.replace(/\n/g, "\r\n");
+  only(file, "Middle words", "Middle wordsX");
+});
+
+test("spaces changed in code that looks like a table are kept", () => {
+  for (const [open, close] of [["```", "```"], ["````\n```", "```\n````"], ["<pre>", "</pre>"], ["$$", "$$"]]) {
+    const file = `${open}\n| a | b |\n| - | - |\n| c | d |\n${close}\n`;
+    assert.ok(edit(file, "| c | d |", "| c    | d |").includes("| c    | d |"), open);
+  }
+});
+
+test("a long file with many tables keeps them all", () => {
+  let file = "";
+  for (let i = 0; i < 150; i++) { file += `Paragraph ${i}\n\n| a | b |\n| --- | --- |\n| cell ${i} | d |\n\n`; }
+  only(file, "Paragraph 77\n", "Paragraph 77X\n");
+});
+
+test("every single word taken out or added to, in every file, still comes to the same document", () => {
+  // A link's address means the same wherever it is, and the editor's own copy of it moves.
+  const addresses = (text) => (text.match(/^\[1\]: .*$/gm) || []).join("\n") + "\n" + squash(text.replace(/^\[1\]: .*\n?/gm, "\n"));
+  const plain = (text) => addresses(written(text));
+  for (const [name, file] of Object.entries(files)) {
+    const base = written(file), save = create(file, base, write);
+    for (const word of tidy(base).matchAll(/[A-Za-z]+/g)) {
+      for (const to of ["", word[0] + "X"]) {
+        const now = written(tidy(base).slice(0, word.index) + to + tidy(base).slice(word.index + word[0].length));
+        assert.ok([addresses(now), plain(now)].includes(plain(save(now))), `${name}: ${word[0]} -> ${to}\n${save(now)}`);
+      }
+    }
+  }
+});
+
+test("lines the normal view adds are tidied", () => {
+  assert.equal(tidy("| A | B |\n| - | -: |\n| 1 | 2 |"), "| A | B |\n| --- | ---: |\n| 1 | 2 |");
+  assert.equal(tidy("| A | B |\n|-|:-:|\n| 1 | 2 |"), "| A | B |\n| --- | :---: |\n| 1 | 2 |");
+  assert.equal(tidy("> | A |\n> | - |"), "> | A |\n> | --- |");
+  assert.equal(tidy("a\n\n\n\nb"), "a\n\nb");
+  assert.equal(tidy("---\nt: x\n---\n# H"), "---\nt: x\n---\n\n# H");
+});
+
+test("Source mode's own separators and front matter stay, and its extra blank lines go", () => {
+  assert.equal(tidy("---\nt: x\n---\n# H\n\n\n| a |\n| :- |\n| b |\n\n", true), "---\nt: x\n---\n# H\n\n| a |\n| :- |\n| b |\n");
+});
+
+test("tidying leaves everything else", () => {
+  for (const text of ["para\n\n---\n\nmore", "- |", "- | -", "| : | : |", "| |", "||", "--- |", "| ---", "", "# T\n---\nMore",
+    "```\n| - | - |\n\n\nx\n```", "~~~\n| - | - |\nx\n~~~", "````\n```\n| - |\n\n\n````", "a\n\n```\ncode\n```\n\nb",
+    "---\nt: x\n---\n\n# H", "---\nt: x\n---", "---\nt: x\n---\n", "---\nt: x\nno end"]) { assert.equal(tidy(text), text); }
+});

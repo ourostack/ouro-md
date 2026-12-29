@@ -2,6 +2,14 @@ import XCTest
 @testable import OuroMD
 
 final class RoundTripTests: XCTestCase {
+    func testReadsExistingInputAndRejectsMissingInput() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ouro-roundtrip-\(UUID().uuidString).md")
+        XCTAssertThrowsError(try RoundTripper.readInput(url))
+        try "# Existing\n".write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(try RoundTripper.readInput(url), "# Existing\n")
+    }
+
     func testStrictRawRoundTripRequiresBothEditorValuesToMatchOriginalBytes() {
         let original = "# Heading\n\nBody\n"
         let originalBytes = Data(original.utf8)

@@ -104,6 +104,8 @@ jobs:
         run: ./scripts/swift-test-budget.sh
       - name: Test agent-change cue model
         run: node --test scripts/test-change-marks.cjs
+      - name: Test that an edit leaves every other line as it was
+        run: node --test scripts/test-keep-lines.cjs
       # Pictures of Add to Markdown Document running its declared action (light and dark, 2x), for Ouro UI's
       # adoption ledger. One test, on the build "Run tests" already made.
       - name: Draw Add to Markdown Document

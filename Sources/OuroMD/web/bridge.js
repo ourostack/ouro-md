@@ -1959,30 +1959,47 @@
     });
   }
 
-  // The normal view writes the document its own way: without the spaces in front of a line, a reference's title and more.
-  // While that's still what the text it was given comes to, nothing has been edited, so keep the text it was given.
-  // `state.value` won't do: typing puts the normal view's own version there.
-  function currentText() {
-    var inner = vditor.vditor;
-    if (inner.currentMode !== "ir") { return vditor.getValue(); }
-    restoreTableCellSpaces();
-    var now = vditor.getValue();
-    if (now === state.given) { return now; }
+  function editorText() {
+    // Lute drops the space before formatted words in a table cell, which would be saved as `word**bold**`.
+    try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
+    return vditor.getValue();
+  }
+
+  // What the normal view writes for a text nobody has edited.
+  function normalViewText(text) {
+    var lute = vditor.vditor.lute;
     // A parsed page loads no pictures.
-    var given = new DOMParser().parseFromString(inner.lute.Md2VditorIRDOM(state.given), "text/html").body;
-    restoreTableCellSpaces(false, given);
-    return inner.lute.VditorIRDOM2Md(given.innerHTML) === now ? state.given : now;
+    var page = new DOMParser().parseFromString(lute.Md2VditorIRDOM(text), "text/html").body;
+    restoreTableCellSpaces(false, page);
+    return lute.VditorIRDOM2Md(page.innerHTML);
+  }
+
+  // The normal view writes the document its own way: tables padded, and without the spaces in front of a line, a
+  // reference's title and more. So take only the edited lines from it, and the others from the text it was given.
+  // `state.value` won't do: typing puts the normal view's own version there.
+  var keeper = null;
+  function fileText(now) {
+    if (now === state.given) { return now; }
+    if (vditor.vditor.currentMode !== "ir") { return window.OuroKeepLines.tidy(now, true); }
+    try {
+      if (!keeper || keeper.given !== state.given) {
+        var base = normalViewText(state.given);
+        keeper = { given: state.given, base: base, keep: null, now: base, text: state.given };
+      }
+      if (now !== keeper.now) {
+        keeper.keep = keeper.keep || window.OuroKeepLines.create(keeper.given, keeper.base, normalViewText);
+        keeper.text = keeper.keep(now);
+        keeper.now = now;
+      }
+      return keeper.text;
+    } catch (e) { return window.OuroKeepLines.tidy(now); }
   }
 
   // Vditor has no live mode switch; recreate while preserving content.
   function rebuild() {
     if (vditor) {
       try {
-        var text = currentText();
-        // Undone edits may have been saved in the normal view's version meanwhile, so have the file written again.
-        var saved = text === state.given && text !== state.value;
-        state.value = state.given = text;
-        if (saved) { setDirty(true); }
+        state.value = state.given = fileText(editorText());
       } catch (e) { /* ignore */ }
       try { vditor.destroy(); } catch (e) { /* ignore */ }
       vditor = null;
@@ -3691,12 +3708,9 @@
       });
     },
     getValue: function () {
-      // Repair lute's dropped table-cell boundary spaces before serializing, so
-      // a save never writes `word**bold**` for the author's `word **bold**`.
-      try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
-      try { lastRead = vditor ? vditor.getValue() : state.value; } catch (e) { lastRead = state.value; }
+      try { lastRead = vditor ? editorText() : state.value; } catch (e) { lastRead = state.value; }
       typedSinceRead = false;
-      return lastRead;
+      return vditor ? fileText(lastRead) : lastRead;
     },
     getHTML: function (profilePreparation) {
       try {
