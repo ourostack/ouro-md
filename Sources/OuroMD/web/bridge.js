@@ -1610,19 +1610,33 @@
   }
 
   // Lute takes a "---" that opens the text for front matter even when nothing closes it, and so takes in all the text.
-  // One space in front keeps it a rule. Lute drops the space again.
+  // With a second one, it takes what's between them even when that's only words. One space in front keeps the first a
+  // rule. Lute drops the space again.
   function withOpeningRule(text) {
+    var rule = openingRule(text);
+    if (!rule || (rule.closed && rule.property)) { return text; }
+    return rule.before + " " + text.slice(rule.before.length);
+  }
+
+  // A line that names a property, such as "title: Boats" or "tags:". A heading, list item or quote with a colon isn't one.
+  var PROPERTY = /^\s*(?:\?\s|(?:"[^"]*"|'[^']*'|\{.*?|(?!(?:[-+*]|\d+[.)])\s)[^\s#>|<`*!&"'\[{].*?)[ \t]*:(?:\s|$))/;
+
+  // What a "---" that opens the text is followed by: whether a second one closes it, and whether a property comes before
+  // that. Null if no "---" opens the text.
+  function openingRule(text) {
     var before = /^(?:[ \t]*(?:\r\n?|\n))*(?=---(?!-))/.exec(text);
-    if (!before) { return text; }
+    if (!before) { return null; }
+    var rule = { before: before[0], closed: false, property: false };
     var lines = text.slice(before[0].length).split(/\r\n?|\n/);
     // A "---" in a code block closes nothing. A property's own lines of text can show a code block, always indented.
     for (var i = 1, inProperty = false; i < lines.length; i++) {
-      if (/^---\s*\u2038?\s*$/.test(lines[i])) { return text; }
+      if (/^---\s*\u2038?\s*$/.test(lines[i])) { rule.closed = true; break; }
+      if (PROPERTY.test(lines[i].replace("\u2038", ""))) { rule.property = true; }
       if (/^\S.*:\s+[|>][-+\d]*\s*$/.test(lines[i])) { inProperty = true; }
       var fence = /^( {0,3})(?:`{3,}[^`]*$|~{3,}(?!\S*:(?:\s|$)))/.exec(lines[i]);
       if (fence && !(fence[1] && inProperty)) { break; }
     }
-    return before[0] + " " + text.slice(before[0].length);
+    return rule;
   }
 
   function keepOpeningRules(engine) {
@@ -1635,11 +1649,13 @@
     engine.SpinVditorIRDOM = function (html) {
       return redraw.call(this, html.replace(/^((?:\s*<p\b[^>]*>(?:\s|\u200b|<wbr>|<br\s*\/?>)*<\/p>)*\s*)<hr\b[^>]*>/, '$1<p data-block="0">***</p>'));
     };
-    // Lute writes every rule as "---", so a second one further down would make properties of the text between them.
+    // Lute writes every rule as "---". With a second one further down, a first one that wasn't "---" in the file stays
+    // unlike it, and so does one in front of what reads as a property, which would make properties of the two.
     var write = engine.VditorIRDOM2Md;
     engine.VditorIRDOM2Md = function (html) {
-      var text = write.call(this, html);
-      return !/data-type="yaml-front-matter"/.test(html) && withOpeningRule(text) === text ? text.replace(/^(\s*)---/, "$1***") : text;
+      var text = write.call(this, html), rule = openingRule(text);
+      var unlike = rule && rule.closed && (rule.property || !/^\s*---/.test(state.given));
+      return unlike && !/data-type="yaml-front-matter"/.test(html) ? text.replace(/^(\s*)---/, "$1***") : text;
     };
   }
 
