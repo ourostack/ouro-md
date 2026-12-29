@@ -1594,6 +1594,102 @@
     };
   }
 
+  // Lute mistakes a paragraph-leading `$$x$$ words` for an unclosed block; parse it inline and keep its original delimiters.
+  function withLeadingInlineMath(text) {
+    var marker = "\ue000ouro-inline-math\ue001";
+    while (text.indexOf(marker) >= 0) { marker += "\ue001"; }
+    var lines = text.split(/(\r\n?|\n)/), fenced = null, mathBlock = false, previousBlank = true, changed = false;
+    for (var i = 0; i < lines.length; i += 2) {
+      var line = lines[i], prefix = /^(?: {0,3}>[ \t]?)*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?/.exec(line)[0];
+      var content = line.slice(prefix.length), fence = /^ {0,3}(`{3,}|~{3,})/.exec(content);
+      if (fenced) {
+        if (fence && fence[1].charAt(0) === fenced.char && fence[1].length >= fenced.length && !content.slice(fence[0].length).trim()) { fenced = null; }
+        previousBlank = !line.trim();
+        continue;
+      }
+      if (fence) {
+        fenced = { char: fence[1].charAt(0), length: fence[1].length };
+        previousBlank = !line.trim();
+        continue;
+      }
+      if (mathBlock) {
+        if (/^\$\$\s*$/.test(content)) { mathBlock = false; }
+        previousBlank = !line.trim();
+        continue;
+      }
+      var inline = /^((?: {0,3}>[ \t]?)*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?)(\$\$)([^$\r\n]+?)\$\$([ \t]*\S.*)$/.exec(line);
+      if (inline && (previousBlank || inline[1].indexOf(">") >= 0 || /(?:^|[ \t])(?:[-+*]|\d{1,9}[.)])[ \t]+$/.test(inline[1]))) {
+        lines[i] = inline[1] + "$" + marker + inline[3] + "$" + inline[4];
+        changed = true;
+      } else if (/^\$\$/.test(content) && !/^\$\$[^$\r\n]*\$\$[ \t]*$/.test(content)) {
+        mathBlock = true;
+      }
+      previousBlank = !line.trim();
+    }
+    return changed ? { text: lines.join(""), marker: marker } : { text: text, marker: null };
+  }
+
+  function restoreLeadingInlineMath(html, marker) {
+    var markerAt = html.indexOf(marker);
+    while (markerAt >= 0) {
+      var start = html.lastIndexOf('<span data-type="inline-node"', markerAt);
+      if (start < 0) { break; }
+      var openEnd = html.indexOf(">", start);
+      var tags = /<\/?span\b[^>]*>/g, depth = 0, end = -1, part;
+      tags.lastIndex = start;
+      while ((part = tags.exec(html))) {
+        if (part[0].charAt(1) === "/") { depth--; } else { depth++; }
+        if (!depth) { end = tags.lastIndex; break; }
+      }
+      if (end < 0 || markerAt >= end) { break; }
+      var node = html.slice(start, end), markers = node.match(/<span class="vditor-ir__marker">\$<\/span>/g);
+      if (!markers || markers.length < 2) { break; }
+      var open = html.slice(start, openEnd + 1).replace(/>$/, ' data-ouro-double-math="true">');
+      node = node.split(marker).join("");
+      html = html.slice(0, start) + open + node.slice(openEnd + 1 - start) + html.slice(end);
+      markerAt = html.indexOf(marker, start + node.length);
+    }
+    return html;
+  }
+
+  function keepLeadingInlineMath(engine) {
+    var read = engine.Md2VditorIRDOM, spin = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
+    engine.Md2VditorIRDOM = function (text) {
+      var prepared = withLeadingInlineMath(text), html = read.call(this, prepared.text);
+      return prepared.marker ? restoreLeadingInlineMath(html, prepared.marker) : html;
+    };
+    engine.SpinVditorIRDOM = function (html) {
+      var before = new DOMParser().parseFromString(html, "text/html")
+        .querySelectorAll('span[data-type="inline-node"] code[data-type="math-inline"]'), marked = [];
+      Array.prototype.forEach.call(before, function (code, index) {
+        if (code.parentElement.hasAttribute("data-ouro-double-math")) { marked.push({ index: index, expression: code.textContent }); }
+      });
+      if (!marked.length) { return spin.call(this, html); }
+      var result = spin.call(this, html), after = new DOMParser().parseFromString(result, "text/html")
+        .querySelectorAll('span[data-type="inline-node"] code[data-type="math-inline"]');
+      marked.forEach(function (entry) {
+        var code = after[entry.index];
+        if (!code || code.textContent !== entry.expression) { return; }
+        var original = code.parentElement.outerHTML, at = result.indexOf(original);
+        if (at < 0) { return; }
+        var openEnd = result.indexOf(">", at);
+        result = result.slice(0, openEnd) + ' data-ouro-double-math="true"' + result.slice(openEnd);
+      });
+      return result;
+    };
+    engine.VditorIRDOM2Md = function (html) {
+      var marked = new DOMParser().parseFromString(html, "text/html").querySelectorAll('[data-ouro-double-math="true"] code[data-type="math-inline"]');
+      var expressions = Array.prototype.map.call(marked, function (code) { return code.textContent; });
+      var text = write.call(this, html);
+      expressions.forEach(function (expression) {
+        var escaped = expression.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        var pattern = new RegExp("(^|\\n)((?: {0,3}>[ \\t]?)*(?:(?:[-+*]|\\d{1,9}[.)])[ \\t]+)?)(\\$)" + escaped + "(\\$)(?=[ \\t]*\\S)", "m");
+        text = text.replace(pattern, function (all, before, prefix) { return before + prefix + "$$" + expression + "$$"; });
+      });
+      return text;
+    };
+  }
+
   // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,
   // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways.
   var CELL_BAR = "\ufdd0";
@@ -1936,6 +2032,7 @@
         ready = true;
         keepPicturesOutOf(window.Lute);
         keepOpeningRules(vditor.vditor.lute);
+        keepLeadingInlineMath(vditor.vditor.lute);
         keepPastedBars(vditor.vditor.lute);
         if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
