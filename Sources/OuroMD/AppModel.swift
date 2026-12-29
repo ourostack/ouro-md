@@ -1145,6 +1145,9 @@ final class AppModel: ObservableObject {
                         "ouro_md_export_failed",
                         properties: ["format": .string("html"), "code": .string("editor_html_unavailable")]
                     )
+                    self.presentError("Could not export HTML", NSError(domain: "ouro-md", code: 2, userInfo: [
+                        NSLocalizedDescriptionKey: "The document couldn't be prepared, so no file was written. Try again.",
+                    ]))
                     return
                 }
                 let doc = HTMLDocument.wrap(body: body, css: self.theme.css, title: url.lastPathComponent)
