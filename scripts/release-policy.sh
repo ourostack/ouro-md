@@ -21,7 +21,7 @@ fail() {
 usage() {
   cat >&2 <<'USAGE'
 usage:
-  scripts/release-policy.sh freshness [--mode auto|pr|main] [--base-ref REF] [--repo OWNER/REPO]
+  scripts/release-policy.sh freshness [--mode auto|pr|main] [--base-ref REF] [--repo OWNER/REPO] [--allow-overtaken]
   scripts/release-policy.sh needs-version [--repo OWNER/REPO]
   scripts/release-policy.sh next-patch
   scripts/release-policy.sh release-exists --version X.Y.Z [--repo OWNER/REPO]
@@ -595,7 +595,10 @@ changed_files_since() {
   } | sort -u
 }
 
+# --allow-overtaken is for main's CI only: it passes a commit that a newer release already contains (#444). Never give it
+# to release.yml, where this check stops an old run from publishing over a newer release.
 freshness_mode() {
+  local allow_overtaken=false
   local mode="auto"
   local base_ref="${GITHUB_BASE_REF:-main}"
   local repo="${GITHUB_REPOSITORY:-$repo_default}"
@@ -605,6 +608,7 @@ freshness_mode() {
       --mode) mode="${2:-}"; shift 2 ;;
       --base-ref) base_ref="${2:-}"; shift 2 ;;
       --repo) repo="${2:-}"; shift 2 ;;
+      --allow-overtaken) allow_overtaken=true; shift ;;
       *) usage ;;
     esac
   done
@@ -639,6 +643,24 @@ freshness_mode() {
   latest_version="$(strip_v "$latest_tag")"
 
   if semver_lt "$version" "$latest_version"; then
+    if [[ "$mode" == "main" && "$allow_overtaken" == "true" ]]; then
+      # The release can come out just after this checkout, so fetch its tag if it isn't here.
+      git rev-parse --verify --quiet "refs/tags/${latest_tag}" >/dev/null \
+        || git fetch --quiet origin "refs/tags/${latest_tag}:refs/tags/${latest_tag}" || true
+      local release_sha shallow ancestry_status
+      release_sha="$(git rev-parse --verify --quiet "refs/tags/${latest_tag}^{commit}")" \
+        || fail "could not resolve latest release tag $latest_tag to a commit"
+      shallow="$(git rev-parse --is-shallow-repository)" \
+        || fail "could not determine whether release history is shallow"
+      [[ "$shallow" == "false" ]] || fail "cannot check release ancestry with shallow history"
+      if git merge-base --is-ancestor HEAD "$release_sha"; then
+        echo "release freshness: latest release $latest_tag already contains this commit"
+        return 0
+      else
+        ancestry_status=$?
+        [[ "$ancestry_status" == "1" ]] || fail "could not check ancestry of latest release $latest_tag"
+      fi
+    fi
     fail "source version $version is older than latest published release $latest_tag"
   fi
 
@@ -722,6 +744,9 @@ selftest_needs_version_mode() {
   tmp="$(mktemp -d)"
   (
     trap 'rm -rf "$tmp"' EXIT
+    # The checks below run what ci.yml runs, on pull requests and on main.
+    grep -q 'run: ./scripts/release-policy.sh freshness --allow-overtaken$' .github/workflows/ci.yml \
+      || fail "needs-version selftest: ci.yml must pass --allow-overtaken, or a newer release turns main red (#444)"
     version="$(current_version)"
     mkdir "$tmp/bin" "$tmp/repo"
     cp -R README.md make-app.sh scripts Sources distribution "$tmp/repo/"
@@ -762,12 +787,47 @@ SH
       || fail "needs-version selftest: main must stay green while the next version is on its way"
 
     # A pull request whose number was released while it waited passes too (#344). One that goes back a version doesn't.
-    pr_check() { PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode pr --base-ref "$released" --repo ourostack/ouro-md >"$tmp/log" 2>&1; }
+    pr_check() { PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode pr --base-ref "$released" --allow-overtaken --repo ourostack/ouro-md >"$tmp/log" 2>&1; }
     pr_check || { cat "$tmp/log" >&2; fail "needs-version selftest: a pull request under the released version must pass"; }
     grep -q 'Next version workflow gives it' "$tmp/log" \
       || { cat "$tmp/log" >&2; fail "needs-version selftest: the pull request check must say who raises the version"; }
     printf '[{"tagName":"v999.0.0","isDraft":false,"isPrerelease":false}]\n' > "$tmp/releases.json"
     if pr_check; then fail "needs-version selftest: a pull request older than the release must fail"; fi
+
+    # What ci.yml runs on a push to main. The scratch repository has no Actions event of its own.
+    main_check() { GITHUB_EVENT_NAME=push PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --allow-overtaken --repo ourostack/ouro-md >"$tmp/log" 2>&1; }
+    release_check() { PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode main --repo ourostack/ouro-md >"$tmp/log" 2>&1; }
+    older="$(git rev-parse HEAD)"
+    git -c user.name=selftest -c user.email=selftest@example.test -c commit.gpgsign=false commit -q --allow-empty -m "later release"
+    git -c user.name=selftest -c user.email=selftest@example.test tag -a v999.0.0 -m "later release"
+    git checkout -q --detach "$older"
+    main_check || { cat "$tmp/log" >&2; fail "needs-version selftest: a commit contained in a newer release must pass"; }
+    if pr_check; then fail "needs-version selftest: a pull request contained in a newer release must still fail"; fi
+    if release_check; then fail "needs-version selftest: a release run must not publish over a newer release"; fi
+    grep -q 'is older than latest published release' "$tmp/log" \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: expected the release run's older-version error"; }
+    git clone -q --no-tags "file://$tmp/repo" "$tmp/early"
+    (cd "$tmp/early" && main_check) \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: a release tagged after the checkout must be fetched"; }
+
+    git checkout -q --detach v999.0.0
+    git -c user.name=selftest -c user.email=selftest@example.test -c commit.gpgsign=false commit -q --allow-empty -m "after release"
+    if main_check; then fail "needs-version selftest: an older version after the release must fail"; fi
+    grep -q 'source version .* is older than latest published release' "$tmp/log" \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: expected an older-version error"; }
+
+    git tag -d v999.0.0 >/dev/null
+    if main_check; then fail "needs-version selftest: a missing release tag must fail"; fi
+    grep -q 'could not resolve latest release tag' "$tmp/log" \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: expected a missing-tag error"; }
+
+    git tag v999.0.0 HEAD^
+    git clone -q --depth 1 --branch v999.0.0 "file://$tmp/repo" "$tmp/shallow"
+    if (cd "$tmp/shallow" && main_check); then fail "needs-version selftest: shallow release history must fail"; fi
+    grep -q 'shallow' "$tmp/log" \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: expected a shallow-history error"; }
+
+    git checkout -q --detach "$older"
     printf '[{"tagName":"v%s","isDraft":false,"isPrerelease":false}]\n' "$version" > "$tmp/releases.json"
 
     # The bump that Next version makes settles it.
@@ -1720,6 +1780,7 @@ check(condition and " ".join(condition[1].split()) ==
       "(github.event_name == 'workflow_dispatch' && !inputs.dry_run) || "
       "(github.event_name != 'workflow_dispatch' && needs.publish.outputs.nothing_new != 'yes')",
       "verify must run on every push that didn't find its version released from another commit")
+check("--allow-overtaken" not in text, "an old run must not publish over a newer release")
 check("continue-on-error" not in text, "a check that fails must stop the release")
 check("discard-draft" not in publish[:publish.index(step)], "a dry run must not remove a draft")
 # GitHub empties a job output that contains a secret's value. One of package's secrets is "1", so 0.9.186 never arrived.
