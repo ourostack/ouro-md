@@ -35,8 +35,16 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
             if (try await web.evaluateJavaScript("\(pane)?.scrollHeight ?? 0") as? Double ?? 0) > 3000 { break }
             await settle(0.1)
         }
-        let visibility = try await web.evaluateJavaScript("document.visibilityState") as? String
-        XCTAssertEqual(visibility, "visible", "the page is hidden, so its pictures prove nothing")
+        let visibilityWait = try await waitUntilVisible(web, in: window)
+        guard visibilityWait.visible else {
+            let visibility = try await web.evaluateJavaScript("document.visibilityState") as? String ?? "unknown"
+            XCTFail("""
+            the page stayed \(visibility), so its pictures prove nothing; \
+            first observed \(visibilityWait.frontmostWhenHidden ?? frontmostWindowDescription()); \
+            at timeout \(frontmostWindowDescription())
+            """)
+            return
+        }
         var written = false
         for _ in 0..<10 where !written {
             await settle(0.3)
@@ -64,6 +72,31 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
             }
             XCTAssertTrue(gone, "the scroll bar is still there 4 seconds after scrolling to \(target)")
         }
+    }
+
+    private func waitUntilVisible(_ web: WKWebView, in window: NSWindow) async throws -> (visible: Bool, frontmostWhenHidden: String?) {
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        var frontmostWhenHidden: String?
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if try await web.evaluateJavaScript("document.visibilityState") as? String == "visible" {
+                return (true, frontmostWhenHidden)
+            }
+            if frontmostWhenHidden == nil { frontmostWhenHidden = frontmostWindowDescription() }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
+            await settle(0.1)
+        }
+        return (try await web.evaluateJavaScript("document.visibilityState") as? String == "visible", frontmostWhenHidden)
+    }
+
+    private func frontmostWindowDescription() -> String {
+        let frontmost = NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown application"
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        let window = windows?.first
+        let owner = window?[kCGWindowOwnerName as String] as? String ?? frontmost
+        let title = window?[kCGWindowName as String] as? String ?? "untitled"
+        return "frontmost window: \(owner) — \(title); frontmost app: \(frontmost); app active: \(NSApp.isActive)"
     }
 
     /// A page counts as visible, and is drawn, only while the app handles its events.
