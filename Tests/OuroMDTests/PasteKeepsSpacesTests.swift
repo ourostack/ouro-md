@@ -317,12 +317,22 @@ final class PasteKeepsSpacesTests: XCTestCase {
           ['**loud words**', 'strong', 'opening', 'loud'],
           ['**loud words**', 'strong', 'closing', 'words'],
           ['__loud words__', 'strong', 'opening', 'loud'],
+          ['**loud words**', 'strong', 'both', '**loud words**'],
+          ['**very loud words**', 'strong', 'opening', 'very'],
+          ['**one loud words**', 'strong', 'closing', 'words'],
+          ['*loud words*', 'em', 'inside', 'loud'],
+          ['*loud words*', 'em', 'opening', 'loud'],
+          ['*loud words*', 'em', 'closing', 'words'],
+          ['**loud**', 'strong', 'inside', '**loud**'],
+          ['**loud**', 'strong', 'opening', '**loud**'],
+          ['***loud words***', 'strong', 'outermost', 'loud'],
           ['~~loud words~~', 's', 'inside', '~~loud~~'],
           ['~~loud words~~', 's', 'opening', '~~loud~~'],
           ['~~loud words~~', 's', 'closing', '~~words~~'],
           ['~~loud words~~', 's', 'both', '~~loud words~~'],
           ['~loud words~', 's', 'opening', '~loud~'],
-          ['``loud ` words``', 'code', 'opening', '``loud``'],
+          ['``loud ` words``', 'code', 'opening', 'loud'],
+          ['``loud ` words``', 'code', 'inside', 'loud'],
           ['``loud ` words``', 'code', 'both', '``loud ` words``'],
           ['````loud ``` words````', 'code', 'both', '````loud ``` words````']
         ];
@@ -331,11 +341,13 @@ final class PasteKeepsSpacesTests: XCTestCase {
           for (const action of ['copy', 'cut']) for (const reverse of [false, true]) {
             editor.setValue('Some ' + source + ' here.\\n');
             const node = page.querySelector(`[data-type="${type}"]`);
-            const open = node.firstElementChild.firstChild, text = node.children[1].firstChild;
+            const open = node.firstElementChild.firstChild;
+            const text = [...node.querySelectorAll('strong,em,s,code')].pop();
+            const letters = document.createTreeWalker(text, NodeFilter.SHOW_TEXT, x => /[a-z]/.test(x.data) ? 1 : 3).nextNode();
             const close = node.lastElementChild.firstChild;
-            const start = part === 'inside' || part === 'closing' ? text : open;
-            const from = part === 'closing' ? text.data.lastIndexOf('words') : part === 'inside' ? 0 : 1;
-            const end = part === 'closing' || part === 'both' ? close : text;
+            const start = part === 'inside' || part === 'closing' ? letters : open;
+            const from = part === 'closing' ? letters.data.lastIndexOf('words') : part === 'inside' ? 0 : 1;
+            const end = part === 'closing' || part === 'both' ? close : letters;
             const to = part === 'closing' || part === 'both' ? 1 : 4;
             page.focus();
             if (reverse) getSelection().setBaseAndExtent(end, to, start, from);
@@ -398,7 +410,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(copied, "~~loud words~~ and ~soft words~")
     }
 
-    func testCopyItalicInsideStrikeKeepsBothMarkers() async throws {
+    func testCopyingPartOfItalicInsideStrikeKeepsTheStrike() async throws {
         model.bridge?.setMarkdown("A ~~one *two three* four~~ end.\n")
         try await Task.sleep(for: .seconds(1))
         let copied = try await web.callAsyncJavaScript("""
@@ -410,7 +422,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
         italic.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
         return data.getData('text/plain');
         """, arguments: [:], contentWorld: .page) as? String
-        XCTAssertEqual(copied, "~~*two*~~")
+        XCTAssertEqual(copied, "~~two~~")
     }
 
     /// The hidden stars around bold text can be half inside a selection made with the keys.

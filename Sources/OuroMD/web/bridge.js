@@ -2063,58 +2063,90 @@
   // whole document when there is no selection (matching the old menu's intent).
   var pendingCopyMode = null;
 
-  // Hidden markers can be selected in part. Use the original nodes to recover their full delimiters.
+  // The markers around formatted words are in the page but hidden, so a selection can hold one, half of one or none
+  // and look the same. What is copied follows the words selected, never the markers: a whole phrase keeps its
+  // formatting, and part of one is plain, unless it's struck through, because then the line is part of its meaning.
   var MARKED = '[data-type="strong"],[data-type="em"],[data-type="s"],[data-type="code"]';
-  function wholeMarkers(copied, originals, around) {
-    Array.from(copied.querySelectorAll(MARKED)).map(function (node, i) {
-      return [node, originals[i]];
-    }).reverse().forEach(function (pair) {
-      var node = pair[0], original = pair[1], type = node.getAttribute("data-type");
-      var words = node.querySelector("strong,em,s,code");
-      var marks = Array.from(node.children).filter(function (child) { return child.classList.contains("vditor-ir__marker"); });
-      var texts = marks.map(function (mark) { return mark.textContent; });
-      var originalWords = original && original.querySelector("strong,em,s,code");
-      var originalMarks = original && Array.from(original.children).filter(function (child) {
-        return child.classList.contains("vditor-ir__marker");
-      });
-      var full = originalMarks && originalMarks[0] && originalMarks[0].textContent;
-      // Selecting one word inside bold should not depend on whether the hidden marker was also selected.
-      if (type === "strong" && original === around && words && originalWords && !/\s/.test(words.textContent) &&
-          words.textContent !== originalWords.textContent) {
-        node.replaceWith.apply(node, Array.from(words.childNodes));
-        return;
+  function isMarker(node) { return node.nodeType === 1 && node.classList.contains("vditor-ir__marker"); }
+  function markersOf(node) { return Array.from(node.children).filter(isMarker); }
+  function wordsOf(node) { return Array.from(node.children).find(function (child) { return child.matches("strong,em,s,code"); }); }
+  function textOf(node) {
+    var copy = node.cloneNode(true);
+    copy.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
+    return copy.textContent.replace(/\u200b/g, "");
+  }
+
+  // Moves the ends of a selection off hidden markers, onto the first and last letters selected. An end in another
+  // block stays, because the list or quote around the letters is selected too.
+  function rangeOfWords(range) {
+    if (range.commonAncestorContainer.nodeType === 3) { return range; }
+    var walk = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT), first, last;
+    for (var node = walk.nextNode(); node; node = walk.nextNode()) {
+      if (!range.intersectsNode(node) || (isMarker(node.parentElement) && node.parentElement.parentElement.matches(MARKED))) { continue; }
+      var from = node === range.startContainer ? range.startOffset : 0;
+      var to = node === range.endContainer ? range.endOffset : node.length;
+      if (from >= to) { continue; }
+      first = first || [node, from];
+      last = [node, to];
+    }
+    if (!first) { return range; }
+    var words = range.cloneRange(), block = "p,li,td,th,h1,h2,h3,h4,h5,h6,[data-block]";
+    if (first[0].parentElement.closest(block).contains(range.startContainer)) { words.setStart(first[0], first[1]); }
+    if (last[0].parentElement.closest(block).contains(range.endContainer)) { words.setEnd(last[0], last[1]); }
+    return words;
+  }
+
+  function copiedWords(selected) {
+    var range = rangeOfWords(selected), around = range.commonAncestorContainer;
+    var root = around.nodeType === 1 ? around : around.parentElement, copied = document.createElement("div");
+    copied.appendChild(range.cloneContents());
+    // The formatted phrases in the copy, outermost first, beside the ones in the page they came from.
+    var originals = Array.from(root.querySelectorAll(MARKED)).filter(function (node) { return range.intersectsNode(node); });
+    if (!isMarker(root)) {
+      var text = textOf(copied);
+      for (var node = root.closest(MARKED); node; node = node.parentElement.closest(MARKED)) {
+        if (node.getAttribute("data-type") !== "s" && text !== textOf(wordsOf(node))) { continue; }
+        var shell = node.cloneNode(false), words = wordsOf(node).cloneNode(false);
+        words.append.apply(words, Array.from(copied.childNodes));
+        shell.appendChild(words);
+        copied.appendChild(shell);
+        originals.unshift(node);
       }
-      if (type === "code" && !marks.length) { return; }
-      if (type === "code" && originalMarks && originalMarks.length === 2 && marks.length === 2 &&
-          texts[0] === originalMarks[0].textContent && texts[1] === originalMarks[1].textContent) { return; }
-      if (marks.length === 2 && texts[0] && texts[0] === texts[1] &&
-          (full ? texts[0] === full : type !== "strong" || texts[0].length === 2)) { return; }
+    }
+    wholeMarkers(copied, originals);
+    return copied;
+  }
+
+  function wholeMarkers(copied, originals) {
+    Array.from(copied.querySelectorAll(MARKED)).map(function (node, i) {
+      return [node, markersOf(originals[i]).map(function (mark) { return mark.textContent; })];
+    }).reverse().forEach(function (pair) {
+      var node = pair[0], full = pair[1], code = node.getAttribute("data-type") === "code";
+      var words = wordsOf(node), marks = markersOf(node);
+      if (marks.length === 2 && marks[0].textContent === full[0] && marks[1].textContent === full[1]) { return; }
       if (!words || !words.textContent.trim()) { node.replaceWith(words ? words.textContent : ""); return; }
-      var sign = texts.join("")[0] || (type === "s" ? "~" : "*");
-      full = full || sign.repeat(type === "strong" ? 2 : type === "em" ? 1 : Math.max.apply(null, texts.map(function (text) { return text.length; }).concat(1)));
-      var padding = "";
-      if (type === "code") {
-        // Backticks at the edge need padding so they do not merge into the fence.
-        full = (full.match(/^`+/) || ["`"])[0];
-        var runs = words.textContent.match(/`+/g) || [];
-        var longest = Math.max.apply(null, runs.map(function (run) { return run.length; }).concat(0));
-        if (full.length <= longest) { full = "`".repeat(longest + 1); }
-        if (/^`|`$/.test(words.textContent) || (/^ /.test(words.textContent) && / $/.test(words.textContent))) {
-          padding = " ";
-        }
+      if (code) {
+        // Part of a run of backticks can be as long as the marker, and would end the code early.
+        var fence = full[0].trim(), runs = words.textContent.match(/`+/g) || [];
+        while (runs.indexOf(fence) >= 0) { fence += "`"; }
+        // A backtick or a space at the edge of the copied code needs a space between it and the marker.
+        var pad = /^`|`$|^ .* $/.test(words.textContent) ? " " : "";
+        full = [fence + pad, pad + fence];
       }
       marks.forEach(function (mark) { mark.remove(); });
       words.normalize();
-      ["before", "after"].forEach(function (side) {
-        // Markdown doesn't read a star next to a space as bold.
-        var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
-        while (side === "after" && walk.nextNode()) { edge = walk.currentNode; }
-        var space = type === "code" ? "" : (side === "before" ? /^\s*/ : /\s*$/).exec(edge.data)[0];
-        edge.data = side === "before" ? edge.data.slice(space.length) : edge.data.slice(0, edge.data.length - space.length);
-        node[side](space);
+      ["before", "after"].forEach(function (side, i) {
+        if (!code) {
+          // Markdown doesn't read a star next to a space as bold.
+          var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
+          while (side === "after" && walk.nextNode()) { edge = walk.currentNode; }
+          var space = (side === "before" ? /^\s*/ : /\s*$/).exec(edge.data)[0];
+          edge.data = side === "before" ? edge.data.slice(space.length) : edge.data.slice(0, edge.data.length - space.length);
+          node[side](space);
+        }
         var mark = document.createElement("span");
         mark.className = "vditor-ir__marker vditor-ir__marker--bi";
-        mark.textContent = side === "before" ? full + padding : padding + full;
+        mark.textContent = full[i];
         words[side](mark);
       });
     });
@@ -2136,30 +2168,7 @@
           sel.toString() !== "" && editorEl && editorEl.contains(sel.anchorNode);
         var md, plain, edges = ["", ""];
         if (hasSelection) {
-          var temp = document.createElement("div");
-          var range = sel.getRangeAt(0), around = range.commonAncestorContainer;
-          temp.appendChild(range.cloneContents());
-          var root = around.nodeType === 1 ? around : around.parentElement;
-          var originals = Array.from(root.querySelectorAll(MARKED)).filter(function (node) {
-            return range.intersectsNode(node);
-          });
-          if (around.nodeType === 1 && around.matches(MARKED)) {
-            var shell = around.cloneNode(false);
-            shell.append.apply(shell, Array.from(temp.childNodes));
-            temp.appendChild(shell);
-            originals.unshift(around);
-          }
-          var strikeText = root.closest("s");
-          var strike = strikeText && strikeText.parentElement.closest('[data-type="s"]');
-          if (strike && strike !== around) {
-            var strikeShell = strike.cloneNode(false), strikeWords = document.createElement("s");
-            strikeWords.append.apply(strikeWords, Array.from(temp.childNodes));
-            strikeShell.appendChild(strikeWords);
-            temp.appendChild(strikeShell);
-            originals.unshift(strike);
-          }
-          wholeMarkers(temp, originals, around);
-          md = lute.VditorIRDOM2Md(temp.innerHTML).trim();
+          md = lute.VditorIRDOM2Md(copiedWords(sel.getRangeAt(0)).innerHTML).trim();
           plain = sel.toString();
           // The trim takes the spaces at the ends of the selection too, and they keep two words apart.
           edges = [/^[ \u00a0]*/.exec(plain)[0].length, plain.trim() ? /[ \u00a0]*$/.exec(plain)[0].length : 0]
