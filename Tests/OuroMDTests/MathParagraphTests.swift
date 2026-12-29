@@ -81,7 +81,8 @@ final class MathParagraphTests: XCTestCase {
     }
 
     private func checkSaving(after words: String) async throws {
-        let original = "First\n\n$$x$$ is one\n\nmid\n\nend\n"
+        // The same formula with one sign, one straight under other words, one in a list and one in code.
+        let original = "First\n\n$x$ is one\n\nabove\n$$x$$ is two\n\n- $$y$$ is three\n\n```\n$$x$$ is code\n```\n\nend\n"
         try original.write(to: file, atomically: true, encoding: .utf8)
         XCTAssertTrue(model.loadInitialFile(file.path))
         let typed = try await web.callAsyncJavaScript("""
@@ -116,7 +117,7 @@ final class MathParagraphTests: XCTestCase {
     }
 
     func testSavingAnEditOnTheMathParagraph() async throws {
-        try await checkSaving(after: " is one")
+        try await checkSaving(after: " is two")
     }
 
     func testSavingAnEditOnAnotherParagraph() async throws {
