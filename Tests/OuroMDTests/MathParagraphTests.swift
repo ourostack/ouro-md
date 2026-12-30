@@ -80,6 +80,54 @@ final class MathParagraphTests: XCTestCase {
         }
     }
 
+    func testParserKeepsDoubleDollarMathInSentences() async throws {
+        for markdown in [
+            "The area is $$x^2$$ here.\n",
+            "- The area is $$x^2$$ here.\n",
+            "> The area is $$x^2$$ here.\n",
+            "| Value |\n| --- |\n| The area is $$x^2$$ here. |\n",
+            "Both $$x$$ and $$y$$ work.\n",
+            "Ends with $$x$$\n"
+        ] {
+            let result = try await web.callAsyncJavaScript("""
+            const lute = window.__ouroEditor.vditor.lute;
+            const html = lute.Md2VditorIRDOM(markdown);
+            return { html, saved: lute.VditorIRDOM2Md(html) };
+            """, arguments: ["markdown": markdown], contentWorld: .page) as? [String: String]
+            let parsed = try XCTUnwrap(result)
+            XCTAssertFalse(try XCTUnwrap(parsed["html"]).contains("math-block"), markdown)
+            XCTAssertEqual(parsed["saved"], markdown, markdown)
+        }
+    }
+
+    func testEditingInlineDoubleDollarMathKeepsTheSentence() async throws {
+        for (find, insertion) in [("First", "!"), ("The area is ", "large: "), ("x^2", "+1"), (" here.", "!")] {
+            let original = "First\n\nThe area is $$x^2$$ here.\n"
+            let saved = try await web.callAsyncJavaScript("""
+            window.ouro.setValue(markdown);
+            await new Promise(done => setTimeout(done, 300));
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            const formula = page.querySelector('p [data-type="inline-node"] .vditor-ir__preview .katex');
+            const paragraph = formula?.closest('p');
+            if (!paragraph || !paragraph.textContent.includes('The area is ') || !paragraph.textContent.includes(' here.')) return null;
+            const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+            let node;
+            while (walk.nextNode()) {
+              if (walk.currentNode.data.includes(find) && !walk.currentNode.parentElement.closest('.vditor-ir__preview')) {
+                node = walk.currentNode; break;
+              }
+            }
+            if (!node) return null;
+            page.focus();
+            getSelection().collapse(node, node.data.indexOf(find) + find.length);
+            document.execCommand('insertText', false, insertion);
+            await new Promise(done => setTimeout(done, 300));
+            return window.ouro.getValue();
+            """, arguments: ["markdown": original, "find": find, "insertion": insertion], contentWorld: .page) as? String
+            XCTAssertEqual(saved, original.replacingOccurrences(of: find, with: find + insertion), find)
+        }
+    }
+
     private func checkSaving(after words: String) async throws {
         // The same formula with one sign, one straight under other words, one in a list and one in code.
         let original = "First\n\n$x$ is one\n\nabove\n$$x$$ is two\n\n- $$y$$ is three\n\n```\n$$x$$ is code\n```\n\nend\n"
