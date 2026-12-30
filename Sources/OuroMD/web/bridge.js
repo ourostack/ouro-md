@@ -4141,7 +4141,7 @@
     var lute = vditor.vditor.lute, typed = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^\n+|\s+$/g, "");
     var plain = typed.replace(/^(?:[^\S\n]*\n)+/, "");
     // A paragraph that starts with a tab or four spaces is code in Markdown, which a cell can't hold.
-    var codeIndent = /^(?: {0,3}\t| {4})[ \t]*/, indented = codeIndent.test(plain);
+    var indented = /^(?: {0,3}\t| {4})/.test(plain);
     if (!indented && !/\n/.test(typed)) { return null; }
     if (html) {
       var body = new DOMParser().parseFromString(html, "text/html").body;
@@ -4156,10 +4156,11 @@
     var indent = null, flat = [];
     plain = plain.split("\n").map(function (line) {
       if (!/\S/.test(line)) { indent = null; flat.push(line); return line; }
-      if (indent === null) { indent = (codeIndent.exec(line) || [""])[0]; }
-      flat.push(indent ? line.replace(/^[ \t]+/, "") : line);
-      if (!indent) { return line; }
-      return line.startsWith(indent) ? line.slice(indent.length) : line.replace(/^[ \t]+/, "");
+      var words = line.replace(/^[ \t]+/, ""), width = 0;
+      for (var i = 0; i < line.length - words.length; i += 1) { width += line[i] === "\t" ? 4 - width % 4 : 1; }
+      if (indent === null) { indent = width < 4 ? 0 : width; }
+      flat.push(indent ? words : line);
+      return indent ? " ".repeat(Math.max(0, width - indent)) + words : line;
     }).join("\n");
     flat = flat.join("\n");
     var only = function (tags, markdown) { return blocksOf(lute.Md2VditorIRDOM(markdown)).every(function (block) { return tags.test(block.tagName); }); };
