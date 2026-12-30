@@ -3435,7 +3435,7 @@
   function pasteRule(e, dt) {
     var html = dt.getData("text/html"), text = html ? vditor.vditor.lute.HTML2Md(html) : dt.getData("text/plain");
     var rule = /^((?:\s*\n)? {0,3})---(?=[^\S\n]*(?:\n|$))/, sel = window.getSelection(), root = editingSurface();
-    if (state.mode === "sv" || !rule.test(text) || !sel.rangeCount || !root.contains(sel.focusNode)) { return; }
+    if (state.mode === "sv" || !rule.test(text) || !sel.rangeCount || !root.contains(sel.focusNode) || copiedAsCode(html)) { return; }
     var range = sel.getRangeAt(0), at = range.startContainer, near = at.nodeType === 1 ? at : at.parentElement;
     if (codeAt(range) || near.closest("[data-type$='-block'],[data-type='yaml-front-matter']")) { return; }
     var ahead = document.createRange(), block = near;
@@ -3447,7 +3447,9 @@
     e.preventDefault();
     e.stopImmediatePropagation();
     var clean = new DataTransfer();
-    clean.setData("text/plain", text.replace(rule, "$1***"));
+    // Lute drops the space behind the last words.
+    var space = html ? / *(?=[\r\n]*$)/.exec(dt.getData("text/plain"))[0] : "";
+    clean.setData("text/plain", text.replace(rule, "$1***").replace(/\s*$/, function (end) { return space + end; }));
     e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean }));
   }
 
@@ -3609,7 +3611,10 @@
   // Whether there are words or a picture in it, besides the marks that make them bold, a link and so on.
   function hasWordsIn(range) {
     var part = range.cloneContents();
-    part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
+    // A tag written in the file, such as a picture's, is all marker.
+    part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) {
+      if (!mark.closest("[data-type='html-inline']")) { mark.remove(); }
+    });
     return /[^\s\u200b]/.test(part.textContent) || !!part.querySelector("img");
   }
 
@@ -3676,8 +3681,21 @@
     return list.nextElementSibling;
   }
 
+  // Vditor's own test for what a code editor or a terminal copied, which it pastes as code, line for line.
+  function copiedAsCode(html) {
+    if (!html) { return false; }
+    var page = document.createElement("template"), body = Lute.Sanitize(new DOMParser().parseFromString(html, "text/html").body.innerHTML);
+    page.innerHTML = body;
+    var only = page.content.childElementCount === 1 && page.content.firstElementChild;
+    return body.indexOf('\n<p class="p1">') === 0 || (!!only && (only.style.fontFamily.indexOf("monospace") > -1 ||
+      page.content.querySelectorAll("pre").length === 1 ||
+      (only.tagName === "TABLE" && !!only.querySelector(".line-number") && !!only.querySelector(".line-content"))));
+  }
+
   function pastedBlocks(text, html) {
     var lute = vditor.vditor.lute;
+    // One line of code goes in among the words, unless its line end came along.
+    if (copiedAsCode(html)) { return blocksOf(/\n/.test(text || html) || /<pre[\s>]/i.test(html) ? "<pre></pre>" : "<p></p>"); }
     return blocksOf(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text));
   }
 
@@ -3813,6 +3831,20 @@
       var line = splittableAt(root, sel.focusNode);
       return !!line && side(line, ahead);
     }
+    // WebKit makes a space at either side of the split non-breaking, which would stay in the file.
+    function split() {
+      var within = splittableAt(root, sel.focusNode), ahead = document.createRange(), behind = document.createRange();
+      ahead.selectNodeContents(within);
+      ahead.setEnd(sel.focusNode, sel.focusOffset);
+      behind.selectNodeContents(within);
+      behind.setStart(sel.focusNode, sel.focusOffset);
+      var spaceAhead = / $/.test(ahead.toString()), spaceBehind = /^ /.test(behind.toString());
+      document.execCommand("insertParagraph");
+      var below = splittableAt(root, sel.focusNode), first = below && textNodesUnder(below)[0];
+      var last = below && below.previousElementSibling && textNodesUnder(below.previousElementSibling).pop();
+      if (spaceBehind && first) { first.data = first.data.replace(/^\u00a0/, " "); }
+      if (spaceAhead && last) { last.data = last.data.replace(/\u00a0$/, " "); }
+    }
     // Split in two, bold text or a link would show its marks, so the paste goes beside it.
     var line = splittableAt(root, sel.focusNode), at = sel.focusNode, marked = null;
     for (; line && at !== line; at = at.parentNode) { if (at.nodeType === 1 && at.classList.contains("vditor-ir__node")) { marked = at; } }
@@ -3822,7 +3854,7 @@
       sel.removeAllRanges();
       sel.addRange(beside);
     }
-    if (before && hasWords(true)) { document.execCommand("insertParagraph"); }
+    if (before && hasWords(true)) { split(); }
     if (!after || !hasWords(false)) { return; }
     if (!hasWords(true)) {
       var words = splittableAt(root, sel.focusNode), empty = words.cloneNode(false);
@@ -3836,7 +3868,7 @@
       }, 0);
       return;
     }
-    document.execCommand("insertParagraph");
+    split();
     var above = splittableAt(root, sel.focusNode);
     above = above && above.previousElementSibling;
     if (above) { sel.selectAllChildren(above); sel.collapseToEnd(); }
