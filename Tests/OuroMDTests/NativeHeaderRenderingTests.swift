@@ -107,8 +107,11 @@ final class NativeHeaderRenderingTests: XCTestCase {
                 try await waitForPaint(in: web)
                 pumpNativeApplicationEvents()
                 let state = marked ? "top-marked" : "top-blank"
-                let bitmap = try captureWindow(controller.window, to: output.appendingPathComponent("\(prefix)-\(state)-window.png"))
-                let header = meanRGB(bitmap, region: headerRegion(in: bitmap, window: controller.window))
+                let (bitmap, header) = try await captureSteadyWindow(
+                    controller.window, to: output.appendingPathComponent("\(prefix)-\(state)-window.png")
+                ) { bitmap, header in
+                    marked ? coloredPixels(bitmap) > 1000 : headerColorsMatch(header, darkTheme: theme == "graphite")
+                }
                 topHeaders.append(header)
                 measurements.append(["theme": theme, "mode": mode, "state": state, "headerRGB": header,
                                      "layout": values, "coloredBodyPixels": coloredPixels(bitmap)])
@@ -176,8 +179,9 @@ final class NativeHeaderRenderingTests: XCTestCase {
                 content.displayIfNeeded()
                 CATransaction.flush()
                 let imageURL = output.appendingPathComponent("\(prefix)-\(name)-window.png")
-                let bitmap = try captureWindow(controller.window, to: imageURL)
-                let header = meanRGB(bitmap, region: headerRegion(in: bitmap, window: controller.window))
+                let (bitmap, header) = try await captureSteadyWindow(controller.window, to: imageURL) { bitmap, _ in
+                    coloredPixels(bitmap) > 1000
+                }
                 headerMeans.append(header)
                 let frame = web.convert(web.bounds, to: nil)
                 measurements.append(["theme": theme, "mode": mode, "state": name, "headerRGB": header,
@@ -487,6 +491,22 @@ final class NativeHeaderRenderingTests: XCTestCase {
         requestAnimationFrame(() => requestAnimationFrame(() => { window.__ouroHeaderFramesDrawn = true; }));
         """)
         try await wait("window.__ouroHeaderFramesDrawn", in: web, phase: "header paint frames")
+    }
+
+    private func captureSteadyWindow(_ window: NSWindow, to url: URL,
+                                     ready: (NSBitmapImageRep, [Double]) -> Bool) async throws -> (NSBitmapImageRep, [Double]) {
+        // Only a runner that paints windows for captures can show the expected colours.
+        let paints = ProcessInfo.processInfo.environment["OURO_HEADER_REQUIRE_LIVE_PAINT"] == "1"
+        var bitmap = try captureWindow(window, to: url)
+        var header = meanRGB(bitmap, region: headerRegion(in: bitmap, window: window))
+        let steady = try await waitForSteadyColors {
+            pumpNativeApplicationEvents()
+            bitmap = try captureWindow(window, to: url)
+            header = meanRGB(bitmap, region: headerRegion(in: bitmap, window: window))
+            return header
+        } ready: { !paints || ready(bitmap, $0) }
+        XCTAssertTrue(steady, "\(url.lastPathComponent): the header never settled on the expected colours, last \(header)")
+        return (bitmap, header)
     }
 
     private func captureWindow(_ window: NSWindow, to url: URL) throws -> NSBitmapImageRep {

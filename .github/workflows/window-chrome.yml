@@ -28,6 +28,7 @@ on:
       - 'scripts/lib/window-id.swift'
       - '.github/workflows/window-chrome.yml'
       - 'Tests/OuroMDTests/NativeHeaderRenderingTests.swift'
+      - 'Tests/OuroMDTests/SteadyWindow.swift'
       - 'Tests/OuroMDTests/FullscreenBackdropTests.swift'
   push:
     branches: [main]
@@ -43,6 +44,7 @@ on:
       - 'scripts/lib/window-id.swift'
       - '.github/workflows/window-chrome.yml'
       - 'Tests/OuroMDTests/NativeHeaderRenderingTests.swift'
+      - 'Tests/OuroMDTests/SteadyWindow.swift'
       - 'Tests/OuroMDTests/FullscreenBackdropTests.swift'
   workflow_dispatch:
 
@@ -97,7 +99,7 @@ jobs:
           OURO_HEADER_REQUIRE_FULLSCREEN: '0'
           OURO_MD_TELEMETRY_DISABLED: '1'
         run: |
-          cp Tests/OuroMDTests/NativeHeaderRenderingTests.swift .ci/header-baseline/Tests/OuroMDTests/
+          cp Tests/OuroMDTests/{NativeHeaderRenderingTests,SteadyWindow}.swift .ci/header-baseline/Tests/OuroMDTests/
           export OURO_HEADER_OUTPUT="$PWD/.build/header-rendering/flat-v0.9.95"
           export OURO_PROOF_RUNNER="$PWD/scripts/run-hosted-native-proof.sh"
           cd .ci/header-baseline
@@ -117,7 +119,7 @@ jobs:
           OURO_HEADER_REQUIRE_FULLSCREEN: '0'
           OURO_MD_TELEMETRY_DISABLED: '1'
         run: |
-          cp Tests/OuroMDTests/NativeHeaderRenderingTests.swift .ci/header-echo/Tests/OuroMDTests/
+          cp Tests/OuroMDTests/{NativeHeaderRenderingTests,SteadyWindow}.swift .ci/header-echo/Tests/OuroMDTests/
           export OURO_HEADER_OUTPUT="$PWD/.build/header-rendering/echo-v0.9.104"
           export OURO_PROOF_RUNNER="$PWD/scripts/run-hosted-native-proof.sh"
           cd .ci/header-echo
@@ -137,7 +139,7 @@ jobs:
           OURO_HEADER_REQUIRE_FULLSCREEN: '0'
           OURO_MD_TELEMETRY_DISABLED: '1'
         run: |
-          cp Tests/OuroMDTests/NativeHeaderRenderingTests.swift .ci/header-opaque/Tests/OuroMDTests/
+          cp Tests/OuroMDTests/{NativeHeaderRenderingTests,SteadyWindow}.swift .ci/header-opaque/Tests/OuroMDTests/
           export OURO_HEADER_OUTPUT="$PWD/.build/header-rendering/opaque-v0.9.105"
           export OURO_PROOF_RUNNER="$PWD/scripts/run-hosted-native-proof.sh"
           cd .ci/header-opaque
