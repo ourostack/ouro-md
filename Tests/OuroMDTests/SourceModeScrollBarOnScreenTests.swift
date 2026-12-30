@@ -80,11 +80,12 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
         }
     }
 
-    /// Notes when the page asks for the bar, stops asking, and draws, so a failure can tell a bar that was never drawn
-    /// from one that came and went between two pictures (ourostack/ouro-md#468).
+    /// Notes when the page asks for the bar and stops asking, so a failure can tell a bar that was never drawn from one
+    /// that came and went between two pictures (ourostack/ouro-md#468). It only listens: a page made to draw could bring
+    /// back a bar that a reader would never have seen.
     private static let recordTheBar = """
     (() => {
-      const page = document.documentElement, bar = { events: [], frames: [] };
+      const page = document.documentElement, bar = { events: [] };
       window.barWatch?.stop();
       const watch = new MutationObserver(() => {
         const on = page.classList.contains("ouro-scrolling");
@@ -92,10 +93,7 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
       });
       bar.on = page.classList.contains("ouro-scrolling");
       watch.observe(page, { attributes: true, attributeFilter: ["class"] });
-      let running = true;
-      const frame = () => { if (running) { bar.frames.push(Date.now()); requestAnimationFrame(frame); } };
-      requestAnimationFrame(frame);
-      bar.stop = () => { running = false; watch.disconnect(); };
+      bar.stop = () => watch.disconnect();
       window.barWatch = bar;
       return 1;
     })()
@@ -105,7 +103,7 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
         """
         (() => {
           const at = (time) => ((time - \(start.timeIntervalSince1970 * 1000)) / 1000).toFixed(2), bar = window.barWatch;
-          return [...bar.events.map(([what, time]) => what + " at " + at(time)), "frames at " + bar.frames.map(at).join(" ")].join(", ");
+          return bar.events.map(([what, time]) => what + " at " + at(time)).join(", ") || "the bar was never asked for";
         })()
         """
     }
