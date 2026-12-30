@@ -97,20 +97,42 @@
     return previewEndShownAt !== null && Math.abs(preview.scrollTop - previewEndShownAt) < 2;
   }
 
+  // The first code in a window gets its styles after it's drawn, which makes it taller and pushes the end down too.
+  var lastCode = null, lastCodeShownAt = 0, lastCodeGrowth = new ResizeObserver(function () {
+    var preview = document.querySelector("#editor .vditor-preview");
+    if (state.mode === "sv" && preview && lastCode && Math.abs(lastCode.scrollTop - lastCodeShownAt) < 2 &&
+        previewIsWhereItsEndWasShown(preview)) { showPreviewEnd(); }
+  });
+
+  function followGrowthOf(code) {
+    if (code === lastCode) { return; }
+    lastCodeGrowth.disconnect();
+    lastCode = code;
+    if (code) { lastCodeGrowth.observe(code, { box: "border-box" }); }
+  }
+
   function showPreviewEnd() {
     var preview = document.querySelector("#editor .vditor-preview");
     if (!preview) { return; }
-    var below = endBelow(preview, preview.querySelector(".vditor-reset"));
-    if (below > 0) {
-      preview.scrollTop += below + 24;
-      previewEndShownAt = preview.scrollTop;
+    var drawn = preview.querySelector(".vditor-reset"), below = endBelow(preview, drawn);
+    if (below > 0) { preview.scrollTop += below + 24; }
+    previewEndShownAt = preview.scrollTop;
+    // Vditor makes code taller than the window scroll inside its own box, in a quote or a list too.
+    var last = drawn && drawn.lastElementChild;
+    while (last && last.tagName !== "PRE") { last = last.lastElementChild; }
+    var code = last && last.querySelector("code");
+    if (code) {
+      code.scrollTop = code.scrollHeight;
+      lastCodeShownAt = code.scrollTop;
     }
+    followGrowthOf(code || null);
   }
 
   // Vditor places the preview in proportion as the typing side scrolls, which can leave out the end.
   function keepPreviewEndInView() {
     var side = document.querySelector("#editor .vditor-sv"), preview = document.querySelector("#editor .vditor-preview");
     previewEndShownAt = null;
+    followGrowthOf(null);
     if (!side) { return; }
     side.addEventListener("scroll", function () {
       if (state.mode === "sv" && typingSideShowsEnd(side)) { showPreviewEnd(); }
@@ -568,6 +590,21 @@
         e.preventDefault();
         e.stopImmediatePropagation();
         returnOverSelection();
+        return;
+      }
+      // At the start of a paragraph, Vditor takes selected words for a cursor there and joins the paragraph to the one above.
+      if (e.key === "Backspace" && !e.shiftKey && state.mode === "sv" && !window.getSelection().isCollapsed) {
+        e.stopImmediatePropagation();
+        // Across paragraphs, WebKit would leave a line end too many.
+        var side = vditor.vditor.sv.element, lines = window.getSelection().getRangeAt(0);
+        if (state.editable && /\n/.test(lines.toString()) && side.contains(lines.commonAncestorContainer)) {
+          var from = sourceOffset(lines.startContainer, lines.startOffset), all = side.textContent;
+          var rest = all.slice(0, from) + all.slice(from + lines.toString().length);
+          if (rest.trim()) {
+            e.preventDefault();
+            setSourceText(rest, from);
+          }
+        }
         return;
       }
       var selected = selectedText();
@@ -1545,6 +1582,40 @@
     attempt();
   }
 
+  // Lute takes a "---" that opens the text for front matter even when nothing closes it, and so takes in all the text.
+  // One space in front keeps it a rule. Lute drops the space again.
+  function withOpeningRule(text) {
+    var before = /^(?:[ \t]*(?:\r\n?|\n))*(?=---(?!-))/.exec(text);
+    if (!before) { return text; }
+    var lines = text.slice(before[0].length).split(/\r\n?|\n/);
+    // A "---" in a code block closes nothing. A property's own lines of text can show a code block, always indented.
+    for (var i = 1, inProperty = false; i < lines.length; i++) {
+      if (/^---\s*\u2038?\s*$/.test(lines[i])) { return text; }
+      if (/^\S.*:\s+[|>][-+\d]*\s*$/.test(lines[i])) { inProperty = true; }
+      var fence = /^( {0,3})(?:`{3,}[^`]*$|~{3,}(?!\S*:(?:\s|$)))/.exec(lines[i]);
+      if (fence && !(fence[1] && inProperty)) { break; }
+    }
+    return before[0] + " " + text.slice(before[0].length);
+  }
+
+  function keepOpeningRules(engine) {
+    ["Md2VditorIRDOM", "SpinVditorSVDOM", "Md2HTML"].forEach(function (name) {
+      var read = engine[name];
+      engine[name] = function (text) { return read.call(this, withOpeningRule(text)); };
+    });
+    // Editing a link's address draws the whole page again, by way of its Markdown. There, "***" is only ever a rule.
+    var redraw = engine.SpinVditorIRDOM;
+    engine.SpinVditorIRDOM = function (html) {
+      return redraw.call(this, html.replace(/^((?:\s*<p\b[^>]*>(?:\s|\u200b|<wbr>|<br\s*\/?>)*<\/p>)*\s*)<hr\b[^>]*>/, '$1<p data-block="0">***</p>'));
+    };
+    // Lute writes every rule as "---", so a second one further down would make properties of the text between them.
+    var write = engine.VditorIRDOM2Md;
+    engine.VditorIRDOM2Md = function (html) {
+      var text = write.call(this, html);
+      return !/data-type="yaml-front-matter"/.test(html) && withOpeningRule(text) === text ? text.replace(/^(\s*)---/, "$1***") : text;
+    };
+  }
+
   // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,
   // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways.
   var CELL_BAR = "\ufdd0";
@@ -1624,8 +1695,14 @@
   // code block's first line. What it returns becomes the file, so put each line back as it was given.
   function keepSourceText(engine) {
     var colour = engine.SpinVditorSVDOM;
-    engine.SpinVditorSVDOM = function (text) { return withSourceText(text, colour.apply(this, arguments)); };
+    engine.SpinVditorSVDOM = function (text) {
+      if (drawWithoutCursor) { text = text.replace(SOURCE_CURSOR, ""); }
+      return withSourceText(text, colour.call(this, text));
+    };
   }
+
+  // In front of a list, quote or code block, the cursor's mark would stop Lute seeing what the line is.
+  var drawWithoutCursor = false;
 
   var SOURCE_CURSOR = "\u2038";   // Lute's mark for the cursor, which it returns as <wbr>
   var SOURCE_NEWLINE = '<span data-type="newline"><br /><span style="display: none">\n</span></span>';
@@ -1848,7 +1925,7 @@
       cdn: "vditor",
       lang: "en_US",
       mode: state.mode,
-      value: state.value,
+      value: withOpeningRule(state.value),   // Vditor reads this before keepOpeningRules is in place
       placeholder: "Start writing — Markdown renders as you type.",
       theme: state.uiTheme,
       cache: { enable: false },
@@ -1886,10 +1963,13 @@
       after: function () {
         ready = true;
         keepPicturesOutOf(window.Lute);
+        keepOpeningRules(vditor.vditor.lute);
         keepPastedBars(vditor.vditor.lute);
         if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
-        if (state.mode === "sv") { vditor.setValue(state.value, true); }   // Vditor put the text in before this
+        if (state.mode === "sv" || /^[ >]*\|.*\\\|.*$/m.test(state.value)) {
+          vditor.setValue(state.value, true);   // Vditor read the text before these guards were in place
+        }
         applyHeaderFlowPadding();
         keepPreviewEndInView();
         attachImageHandlers();
@@ -2240,32 +2320,120 @@
   // whole document when there is no selection (matching the old menu's intent).
   var pendingCopyMode = null;
 
-  // The stars around bold text are in the page but hidden, so a selection can hold one of two, or only the pair at one
-  // end. The other app would then get `**loud words*`.
-  var MARKED = '[data-type="strong"],[data-type="em"],[data-type="s"]';
-  function wholeMarkers(copied) {
-    Array.from(copied.querySelectorAll(MARKED)).reverse().forEach(function (node) {
-      var words = node.querySelector("strong,em,s"), type = node.getAttribute("data-type");
-      var marks = Array.from(node.children).filter(function (child) { return child.classList.contains("vditor-ir__marker"); });
-      var texts = marks.map(function (mark) { return mark.textContent; });
-      if (marks.length === 2 && texts[0] && texts[0] === texts[1] && (type !== "strong" || texts[0].length === 2)) { return; }
-      if (!words || !words.textContent.trim()) { node.replaceWith(words ? words.textContent : ""); return; }
-      var sign = texts.join("")[0] || (type === "s" ? "~" : "*");
-      var full = sign.repeat(type === "strong" ? 2 : type === "em" ? 1 : Math.max.apply(null, texts.map(function (text) { return text.length; }).concat(1)));
-      marks.forEach(function (mark) { mark.remove(); });
-      words.normalize();
-      ["before", "after"].forEach(function (side) {
+  // The markers around formatted words are in the page but hidden, so a selection can hold one, half of one or none
+  // and look the same. What is copied follows the words selected, never the markers: a whole phrase keeps its
+  // formatting, and part of one is plain.
+  var MARKED = '[data-type="strong"],[data-type="em"],[data-type="s"],[data-type="code"]';
+  function isMarker(node) { return node.nodeType === 1 && node.classList.contains("vditor-ir__marker"); }
+  function markersOf(node) { return Array.from(node.children).filter(isMarker); }
+  function wordsOf(node) { return Array.from(node.children).find(function (child) { return child.matches("strong,em,s,code"); }); }
+  function textOf(node) {
+    var copy = node.cloneNode(true);
+    copy.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
+    return copy.textContent.replace(/\u200b/g, "");
+  }
+
+  // The first or last letter selected that isn't in a hidden marker, as [text, offset]. Looks inward from that end of
+  // the selection, so copying a few words doesn't read a long document.
+  function edgeLetter(range, last) {
+    var node = last ? range.endContainer : range.startContainer, offset = last ? range.endOffset : range.startOffset;
+    var walk = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+    var next = function () { return last ? walk.previousNode() : walk.nextNode(); };
+    if (node.nodeType === 1) {
+      var child = node.childNodes[offset];
+      if (!child) { for (child = node; child.lastChild; child = child.lastChild) { } }
+      node = child;
+    }
+    walk.currentNode = node;
+    if (node.nodeType !== 3) { node = next(); }
+    for (; node; node = next()) {
+      if (!range.intersectsNode(node)) {
+        if (range.comparePoint(node, 0) === (last ? -1 : 1)) { return null; }
+        continue;
+      }
+      if (isMarker(node.parentElement) && node.parentElement.parentElement.matches(MARKED)) { continue; }
+      var from = node === range.startContainer ? range.startOffset : 0;
+      var to = node === range.endContainer ? range.endOffset : node.length;
+      if (from < to) { return [node, last ? to : from]; }
+    }
+    return null;
+  }
+
+  // Moves the ends of a selection off hidden markers, onto the first and last letters selected. An end stays if it's in
+  // another block or beside something like a checkbox, because the list, quote or box is selected too.
+  function rangeOfWords(range) {
+    var first = range.commonAncestorContainer.nodeType === 1 && edgeLetter(range, false), last = first && edgeLetter(range, true);
+    if (!last) { return range; }
+    var words = range.cloneRange(), before = range.cloneRange(), after = range.cloneRange();
+    before.setEnd(first[0], first[1]);
+    after.setStart(last[0], last[1]);
+    var onlyMarkers = function (letter, container, between) {
+      return letter[0].parentElement.closest("p,li,td,th,h1,h2,h3,h4,h5,h6,[data-block]").contains(container) &&
+        !between.cloneContents().querySelector("input,img,br,hr");
+    };
+    if (onlyMarkers(first, range.startContainer, before)) { words.setStart(first[0], first[1]); }
+    if (onlyMarkers(last, range.endContainer, after)) { words.setEnd(last[0], last[1]); }
+    return words;
+  }
+
+  function copiedWords(selected) {
+    var range = rangeOfWords(selected), around = range.commonAncestorContainer;
+    var root = around.nodeType === 1 ? around : around.parentElement, copied = document.createElement("div");
+    copied.appendChild(range.cloneContents());
+    // The formatted phrases the selection's ends cut through, outermost first, beside their originals in the page.
+    ["firstChild", "lastChild"].forEach(function (side, i) {
+      var chain = function (node, top) {
+        var phrases = [];
+        for (; node && node !== top; node = node.parentNode) { if (node.nodeType === 1 && node.matches(MARKED)) { phrases.unshift(node); } }
+        return phrases;
+      };
+      var originals = chain(i ? range.endContainer : range.startContainer, around), end = copied;
+      while (end[side]) { end = end[side]; }
+      var cut = chain(end, copied).slice(0, originals.length);
+      cut.reverse().forEach(function (node, j) { wholeMarkers(node, originals[cut.length - 1 - j]); });
+    });
+    var text = textOf(copied), code = root.closest('[data-type="code"]'), whole = !code;
+    if (text && !isMarker(root)) {   // with only markers selected, there are no words to format
+      for (var node = root.closest(MARKED); node; node = node.parentElement.closest(MARKED)) {
+        if (text !== textOf(wordsOf(node))) { continue; }
+        if (node === code) { whole = true; }
+        var shell = node.cloneNode(true), words = wordsOf(shell);
+        words.replaceChildren.apply(words, Array.from(copied.childNodes));
+        copied.appendChild(shell);
+      }
+    }
+    // Characters in code mean themselves, so they're copied as they are and not as Markdown.
+    return { html: copied.innerHTML, code: code && !isMarker(root) ? text : null, whole: whole };
+  }
+
+  function wholeMarkers(node, original) {
+    var code = node.getAttribute("data-type") === "code", words = wordsOf(node), marks = markersOf(node);
+    var full = markersOf(original).map(function (mark) { return mark.textContent; });
+    if (marks.length === 2 && marks[0].textContent === full[0] && marks[1].textContent === full[1]) { return; }
+    if (!words || !words.textContent.trim()) { node.replaceWith(words ? words.textContent : ""); return; }
+    if (code) {
+      // Part of a run of backticks can be as long as the marker, and would end the code early.
+      var fence = full[0].trim(), runs = words.textContent.match(/`+/g) || [];
+      while (runs.indexOf(fence) >= 0) { fence += "`"; }
+      // A backtick or a space at the edge of the copied code needs a space between it and the marker.
+      var pad = /^`|`$|^ .* $/.test(words.textContent) ? " " : "";
+      full = [fence + pad, pad + fence];
+    }
+    marks.forEach(function (mark) { mark.remove(); });
+    words.normalize();
+    ["before", "after"].forEach(function (side, i) {
+      if (!code) {
         // Markdown doesn't read a star next to a space as bold.
         var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
         while (side === "after" && walk.nextNode()) { edge = walk.currentNode; }
         var space = (side === "before" ? /^\s*/ : /\s*$/).exec(edge.data)[0];
         edge.data = side === "before" ? edge.data.slice(space.length) : edge.data.slice(0, edge.data.length - space.length);
         node[side](space);
-        var mark = document.createElement("span");
-        mark.className = "vditor-ir__marker vditor-ir__marker--bi";
-        mark.textContent = full;
-        words[side](mark);
-      });
+      }
+      var mark = document.createElement("span");
+      mark.className = "vditor-ir__marker vditor-ir__marker--bi";
+      mark.textContent = full[i];
+      words[side](mark);
     });
   }
 
@@ -2285,16 +2453,8 @@
           sel.toString() !== "" && editorEl && editorEl.contains(sel.anchorNode);
         var md, plain, edges = ["", ""];
         if (hasSelection) {
-          var temp = document.createElement("div");
-          var range = sel.getRangeAt(0), around = range.commonAncestorContainer;
-          temp.appendChild(range.cloneContents());
-          if (around.nodeType === 1 && around.matches(MARKED)) {
-            var shell = around.cloneNode(false);
-            shell.append.apply(shell, Array.from(temp.childNodes));
-            temp.appendChild(shell);
-          }
-          wholeMarkers(temp);
-          md = lute.VditorIRDOM2Md(temp.innerHTML).trim();
+          var words = copiedWords(sel.getRangeAt(0));
+          md = lute.VditorIRDOM2Md(words.html).trim();
           plain = sel.toString();
           // The trim takes the spaces at the ends of the selection too, and they keep two words apart.
           edges = [/^[ \u00a0]*/.exec(plain)[0].length, plain.trim() ? /[ \u00a0]*$/.exec(plain)[0].length : 0]
@@ -2311,6 +2471,14 @@
         if (!md && !plain) { return; }
         var html = "";
         try { html = lute.Md2HTML(md); } catch (err) { html = ""; }
+        if (words && words.code !== null) {
+          if (mode !== "markdown" || !words.whole) { md = words.code.trim(); }
+          if (!words.whole) {
+            var part = document.createElement("p");
+            part.textContent = md;
+            html = part.outerHTML;
+          }
+        }
         if (edges[0] || edges[1]) {
           md = edges[0] + md + edges[1];
           html = html.replace(/^\s*<p>((?:(?!<\/p>)[\s\S])*)<\/p>\s*$/, function (all, words) {
@@ -2690,6 +2858,97 @@
     });
   }
 
+  // Words dragged within Source mode's text. WebKit would drop them as rich text, which splits the line's block and loses a line end.
+  function dropInSource(e, dt) {
+    var side = vditor.vditor.sv.element, sel = window.getSelection();
+    if (state.mode !== "sv" || !state.editable || !dt.getData("application/editor") || !sel.rangeCount) { return; }
+    var words = sel.getRangeAt(0), spot = document.caretRangeFromPoint(e.clientX, e.clientY);
+    if (!spot || !side.contains(spot.startContainer) || !side.contains(words.commonAncestorContainer)) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var was = side.textContent, all = was, text = words.toString(), from = sourceOffset(words.startContainer, words.startOffset), to = from + text.length;
+    var at = sourceOffset(spot.startContainer, spot.startOffset);
+    if (!text || (!e.altKey && at >= from && at <= to)) { return; }
+    // Whole words bring the space they need, as they do in any Mac app.
+    var whole = /^\S(?:.*\S)?$/.test(text) && !(WORD_END.test(was.slice(0, from)) && WORD_START.test(text)) &&
+      !(WORD_END.test(text) && WORD_START.test(was.slice(to)));
+    if (!e.altKey) {
+      var before = all.slice(0, from), after = all.slice(to), later = at >= to;
+      if (later) { at -= to; }
+      // A word takes the space beside it along, except one that belongs to a marker such as "- ".
+      if (whole && /(^|\s)$/.test(before) && /^ \S/.test(after)) {
+        after = after.slice(1);
+        if (later) { at = Math.max(0, at - 1); }
+      } else if (whole && /[^\s>*+\-#.)] $/.test(before) && /^([.,;:!?)\n]|$)/.test(after)) {
+        before = before.slice(0, -1);
+        if (!later) { at = Math.min(at, before.length); }
+      }
+      if (later) { at += before.length; }
+      all = before + after;
+    }
+    var left = all.slice(0, at), right = all.slice(at);
+    if (whole && /[\p{L}\p{N}.,;:!?)]$/u.test(left) && /^[\p{L}\p{N}(]/u.test(text) && !UNSPACED.test(left.slice(-1) + text.charAt(0))) { left += " "; }
+    var end = left.length + text.length;
+    if (whole && /[\p{L}\p{N}.,;:!?)]$/u.test(text) && /^[\p{L}\p{N}(]/u.test(right) && !UNSPACED.test(text.slice(-1) + right.charAt(0))) { right = " " + right; }
+    if (left + text + right !== was) { setSourceText(left + text + right, end); }
+    side.focus({ preventScroll: true });
+  }
+
+  var WORD_START = /^[\p{L}\p{N}]/u, WORD_END = /[\p{L}\p{N}]$/u;
+  // Scripts written without spaces between words.
+  var UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+  // Vditor draws the new text and adds it to undo.
+  function setSourceText(text, cursor) {
+    var side = vditor.vditor.sv.element, top = side.scrollTop;
+    side.textContent = text;
+    window.getSelection().collapse(side.firstChild, cursor);
+    drawWithoutCursor = true;
+    try {
+      side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    } finally { drawWithoutCursor = false; }
+    side.scrollTop = top;
+    putSourceCursor(side, sameSpot(text.slice(0, cursor), side.textContent));
+  }
+
+  // Where the text that was in front of the cursor ends once Vditor has drawn it, which may add spaces to a blank line.
+  function sameSpot(before, now) {
+    var letters = before.replace(/\s/g, "").length, gap = /\s*$/.exec(before)[0].split("\n"), at = 0;
+    for (; letters && at < now.length; at++) { if (/\S/.test(now.charAt(at))) { letters--; } }
+    for (var breaks = gap.length - 1; breaks && at < now.length; at++) { if (now.charAt(at) === "\n") { breaks--; } }
+    return Math.min(now.length, at + gap[gap.length - 1].length);
+  }
+
+  function putSourceCursor(side, at) {
+    var walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT), range = document.createRange(), shown = null;
+    range.selectNodeContents(side.lastElementChild || side);
+    range.collapse(false);
+    while (walk.nextNode()) {
+      var node = walk.currentNode, line = node.parentElement.closest("[data-type='newline']");
+      if (at < node.length || (at === node.length && !line)) {
+        shown = line || node.parentElement;
+        // A line end's own newline is hidden, so the cursor goes in front of it.
+        if (line) { range.setStartBefore(line); } else { range.setStart(node, at); }
+        range.collapse(true);
+        break;
+      }
+      at -= node.length;
+    }
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    var box = range.getClientRects()[0] || (shown || side.lastElementChild || side).getBoundingClientRect(), view = side.getBoundingClientRect();
+    var header = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ouro-header-inset")) || 0;
+    if (box.top < view.top + header || box.bottom > view.bottom) { side.scrollTop += box.top - view.top - view.height / 3; }
+  }
+
+  function sourceOffset(node, at) {
+    var before = document.createRange();
+    before.selectNodeContents(vditor.vditor.sv.element);
+    before.setEnd(node, at);
+    return before.toString().length;
+  }
+
   // Capture-phase guard on the editor root: while Writing Tools is editing,
   // keep its input events from reaching Vditor, whose handler would re-render
   // the block under WebKit's tracked ranges.
@@ -2958,18 +3217,85 @@
     return inner && inner[inner.currentMode] && inner[inner.currentMode].element;
   }
 
+  // WebKit gives a caret beside an element, or in an empty one, no size. It's drawn where that element begins or the one before it ends.
+  function caretRect(selection) {
+    var rect = selection.getRangeAt(0).getBoundingClientRect(), node = selection.focusNode, at = selection.focusOffset;
+    if (rect.height) { return rect; }
+    var next = node.nodeType === 1 && node.childNodes[at], back = !next;
+    var beside = next || (node.nodeType === 1 && node.childNodes[at - 1]) || node;
+    while (beside && beside !== editingSurface()) {
+      var range = document.createRange();
+      range.selectNode(beside);
+      var rects = Array.from(range.getClientRects()).filter(function (one) { return one.height; });
+      if (rects.length) {
+        var edge = rects[back ? rects.length - 1 : 0], height = Math.min(edge.height, 24);
+        return back ? new DOMRect(edge.left, edge.bottom - height, 0, height) : new DOMRect(edge.left, edge.top, 0, height);
+      }
+      if (beside.previousSibling) { beside = beside.previousSibling; back = true; } else { beside = beside.parentNode; }
+    }
+    return null;
+  }
+
   // Vditor inserts and restores text itself, so WebKit does not scroll to the resulting caret as it does for typing.
   function revealCaret(root) {
     var selection = window.getSelection();
     if (!root || root !== editingSurface() || !root.contains(document.activeElement) ||
         !selection || !selection.isCollapsed || !selection.rangeCount || !root.contains(selection.focusNode)) { return; }
-    var caret = selection.getRangeAt(0).getBoundingClientRect();
-    if (!caret.height) { return; }
+    var caret = caretRect(selection);
+    if (!caret) { return; }
     var scroller = pageScroller(), bounds = state.mode === "sv" ? scroller.getBoundingClientRect() : null;
     var top = Math.max(editorViewportTop(), bounds ? bounds.top : 0);
     var bottom = Math.min(window.innerHeight, bounds ? bounds.bottom : window.innerHeight);
     var delta = caret.top < top ? caret.top - top - 8 : caret.bottom > bottom - 24 ? caret.bottom - bottom + 24 : 0;
     if (delta) { scroller.scrollBy({ top: delta, behavior: "auto" }); }
+  }
+
+  // Vditor marks the caret's place inside the last thing pasted, and a table or a rule can't hold the mark. The caret
+  // ends up in front of a table, or stays in the words above a rule.
+  function caretAfterPastedBlock(root, before) {
+    var selection = window.getSelection(), at = selection.focusNode;
+    var block = at === root ? root.childNodes[selection.focusOffset] : at;
+    if (!block || block.nodeName !== "TABLE") {
+      var rules = Array.from(root.querySelectorAll("hr"));
+      if (!at || rules.length <= before.rules) { return; }
+      block = rules.filter(function (rule) { return before.blocks.indexOf(rule) < 0; }).pop();
+      if (!block || !(at.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)) { return; }
+    }
+    if (block && root.contains(block) && before.blocks.indexOf(block) < 0) { caretOnLineAfter(block); }
+  }
+
+  function caretOnLineAfter(block) {
+    var line = document.createElement("p");
+    line.setAttribute("data-block", "0");
+    line.textContent = "\u200b";
+    block.after(line);
+    window.getSelection().collapse(line.firstChild, 1);
+  }
+
+  // Vditor puts the caret where it was after the edit before, or as the document opened. Put it where the text changed.
+  function caretAtChange(root, changed) {
+    var text = root.textContent, at = 0, same = 0, sel = window.getSelection(), front = document.createRange();
+    if (text === changed) { return; }
+    while (at < text.length && text[at] === changed[at]) { at += 1; }
+    while (same < text.length && text[text.length - 1 - same] === changed[changed.length - 1 - same]) { same += 1; }
+    // The caret goes behind words that came back. Text that repeats what's beside it, such as a doubled letter, could
+    // have changed at any place from first to last. A line end most likely belongs to what was pasted after it.
+    var first = text.length - same, last = Math.max(first, at + Math.max(0, text.length - changed.length));
+    front.selectNodeContents(root);
+    if (sel.focusNode && root.contains(sel.focusNode)) {
+      front.setEnd(sel.focusNode, sel.focusOffset);
+      var caret = front.toString().length;
+      if (caret >= first && caret <= last) { return; }
+    }
+    at = last;
+    while (at > first && text[at - 1] === "\n") { at -= 1; }
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), node = null, next;
+    while ((next = walker.nextNode())) {
+      node = next;
+      if (at <= node.length) { break; }
+      at -= node.length;
+    }
+    if (node) { sel.collapse(node, Math.min(at, node.length)); }
   }
 
   function installPasteCaretReveal() {
@@ -2978,6 +3304,8 @@
     document.addEventListener("paste", function (event) {
       var root = editingSurface();
       if (!root || !root.contains(event.target)) { return; }
+      var before = { blocks: Array.from(root.querySelectorAll("table,hr")), rules: root.querySelectorAll("hr").length };
+      setTimeout(function () { caretAfterPastedBlock(root, before); }, 0);
       afterEditorSettles(function () { revealCaret(root); }, root);
     }, true);
   }
@@ -3313,6 +3641,57 @@
     return !!last && /^(P|LI|H[1-6])$/.test(last.tagName);
   }
 
+  // Pasting into a list item, Vditor puts a bulleted list's items below it and drops whatever came after that list.
+  function keepAfterList(dt) {
+    var root = editingSurface(), at = window.getSelection().focusNode, near = at && (at.nodeType === 1 ? at : at.parentElement);
+    var item = near && near.closest("li");
+    if (!item || near.closest("code,[data-type$='-block']")) { return; }
+    var blocks = pastedBlocks(dt.getData("text/plain"), dt.getData("text/html"));
+    if (blocks.length < 2 || blocks[0].tagName !== "UL") { return; }
+    // Vditor writes the list anew as it pastes, along with any list right after it, so go by what stands below.
+    var below = item;
+    while (below.parentElement !== root) { below = below.parentElement; }
+    do { below = below.nextElementSibling; } while (below && /^[UO]L$/.test(below.tagName));
+    setTimeout(function () {
+      var behind = splitListBehind(root, blocks[0].childElementCount);
+      if (behind !== undefined) { below = behind; }
+      var rest = document.createElement("div");
+      rest.innerHTML = Lute.Sanitize(blocks.slice(1).map(function (block) { return block.outerHTML; }).join(""));
+      var last = rest.lastElementChild;
+      Array.from(rest.childNodes).forEach(function (node) {
+        root.insertBefore(node, below && below.parentElement === root ? below : null);
+      });
+      if (/^(P|H[1-6]|UL|OL|BLOCKQUOTE)$/.test(last.tagName)) {
+        window.getSelection().selectAllChildren(last);
+        window.getSelection().collapseToEnd();
+      } else {
+        caretOnLineAfter(last);
+      }
+      root.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    }, 0);
+  }
+
+  // The pasted items follow the caret's item, in a list of their own if their bullets differ. Ends the list after them
+  // and returns what now stands below it.
+  function splitListBehind(root, pasted) {
+    var at = window.getSelection().focusNode, near = at && root.contains(at) && (at.nodeType === 1 ? at : at.parentElement);
+    var item = near && near.closest("li");
+    for (; item && pasted; pasted -= 1) {
+      var next = item.nextElementSibling, following = item.parentElement.nextElementSibling;
+      item = next || (following && /^[UO]L$/.test(following.tagName) ? following.firstElementChild : null);
+    }
+    while (item && item.parentElement && item.parentElement.parentElement !== root) { item = item.parentElement; }
+    var list = item && item.parentElement;
+    if (!list || item.nodeName !== "LI" || !/^[UO]L$/.test(list.tagName)) { return undefined; }
+    if (item.nextElementSibling) {
+      var behind = list.cloneNode(false);
+      if (list.tagName === "OL") { behind.start = list.start + Array.from(list.children).indexOf(item) + 1; }
+      while (item.nextSibling) { behind.appendChild(item.nextSibling); }
+      list.after(behind);
+    }
+    return list.nextElementSibling;
+  }
+
   function pastedBlocks(text, html) {
     var lute = vditor.vditor.lute;
     return blocksOf(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text));
@@ -3327,15 +3706,18 @@
   function linesForCell(text, html) {
     // TextEdit ends a line inside a paragraph with U+2028.
     var lute = vditor.vditor.lute, plain = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^\n+|\s+$/g, "");
-    if (!/\n/.test(plain)) { return null; }
+    // A leading tab is indentation in Markdown, but text pasted into a cell cannot be an indented code block.
+    var leadingTab = /^\t/.test(plain);
+    if (!leadingTab && !/\n/.test(plain)) { return null; }
     if (html) {
       var body = new DOMParser().parseFromString(html, "text/html").body;
       if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
           (/<p class="p1">/.test(html) && /^[^\S\n]/m.test(plain))) { return null; }
       // Lute drops a space or tab that has a tag to itself.
       plain = lute.HTML2Md(html.replace(/<span[^>]*>[ \t]+<\/span>/g, " ").replace(/[\u2028\u2029]/g, "<br>")).trim();
-      if (!/\n/.test(plain)) { return null; }
+      if (!leadingTab && !/\n/.test(plain)) { return null; }
     }
+    if (leadingTab) { plain = plain.replace(/^\t+/gm, ""); }
     if (!blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
     // Code ends at as many backticks as it began with, in the same paragraph. On one line, one that isn't code could pair with the next.
     var code = /(`+)(?!`)(?:(?!\n[^\S\n]*\n)[\s\S])*?[^`]\1(?!`)|`+/g;
@@ -3362,11 +3744,12 @@
       }
     }
     if (!dt.files || dt.files.length === 0) {
+      if (e.type === "drop") { dropInSource(e, dt); }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
         if (!e.defaultPrevented) { pasteTyped(e, dt); }
-        if (!e.defaultPrevented && state.mode !== "sv") { countPaste(); }
+        if (!e.defaultPrevented && state.mode !== "sv") { keepAfterList(dt); countPaste(); }
       }
       return;
     }
@@ -3393,6 +3776,47 @@
     var sel = window.getSelection();
     var selected = sel ? sel.toString() : "";
     document.execCommand("insertText", false, prefix + selected + suffix);
+  }
+
+  // Typing several lines would lose their line ends in Source mode and add blank lines in the normal view, so those are
+  // pasted, once the words they replace are gone: Vditor would make a link of an address put over them.
+  function pastePlain(text) {
+    var sel = window.getSelection(), root = editingSurface();
+    if (!state.editable) { return; }
+    if (!root || !sel || !root.contains(sel.focusNode) || !/[\r\n]/.test(text) || !/\S/.test(text)) {
+      if (root) { afterEditorSettles(function () { revealCaret(root); }, root); }
+      insertAtCursor(text);
+      return;
+    }
+    if (!sel.isCollapsed) { document.execCommand("delete"); }
+    if (state.mode !== "sv") { splitParagraph(root, text); }
+    var at = window.getSelection().focusNode;
+    var plain = new DataTransfer();
+    plain.setData("text/plain", text);
+    (at.nodeType === 1 ? at : at.parentElement).dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: plain }));
+  }
+
+  // Vditor puts several blocks below the paragraph they're pasted into, so the words behind the caret go below them
+  // first. It puts a single paragraph in among the words there and drops the line ends around it.
+  function splitParagraph(root, text) {
+    var sel = window.getSelection(), single = isOneParagraph(text, "");
+    function paragraph() {
+      var at = sel.focusNode, found = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
+      return found && found.parentElement === root ? found : null;
+    }
+    function hasWords(ahead) {
+      var line = paragraph(), side = document.createRange();
+      if (!line) { return false; }
+      side.selectNodeContents(line);
+      if (ahead) { side.setEnd(sel.focusNode, sel.focusOffset); } else { side.setStart(sel.focusNode, sel.focusOffset); }
+      return /[^\s\u200b]/.test(side.toString());
+    }
+    if (single && /^[^\S\r\n]*[\r\n]/.test(text) && hasWords(true)) { document.execCommand("insertParagraph"); }
+    if ((single && !/[\r\n]\s*$/.test(text)) || !hasWords(false)) { return; }
+    document.execCommand("insertParagraph");
+    var above = paragraph();
+    above = above && above.previousElementSibling;
+    if (above) { sel.selectAllChildren(above); sel.collapseToEnd(); }
   }
 
   function insertAtCursor(text) {
@@ -3843,7 +4267,10 @@
       try {
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
+        var root = editingSurface(), changed = root.textContent;
         vditor.vditor.undo.undo(vditor.vditor);
+        caretAtChange(root, changed);
+        afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
         setDirty(true);
         postCount(state.value);
@@ -3864,7 +4291,7 @@
       } catch (e) { /* ignore */ }
     },
     focus: function () { if (vditor) { try { vditor.focus(); } catch (e) { /* ignore */ } } },
-    insertText: function (text) { if (text) { insertAtCursor(text); } },
+    insertText: function (text) { if (text) { pastePlain(text); } },
     // Explicit Edit ▸ Copy as ▸ {markdown, plain, html}. Sets the mode for the
     // unified copy handler above, then fires a synthetic copy so that handler
     // writes the requested flavor to the clipboard.
@@ -3982,6 +4409,130 @@
     if (state.focus) { updateActiveBlock(); }
     updateAlertEditing();
   });
+
+  // Putting the cursor in bold text shows its stars, and leaving it hides them, so the first click of a double-click
+  // can slide another word under the pointer. The second click then selects the word the person pressed on.
+  var pressed = null, wordDrag = null;
+
+  // The letter under the pointer, or null when there is no text there.
+  function letterAt(x, y) {
+    var caret = document.caretRangeFromPoint(x, y), node = caret && caret.startContainer;
+    // A click on rendered code or math swaps it for its source, so its letters are gone by the second press.
+    if (!node || node.nodeType !== 3 || node.parentElement.closest(".vditor-ir__preview")) { return null; }
+    var letter = document.createRange();
+    for (var at = Math.max(0, caret.startOffset - 1); at <= caret.startOffset && at < node.length; at++) {
+      letter.setStart(node, at);
+      letter.setEnd(node, at + 1);
+      var box = letter.getBoundingClientRect();
+      if (x >= box.left && x <= box.right) { return { letter: letter, left: box.left, top: box.top }; }
+    }
+    return null;
+  }
+
+  // An underscore counts as part of the word beside it, so italic text written with underscores would bring them along.
+  function withoutMarks(word, node) {
+    var block = node.parentElement.closest("[data-block]"), own = node.parentElement.closest(".vditor-ir__marker");
+    // The source of a code block is inside a mark too, and has words of its own.
+    if (!block || (own && own.matches(".vditor-ir__marker--pre"))) { return word; }
+    if (own) {
+      if (word.comparePoint(own, 0) >= 0) { word.setStart(own, 0); }
+      if (word.comparePoint(own, own.childNodes.length) <= 0) { word.setEnd(own, own.childNodes.length); }
+      return word;
+    }
+    block.querySelectorAll(".vditor-ir__marker").forEach(function (mark) {
+      if (!mark.getBoundingClientRect().width || !word.intersectsNode(mark)) { return; }
+      if (mark.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) { word.setStartAfter(mark); } else { word.setEndBefore(mark); }
+    });
+    return word;
+  }
+
+  // Asks WebKit for the word, because typing can leave one word in two text nodes. This moves the selection.
+  function wordAround(letter) {
+    var node = letter.startContainer, at = letter.startOffset, selection = window.getSelection();
+    selection.collapse(node, at + 1);
+    selection.modify("move", "backward", "word");
+    selection.modify("extend", "forward", "word");
+    var word = selection.getRangeAt(0).cloneRange();
+    if (word.isPointInRange(node, at) && word.isPointInRange(node, at + 1)) { return withoutMarks(word, node); }
+    // A space or a mark is in no word.
+    var part = new Intl.Segmenter(undefined, { granularity: "word" }).segment(node.data).containing(at);
+    word.setStart(node, part.index);
+    word.setEnd(node, part.index + part.segment.length);
+    return word;
+  }
+
+  document.addEventListener("mousedown", function (e) {
+    var first = pressed;
+    pressed = null;
+    endWordDrag();
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) { return; }
+    if (!e.target.closest || !e.target.closest("#editor .vditor-ir")) { return; }
+    if (e.detail === 1) { pressed = letterAt(e.clientX, e.clientY); }
+    if (e.detail !== 2 || !first || first.letter.collapsed || !first.letter.startContainer.isConnected) { return; }
+    var box = first.letter.getBoundingClientRect();
+    if (Math.abs(box.left - first.left) < 1 && Math.abs(box.top - first.top) < 1) { return; }
+    e.preventDefault();
+    var word = wordAround(first.letter), under = letterAt(e.clientX, e.clientY);
+    wordDrag = { word: word, under: under && wordAround(under.letter), x: e.clientX };
+    window.getSelection().setBaseAndExtent(word.startContainer, word.startOffset, word.endContainer, word.endOffset);
+  }, true);
+
+  // Dragging on from a double-click selects word by word, and scrolls once the pointer is above or below the page.
+  function dragWords(x, y) {
+    var edge = editorViewportTop(), top = Math.max(edge + 1, Math.min(y, window.innerHeight - 1)), hit = letterAt(x, top);
+    if (!hit) {
+      var caret = document.caretRangeFromPoint(x, top), node = caret && caret.startContainer;
+      if (!node || node.nodeType !== 3 || !node.length || node.parentElement.closest(".vditor-ir__preview")) { return; }
+      var letter = document.createRange(), at = Math.max(0, caret.startOffset - 1);
+      letter.setStart(node, at);
+      letter.setEnd(node, at + 1);
+      hit = { letter: letter };
+    }
+    if (!hit.letter.startContainer.parentElement.closest("#editor .vditor-ir")) { return; }
+    var word = wordDrag.word, under = wordDrag.under;
+    // The pointer starts on whatever slid under it, which isn't part of the drag until the pointer leaves it or moves
+    // further that way.
+    if (under && under.isPointInRange(hit.letter.startContainer, hit.letter.startOffset) &&
+        under.isPointInRange(hit.letter.endContainer, hit.letter.endOffset)) {
+      var further = under.compareBoundaryPoints(Range.START_TO_START, word) < 0 ? wordDrag.x - x : x - wordDrag.x;
+      if (further < 4) { return; }
+    }
+    wordDrag.under = null;
+    var to = wordAround(hit.letter), selection = window.getSelection();
+    if (to.compareBoundaryPoints(Range.START_TO_START, word) < 0) {
+      selection.setBaseAndExtent(word.endContainer, word.endOffset, to.startContainer, to.startOffset);
+    } else {
+      selection.setBaseAndExtent(word.startContainer, word.startOffset, to.endContainer, to.endOffset);
+    }
+  }
+
+  function endWordDrag() {
+    if (wordDrag) { clearInterval(wordDrag.scrolling); }
+    wordDrag = null;
+  }
+
+  document.addEventListener("mousemove", function (e) {
+    if (!wordDrag) { return; }
+    if (!(e.buttons & 1)) { endWordDrag(); return; }
+    // A window that reaches the bottom of the screen leaves no room below it, so its last few pixels scroll too.
+    var past = e.clientY < editorViewportTop() ? -1 : e.clientY >= window.innerHeight - 4 ? 1 : 0;
+    wordDrag.past = past;
+    wordDrag.at = [e.clientX, e.clientY];
+    if (!past) { clearInterval(wordDrag.scrolling); wordDrag.scrolling = null; }
+    if (past && !wordDrag.scrolling) {
+      wordDrag.scrolling = setInterval(function () {
+        pageScroller().scrollTop += wordDrag.past * 24;
+        dragWords(wordDrag.at[0], wordDrag.at[1]);
+      }, 50);
+    }
+    dragWords(e.clientX, e.clientY);
+  }, true);
+
+  document.addEventListener("mouseup", function (e) {
+    // When the first click landed in selected text, WebKit would clear the selection here.
+    if (wordDrag) { e.preventDefault(); }
+    endWordDrag();
+  }, true);
 
   // Track the heading nearest the top of the viewport so the outline can
   // highlight the section you're reading.
