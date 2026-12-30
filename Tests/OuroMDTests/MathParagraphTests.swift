@@ -145,6 +145,7 @@ final class MathParagraphTests: XCTestCase {
                   }
                 }
                 if (!node) return null;
+                node.parentElement.closest('.vditor-ir__node')?.classList.add('vditor-ir__node--expand');
                 page.focus();
                 getSelection().collapse(node, node.data.indexOf(find) + find.length);
                 document.execCommand('insertText', false, insertion);
@@ -181,6 +182,7 @@ final class MathParagraphTests: XCTestCase {
           if (!node) await pause(20);
         }
         if (!node) return false;
+        node.parentElement.closest('.vditor-ir__node')?.classList.add('vditor-ir__node--expand');
         document.querySelector('.vditor-ir .vditor-reset').focus();
         getSelection().collapse(node, node.data.indexOf(words) + words.length);
         document.execCommand('insertText', false, '!');
