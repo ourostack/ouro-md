@@ -596,7 +596,8 @@
       // One on a line of its own never breaks at all.
       if (formula.closest(".katex-display")) { needs = Math.max(needs, formula.scrollWidth); }
       return { node: formula, needs: needs, size: parseFloat(getComputedStyle(formula).fontSize),
-        tall: formula.getBoundingClientRect().height,
+        // Its place on the pages is cut at the end of each page, so a long one measures as one page there.
+        tall: formula.offsetHeight,
         room: column.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
     });
     formulas.forEach(function (formula) {
