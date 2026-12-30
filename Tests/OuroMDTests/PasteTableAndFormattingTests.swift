@@ -163,6 +163,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
             let pasted = try await paste(text, in: table, at: "Green")
             XCTAssertTrue(pasted.contains("| Swift | \(cell) |"), pasted)
         }
+        // Nothing redraws the cell after a bar at its end, so the page shows what was pasted.
+        let last = try await paste("| q\nr |", in: table, at: "Green", after: 5)
+        XCTAssertTrue(last.contains(#"| Swift | Green\| q<br />r \| |"#), last)
+        let shown = try await web.evaluateJavaScript("document.querySelector('.vditor-ir .vditor-reset td:last-child').textContent") as? String
+        XCTAssertEqual(shown, "Green| qr |")
     }
 
     func testLeadingTabsStayInBodyAndHeaderCells() async throws {
@@ -216,9 +221,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let rich = try await paste("one\n\ntwo", html: "<p><a href=\"https://e.com\">one</a></p><p><img src=\"https://e.com/a.png\" alt=\"cat\"></p><p><b>two</b></p>",
                                    in: table, at: "Green")
         XCTAssertEqual(cells(rich), ["Boat", "Colour", "Swift", "[one](https://e.com)<br />![cat](https://e.com/a.png)<br />**two**Green"])
-        // Lute drops the space in front of an escaped bar.
         let bars = try await paste("a | b\nc", in: table, at: "Swift", after: 5)
-        XCTAssertTrue(bars.contains("| Swifta\\| b<br />c | Green "), bars)
+        XCTAssertTrue(bars.contains("| Swifta \\| b<br />c | Green "), bars)
         let indented = try await paste("if x:\n    go", in: table, at: "Green")
         XCTAssertEqual(cells(indented), ["Boat", "Colour", "Swift", "if x:<br />goGreen"])
     }
