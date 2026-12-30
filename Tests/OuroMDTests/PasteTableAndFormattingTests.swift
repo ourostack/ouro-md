@@ -249,12 +249,19 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     /// ourostack/ouro-md#493
     func testCodePastedOrDroppedAroundInlineCodeInATableGoesBelowIt() async throws {
-        for (event, start, end, at, row) in [
-            ("paste", "Green", "Last", "Green", "`?Gr[^|\\n]*\\|[^\\n]*st *\\|"),
-            ("drop", "Swift", "Swift", "Green", "`Green` *\\| Last *\\|"),
-            ("drop", "Green", "Green", "Swift", "`Green` *\\| Last *\\|"),
+        let code = "<pre>one\ntwo</pre>", block = "\n```\none\ntwo\n```\n"
+        let cut = "`?Gr[^|\\n]*\\|[^\\n]*st *\\|", whole = "`Green` *\\| Last *\\|"
+        for (event, start, end, at, html, row, below) in [
+            ("paste", "Green", "Last", "Green", code, cut, [block]),
+            ("drop", "Swift", "Swift", "Green", code, whole, [block]),
+            ("drop", "Green", "Green", "Swift", code, whole, [block]),
+            ("drop", "After", "After", "Green", code, whole, [block]),
+            ("paste", "Green", "Last", "Green", "<p>Run:</p>" + code, cut, ["\nRun:\n", block]),
+            ("drop", "Swift", "Swift", "Green", "<p>Run:</p>" + code, whole, ["\nRun:\n", block]),
+            ("drop", "Green", "Green", "Green", "<p>Run:</p>" + code, whole, ["\nRun:\n", block]),
+            ("drop", "Swift", "Swift", "Green", "<pre>one</pre><pre>two</pre>", whole, ["\n```\none\n```\n", "\n```\ntwo\n```\n"]),
         ] {
-            model.bridge?.setMarkdown("| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n")
+            model.bridge?.setMarkdown("| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n\nAfter\n")
             try await Task.sleep(for: .milliseconds(300))
             let result = try await web.callAsyncJavaScript("""
             const page = document.querySelector('.vditor-ir .vditor-reset');
@@ -266,17 +273,19 @@ final class PasteTableAndFormattingTests: XCTestCase {
             page.focus();
             getSelection().setBaseAndExtent(from, from.data.indexOf(start) + 2, to, to.data.indexOf(end) + 2);
             const data = new DataTransfer();
-            data.setData('text/plain', 'one\\ntwo');
-            data.setData('text/html', '<pre>one\\ntwo</pre>');
+            data.setData('text/plain', (html.includes('Run:') ? 'Run:\\n' : '') + 'one\\ntwo');
+            data.setData('text/html', html);
             over.dispatchEvent(event === 'drop'
               ? new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })
               : new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
             await new Promise(done => setTimeout(done, 300));
-            return window.ouro.getValue();
-            """, arguments: ["event": event, "start": start, "end": end, "at": at], contentWorld: .page) as? String
+            return window.ouro.getValue() + "\\n";
+            """, arguments: ["event": event, "start": start, "end": end, "at": at, "html": html], contentWorld: .page) as? String
             let saved = result ?? ""
             XCTAssertNotNil(saved.range(of: "(?m)^\\| Swift *\\| " + row + "$", options: .regularExpression), "\(event) at \(at): \(saved)")
-            XCTAssertTrue(saved.contains("\n```\none\ntwo\n```\n"), "\(event) at \(at): \(saved)")
+            for part in below + ["\nAfter\n"] {
+                XCTAssertTrue(saved.contains(part), "\(event) of \(html) at \(at): \(saved)")
+            }
             XCTAssertEqual(saved.components(separatedBy: "one").count, 2, saved)
         }
     }

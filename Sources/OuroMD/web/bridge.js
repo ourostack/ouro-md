@@ -3571,6 +3571,27 @@
     return true;
   }
 
+  function onCellCode(e) {
+    var at = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+    return !!at && !!at.closest("td code,th code");
+  }
+
+  // Vditor writes what lands on inline code into it, line ends too, which would split a table's row. Sent to the editor
+  // instead, it goes where it would from plain words.
+  function linesOffCellCode(e, dt) {
+    var text = dt.getData("text/plain"), html = dt.getData("text/html");
+    if (state.mode === "sv" || !state.editable || !html || !/[\r\n]/.test(text) || !onCellCode(e)) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var clean = new DataTransfer();
+    clean.setData("text/html", html);
+    clean.setData("text/plain", text);
+    var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
+    // Typed into inline code, blocks of code would become one line.
+    paste.ouroBelowTable = !!new DOMParser().parseFromString(html, "text/html").querySelector("pre");
+    vditor.vditor.ir.element.dispatchEvent(paste);
+  }
+
   var plainSpaces = 0;
   function caretCell() {
     var at = window.getSelection().anchorNode;
@@ -3728,12 +3749,16 @@
     if (!dt.files || dt.files.length === 0) {
       if (e.type === "drop") {
         dropInSource(e, dt);
-        if (!e.defaultPrevented && !dt.getData("application/editor") && caretCell()) { codeBelowTable(e, dt); }
+        if (!dt.getData("application/editor")) {
+          if (!e.defaultPrevented && (caretCell() || onCellCode(e))) { codeBelowTable(e, dt); }
+          if (!e.defaultPrevented) { linesOffCellCode(e, dt); }
+        }
       }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
         if (!e.defaultPrevented && !e.ouroBelowTable) { pasteTyped(e, dt); }
+        if (!e.defaultPrevented) { linesOffCellCode(e, dt); }
         if (!e.defaultPrevented && state.mode !== "sv") { keepAfterList(dt); countPaste(); }
       }
       return;
