@@ -415,7 +415,13 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("<strong><a href=\"https://e.com\"><div>Title</div><div>Sub</div></a></strong>", "First.[**Title Sub**](https://e.com)"),
             ("<h2>a <strong><span style=\"font-weight:700\">x</span></strong></h2><p>\(plain("q"))</p>", "First.\n\n## a **x**\n\nq"),
             ("<p>run <code>\(plain("ls -l"))</code> now</p>", "First.run `ls -l` now"),
-            ("<p><i><span style=\"font-style:normal\">plain</span> it</i></p>", "First.plain *it*")
+            ("<p><i><span style=\"font-style:normal\">plain</span> it</i></p>", "First.plain *it*"),
+            ("<p>\(plain("<b><i>one</i></b><i>two</i><b><i>three</i></b>"))</p>", "First.**one**two**three**"),
+            ("<p>\(plain("<b><i>one</i></b><i> two</i><b><i>three</i></b>"))</p>", "First.***one*** two**three**"),
+            ("<p>\(plain("<b>one</b><i>two</i>"))</p>", "First.**one***two*"),
+            ("<strong><a href=\"https://e.com\"><h3>Title</h3><p>Sub</p></a></strong>", "First.[**Title Sub**](https://e.com)"),
+            ("<p>\(plain("<a name=\"top\">one</a>"))</p>", "First.one"),
+            ("<p><b>注意：</b>文字</p>", "First.**注意**：文字")
         ] {
             let page = try await paste("one two\nthree", html: html, in: "First.", at: "First.", after: 6)
             XCTAssertEqual(page, saved, html)
