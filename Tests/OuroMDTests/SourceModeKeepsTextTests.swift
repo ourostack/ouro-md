@@ -131,6 +131,17 @@ final class SourceModeKeepsTextTests: XCTestCase {
         try await check("one\n\n***\n\nTitle\n---\n\nend", after: "end", type: "z", gives: "one\n\n***\n\nTitle\n---\n\nendz")
     }
 
+    func testTypingKeepsNonbreakingSpacesInSourceMode() async throws {
+        let web = try await sourceEditor()
+        let text = "10\u{00a0}km\n\n- a\u{00a0}b\n\n| c\u{00a0}d |\n\nother"
+        let edited = try await typing("X", after: "other", in: text, web)
+        XCTAssertEqual(edited.filter { $0 == "\u{00a0}" }.count, 3, edited)
+        XCTAssertTrue(edited.contains("10\u{00a0}km"), edited)
+        XCTAssertTrue(edited.contains("- a\u{00a0}b"), edited)
+        XCTAssertTrue(edited.contains("| c\u{00a0}d |"), edited)
+        XCTAssertTrue(edited.hasSuffix("otherX"), edited)
+    }
+
     /// The normal view writes the text its own way, so Source mode has to get the file's own.
     func testSwitchingToSourceModeKeepsTheFilesOwnText() async throws {
         let web = try await sourceEditor()
