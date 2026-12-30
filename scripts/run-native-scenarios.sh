@@ -44,6 +44,7 @@ run --selectionblurtest
 run --copyflavortest
 run --writingtoolstest
 run --changehighlighttest
+run --changehighlighttest --changehighlight-part lists
 run --performanceprobe
 run --accessibilityaudit
 run --markdownparitytest
