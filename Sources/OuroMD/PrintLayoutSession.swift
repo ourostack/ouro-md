@@ -156,7 +156,7 @@ final class PrintLayoutSession: NSObject, NSWindowDelegate {
         self.controls = PrintLayoutAccessoryController(settings: settings, settingsStore: settingsStore)
         let panelType: NSPanel.Type = presentation == .headless ? NonPresentingPrintPanel.self : NSPanel.self
         self.panel = panelType.init(
-            contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
+            contentRect: NSRect(origin: .zero, size: Self.roomySize),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -215,11 +215,29 @@ final class PrintLayoutSession: NSObject, NSWindowDelegate {
         }
         panel.delegate = self
         if presentation == .sheet {
-            parentWindow.beginSheet(panel)
+            presentSheet()
         } else {
             panel.contentView?.layoutSubtreeIfNeeded()
         }
         schedulePreviewRefresh(using: controls.currentSettings, debounce: false)
+    }
+
+    /// A sheet that reaches past the bottom of the screen has its buttons behind the Dock, and macOS then puts the window
+    /// back lower than it was when the sheet closes. One that fits has neither trouble, even from a window low on the screen:
+    /// macOS lifts the window to make room, and returns it.
+    private func presentSheet() {
+        if let screen = parentWindow.screen ?? NSScreen.main {
+            // The sheet hangs below the title bar and toolbar.
+            let titleHeight = parentWindow.frame.height - parentWindow.contentLayoutRect.maxY
+            panel.setContentSize(Self.sheetSize(on: screen.visibleFrame.size, below: titleHeight))
+        }
+        parentWindow.beginSheet(panel)
+    }
+
+    private static let roomySize = NSSize(width: 980, height: 690)
+
+    static func sheetSize(on screen: NSSize, below titleHeight: CGFloat) -> NSSize {
+        NSSize(width: min(roomySize.width, screen.width), height: min(roomySize.height, screen.height - titleHeight - 8))
     }
 
     static var activeCountForTesting: Int { active.count }
@@ -328,6 +346,7 @@ final class PrintLayoutSession: NSObject, NSWindowDelegate {
         cancelButton.target = self
         cancelButton.action = #selector(cancelPressed(_:))
         cancelButton.bezelStyle = .rounded
+        cancelButton.keyEquivalent = "\u{1b}"
         retryButton.target = self
         retryButton.action = #selector(retryPressed(_:))
         retryButton.bezelStyle = .rounded
@@ -379,6 +398,10 @@ final class PrintLayoutSession: NSObject, NSWindowDelegate {
         let root = NSStackView(views: [split, footer])
         root.orientation = .vertical
         root.spacing = 12
+        // The preview takes the room there is, and the buttons keep theirs.
+        root.distribution = .fill
+        split.setContentHuggingPriority(.init(1), for: .vertical)
+        footer.setHuggingPriority(.required, for: .vertical)
         root.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         root.translatesAutoresizingMaskIntoConstraints = false
 
@@ -388,8 +411,7 @@ final class PrintLayoutSession: NSObject, NSWindowDelegate {
             root.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             root.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             root.topAnchor.constraint(equalTo: container.topAnchor),
-            root.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            split.heightAnchor.constraint(equalToConstant: 620)
+            root.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
         panel.contentView = container
         updateStatus("Preparing preview…")
@@ -740,7 +762,7 @@ final class PrintLayoutSession: NSObject, NSWindowDelegate {
                 try controls.currentSettings.validatePrintableArea(paperSize: selected.paperSize, imageableBounds: selected.imageablePageBounds)
             } catch {
                 reportError("Could not prepare print document", error)
-                parentWindow.beginSheet(panel)
+                presentSheet()
                 return
             }
             let repaginate = selected.paperSize != preview.identity.paperSize || selected.orientation != preview.identity.orientation
@@ -754,7 +776,7 @@ final class PrintLayoutSession: NSObject, NSWindowDelegate {
                 completePreview = nil
                 displayState = staleDisplayState
                 announcedPhases.removeAll()
-                parentWindow.beginSheet(panel)
+                presentSheet()
                 updatePhase(.loadingHTML, generation: generation)
             }
             guard !sessionFinished else { return }
@@ -786,7 +808,7 @@ final class PrintLayoutSession: NSObject, NSWindowDelegate {
                     guard !Task.isCancelled else { return }
                     self.outputPreparationRunning = false
                     self.controls.view.subviews.forEach { self.setLayoutEditing($0, enabled: true) }
-                    if self.panel.sheetParent == nil { self.parentWindow.beginSheet(self.panel, completionHandler: nil) }
+                    if self.panel.sheetParent == nil { self.presentSheet() }
                     self.failPreparation(error, generation: outputIdentity.generation)
                 }
             }
