@@ -238,7 +238,7 @@ private final class PaletteBridge: EditorBridge {
     func execCommand(_ command: String) { commands.append(command) }
     func insertText(_ text: String) {}
     func setDocBase(_ directory: String?) {}
-    func markSaved() {}
+    func markSaved(_ markdown: String?) {}
     func undo() {}
     func redo() {}
     func focusEditor() {}

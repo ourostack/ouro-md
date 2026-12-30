@@ -98,15 +98,39 @@ final class TypingCountsAtOnceTests: XCTestCase {
 
     /// Vditor's report of the words can come after the save has read them and before the page hears it is done.
     func testAReportDuringASaveDoesNotLeaveTheDocumentEdited() async throws {
-        _ = try await web.callAsyncJavaScript("""
+        try await holdBackTheEndOfTheSave()
+        try await wait("the late report") { self.model.isDirty }
+        _ = try await web.evaluateJavaScript("window.endSave(); 1")
+        try await wait("the edited mark to go") { !self.model.isDirty }
+    }
+
+    /// The page can be read again, for Siri or a web page, before it hears that the save is done.
+    func testReplacingWordsDuringASaveIsStillAnEdit() async throws {
+        try await holdBackTheEndOfTheSave()
+        try await wait("the late report") { self.model.isDirty }
+        _ = try await web.evaluateJavaScript("window.ouro.replaceAll('New', 'Other', {}); window.ouro.getValue(); window.endSave(); 1")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("Other words."))
+        XCTAssertTrue(model.isDirty, "the replaced words are not saved")
+
+        model.save()
+        try await wait("the second save") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("Other words.") == true }
+        _ = try await web.evaluateJavaScript("window.endSave(); 1")
+        try await wait("the edited mark to go") { !self.model.isDirty }
+    }
+
+    /// Types and saves, with Vditor's report of the words after the save, and leaves the page to be told by `endSave`.
+    private func holdBackTheEndOfTheSave() async throws {
+        _ = try await web.evaluateJavaScript("""
+        window.__ouroEditor.vditor.options.undoDelay = 3000;
         const saved = window.ouro.markSaved;
-        window.ouro.markSaved = () => { setTimeout(saved, 2000); };
-        """, arguments: [:], contentWorld: .page)
+        window.ouro.markSaved = text => { window.endSave = () => saved(text); };
+        1
+        """)
         try await type(" New words.")
         model.save()
-        try await wait("the save") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("New words.") == true }
-        try await wait("the late report") { self.model.isDirty }
-        try await wait("the edited mark to go") { !self.model.isDirty }
+        try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("New words."))
     }
 
     func testTypingWhileASaveIsWritingIsStillAnEdit() async throws {

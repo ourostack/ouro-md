@@ -41,7 +41,8 @@ protocol EditorBridge: AnyObject {
     func insertText(_ text: String)
     func copyAs(_ mode: String)
     func setDocBase(_ directory: String?)
-    func markSaved()
+    /// `markdown` is the text that was read from the editor and written, or nil when the file's own bytes were copied.
+    func markSaved(_ markdown: String?)
     func undo()
     func redo()
     func focusEditor()
@@ -896,6 +897,7 @@ final class AppModel: ObservableObject {
             // than replacing the link with a regular file.
             self.writeResolvedMarkdown(
                 tidied,
+                readAs: markdown,
                 to: target,
                 displayURL: url,
                 telemetrySource: telemetrySource,
@@ -906,6 +908,7 @@ final class AppModel: ObservableObject {
 
     private func writeResolvedMarkdown(
         _ markdown: String,
+        readAs read: String,
         to target: URL,
         displayURL: URL,
         telemetrySource: String,
@@ -914,7 +917,7 @@ final class AppModel: ObservableObject {
         do {
             try markdown.write(to: target, atomically: true, encoding: .utf8)
             lastLoadedContent = markdown
-            markSaveSucceeded(telemetrySource: telemetrySource, result: "written")
+            markSaveSucceeded(readAs: read, telemetrySource: telemetrySource, result: "written")
             completion(true)
         } catch {
             if telemetrySource == "autosave" {
@@ -950,7 +953,7 @@ final class AppModel: ObservableObject {
                 try data.write(to: target, options: .atomic)
             }
             lastLoadedContent = AppModel.readText(at: target) ?? lastLoadedContent
-            markSaveSucceeded(telemetrySource: telemetrySource, result: "written")
+            markSaveSucceeded(readAs: nil, telemetrySource: telemetrySource, result: "written")
             completion(true)
         } catch {
             presentError("Could not save \(destinationURL.lastPathComponent)", error)
@@ -962,8 +965,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func markSaveSucceeded(telemetrySource: String, result: String) {
-        bridge?.markSaved()
+    private func markSaveSucceeded(readAs markdown: String?, telemetrySource: String, result: String) {
+        bridge?.markSaved(markdown)
         isDirty = false
         startWatching()
         refreshDocumentTruth()
