@@ -42,6 +42,20 @@ final class FeelTests: XCTestCase {
         look(feel(), "document", sign: heading)
     }
 
+    /// The source and its preview, side by side, so the page's words are there twice.
+    func testSourceCodeMode() {
+        choose("View", "Source Code Mode")
+        let words = app.webViews.staticTexts.matching(NSPredicate(format: "value BEGINSWITH 'Paragraph 1 says'"))
+        look(feel(), "source code mode", sign: words.element(boundBy: 1))
+    }
+
+    /// Export > PDF… opens the same sheet.
+    func testPrintLayout() {
+        choose("File", "Print…")
+        let ready = app.buttons.matching(NSPredicate(format: "title == 'Continue to Print' AND enabled == true")).firstMatch
+        look(feel(), "print layout", sign: ready)
+    }
+
     func testTheOutline() {
         choose("View", "Outline")
         look(feel(), "outline", sign: app.radioButtons["Outline"])
@@ -108,6 +122,8 @@ final class FeelTests: XCTestCase {
         picture.name = "\(screen).png"
         picture.lifetime = .keepAlways
         add(picture)
+        print("LOOK: \(screen)")
+        print(app.debugDescription)
         continueAfterFailure = true
         feel.expect(feel.look(), line: line)
         continueAfterFailure = false

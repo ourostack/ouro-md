@@ -1,0 +1,28 @@
+name: Feel look (temporary)
+on:
+  push:
+    branches: [arimendelow/ouro-md-463-r58955]
+jobs:
+  look:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sed -i '' 's|.upToNextMinor(from: "1.26.0")|revision: "d8044832a88efd83df4ddfde618304ae07ec0e4c"|' Package.swift
+          grep -n ouro-ui-apple.git Package.swift
+      - run: ./scripts/fetch-packages.sh
+      - run: git diff Package.resolved
+      - run: ./make-app.sh
+      - run: ./scripts/run-feel-checks.sh
+      - if: always()
+        run: xcrun xcresulttool export attachments --path .build/feel/*.xcresult --output-path .build/feel/pictures
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: feel
+          path: |
+            .build/feel/feel.log
+            .build/feel/pictures
