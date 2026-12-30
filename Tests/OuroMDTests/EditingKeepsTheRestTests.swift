@@ -282,6 +282,19 @@ final class EditingKeepsTheRestTests: XCTestCase {
         }
     }
 
+    func testUndoTakesBackASpaceBeforeAQuoteOnItsOwn() async throws {
+        try await open("He said\"hi\" there\n\nend\n")
+        try await type("Q", after: "end")
+        try await Task.sleep(for: .milliseconds(1200))
+        let texts = ["He said \"hi\" there\n\nendQ\n", "He said\"hi\" there\n\nendQ\n", "He said\"hi\" there\n\nend\n"]
+        _ = try await web.callAsyncJavaScript("window.ouro.applyEdit(text)", arguments: ["text": texts[0]], contentWorld: .page)
+        for (step, index) in [("undo", 1), ("undo", 2), ("redo", 1), ("redo", 0)] {
+            _ = try await web.evaluateJavaScript("window.ouro.\(step)()")
+            let now = try await saved()
+            XCTAssertEqual(now, texts[index], "\(step) to \(index)")
+        }
+    }
+
     func testTheInvisibleMarkAWindowsAppPutsFirstStays() async throws {
         let text = "# Head\r\n\r\nbody\r\n\r\n|a|b|\r\n|-|-|\r\n|c|d|\r\n", mark = Data([0xEF, 0xBB, 0xBF])
         try (mark + Data(text.utf8)).write(to: file)
@@ -290,6 +303,11 @@ final class EditingKeepsTheRestTests: XCTestCase {
         try await type("X", after: "body")
         _ = try await saved()
         XCTAssertEqual(try Data(contentsOf: file), mark + Data(text.replacingOccurrences(of: "body", with: "bodyX").utf8))
+        // It's the document's, so it's there when the file is gone.
+        try FileManager.default.removeItem(at: file)
+        try await type("Y", after: "bodyX")
+        _ = try await saved()
+        XCTAssertEqual(try Data(contentsOf: file), mark + Data(text.replacingOccurrences(of: "body", with: "bodyXY").utf8))
         try DocumentIntentsFileText.write("closed\n", to: file)
         XCTAssertEqual(try Data(contentsOf: file), mark + Data("closed\r\n".utf8))
         try Data("plain\n".utf8).write(to: file)

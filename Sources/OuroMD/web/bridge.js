@@ -2084,8 +2084,10 @@
     versions = list.slice(first);
     version = versions.length - 1;
   }
+  // Once somebody edits the text again, what was undone can't be redone.
+  function dropUndoneVersions() { versions = versions.slice(0, version + 1); }
   // What's drawn, apart from the cursor and what it opens.
-  function pageNow() { return editingSurface().innerHTML.replace(/<wbr>|vditor-ir__node--expand/g, "").replace(/ +(?=")/g, ""); }
+  function pageNow() { return editingSurface().innerHTML.replace(/<wbr>| ?vditor-ir__node--expand/g, ""); }
   function shortFor(text) {
     for (var i = 0, sum = 0; i < text.length; i++) { sum = (sum * 31 + text.charCodeAt(i)) | 0; }
     return text.length + ":" + sum;
@@ -2094,7 +2096,7 @@
   function stepVersion(way) {
     if (!versions.length) { return false; }
     var now = editorText(), isUndo = way < 0;
-    fileText(now);
+    fileText(now, way);
     var next = versions[version + way];
     if (!isVersion(version, now) || !next || next.now !== now) { return false; }
     state.given = next.text;
@@ -2113,15 +2115,15 @@
     var was = pageNow(), stacks = vditor.vditor.undo[vditor.vditor.currentMode], isUndo = way === "undo";
     do { vditor.vditor.undo[way](vditor.vditor); } while ((isUndo ? stacks.undoStack.length > 1 : stacks.redoStack.length > 0) && pageNow() === was);
   }
-  function fileText(now) {
+  // `way` is -1 after an undo and 1 after a redo, which only go through the versions on that side.
+  function fileText(now, way) {
     var isSource = vditor.vditor.currentMode !== "ir";
     if (now === state.given) { return now; }
     // Undo and redo of an assistant's edit bring back the exact text there was.
     if (isVersion(version, now)) { return state.given; }
-    // The nearest one, because undo and redo go through them in turn.
     var nearest = -1;
     versions.forEach(function (one, i) {
-      if (one.now === now && (nearest < 0 || Math.abs(i - version) <= Math.abs(nearest - version))) { nearest = i; }
+      if (one.now === now && !((i - version) * way < 0) && (nearest < 0 || Math.abs(i - version) <= Math.abs(nearest - version))) { nearest = i; }
     });
     if (nearest >= 0) {
       version = nearest;
@@ -2169,6 +2171,7 @@
     el.addEventListener("paste", onTransfer, true);
     el.addEventListener("drop", onTransfer, true);
     el.addEventListener("input", plainSpaceBeforeWord, true);
+    el.addEventListener("input", dropUndoneVersions, true);
     el.addEventListener("mousedown", caretMoved, true);
     el.addEventListener("keydown", caretMoved, true);
     // Mute the text selection when focus leaves the editor for the sidebar /
@@ -4001,7 +4004,7 @@
         caretAtChange(root, changed);
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
-        if (versions.length) { fileText(editorText()); }   // so the next edit starts from the text this brought back
+        if (versions.length) { fileText(editorText(), -1); }   // so the next edit starts from the text this brought back
         setDirty(true);
         postCount(state.value);
       } catch (e) { /* ignore */ }
@@ -4017,7 +4020,7 @@
         var root = editingSurface();
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
-        if (versions.length) { fileText(editorText()); }   // so the next edit starts from the text this brought back
+        if (versions.length) { fileText(editorText(), 1); }   // so the next edit starts from the text this brought back
         setDirty(true);
         postCount(state.value);
       } catch (e) { /* ignore */ }

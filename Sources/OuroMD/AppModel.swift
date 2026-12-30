@@ -284,10 +284,19 @@ final class AppModel: ObservableObject {
 
     /// Some Windows apps start a UTF-8 file with an invisible mark, which Swift leaves out when it reads the text. A file
     /// that has it keeps it.
-    static func keepingOpeningMark(_ text: String, of file: URL) -> String {
-        guard !text.unicodeScalars.starts(with: ["\u{FEFF}"]), let handle = try? FileHandle(forReadingFrom: file) else { return text }
+    static func startsWithMark(_ file: URL) -> Bool? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
-        return (try? handle.read(upToCount: 3)) == Data([0xEF, 0xBB, 0xBF]) ? "\u{FEFF}" + text : text
+        return (try? handle.read(upToCount: 3)) == Data([0xEF, 0xBB, 0xBF])
+    }
+    static func marked(_ text: String, _ hasMark: Bool) -> String {
+        hasMark && !text.unicodeScalars.starts(with: ["\u{FEFF}"]) ? "\u{FEFF}" + text : text
+    }
+    /// The open document's own, which goes with it to a new name.
+    private var hasOpeningMark = false
+    private func noteOpeningMark() {
+        guard let currentURL else { hasOpeningMark = false; return }
+        hasOpeningMark = Self.startsWithMark(currentURL) ?? hasOpeningMark
     }
 
     static let mdTypes: [UTType] = {
@@ -510,6 +519,7 @@ final class AppModel: ObservableObject {
         pendingAnchorFragment = nil
         currentURL = nil
         lastLoadedContent = nil
+        noteOpeningMark()
         deletedOnDisk = false
         refreshDocumentTruth()
         pushMarkdown(Welcome.markdown)
@@ -524,6 +534,7 @@ final class AppModel: ObservableObject {
             self.pendingAnchorFragment = nil
             self.currentURL = nil
             self.lastLoadedContent = nil
+            self.noteOpeningMark()
             self.stopWatching()
             self.refreshDocumentTruth()
             self.pushMarkdown("")
@@ -633,6 +644,7 @@ final class AppModel: ObservableObject {
             self.pendingAnchorFragment = nil
             self.currentURL = url
             self.lastLoadedContent = text
+            self.noteOpeningMark()
             self.pushMarkdown(text)
             self.isDirty = false
             self.refreshDocumentTruth()
@@ -667,6 +679,7 @@ final class AppModel: ObservableObject {
         pendingAnchorFragment = nil
         currentURL = url
         lastLoadedContent = text
+        noteOpeningMark()
         pushMarkdown(text)
         isDirty = false
         refreshDocumentTruth()
@@ -919,7 +932,7 @@ final class AppModel: ObservableObject {
         completion: @escaping (Bool) -> Void
     ) {
         do {
-            try Self.keepingOpeningMark(markdown, of: target).write(to: target, atomically: true, encoding: .utf8)
+            try Self.marked(markdown, hasOpeningMark).write(to: target, atomically: true, encoding: .utf8)
             lastLoadedContent = markdown
             markSaveSucceeded(telemetrySource: telemetrySource, result: "written")
             completion(true)
@@ -1022,6 +1035,7 @@ final class AppModel: ObservableObject {
             confirmDeletionIfStillMissing(url)
             return
         }
+        noteOpeningMark()
         reconcileExternalContent(disk, url: url)
     }
 
@@ -1117,6 +1131,7 @@ final class AppModel: ObservableObject {
     func keepEdits() {
         // The version they were asked about is the new baseline, so it isn't raised again.
         lastLoadedContent = currentURL.flatMap(AppModel.readText(at:)) ?? lastLoadedContent
+        noteOpeningMark()
         resumeAutosave()
         captureTelemetry("ouro_md_document_external_conflict_resolved", properties: ["choice": .string("keep_edits")])
     }
@@ -1301,6 +1316,7 @@ final class AppModel: ObservableObject {
         // The page now holds the version on disk, so the next edit is a first edit again and autosaves.
         if diskContent != nil {
             lastLoadedContent = diskContent
+            noteOpeningMark()
             isDirty = false
         }
         pendingRecoverySource = diskContent != nil ? "disk" : (lastLoadedContent != nil ? "last_loaded" : "empty")

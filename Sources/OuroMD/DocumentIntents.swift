@@ -241,7 +241,7 @@ enum DocumentIntentsFileText {
         guard let original = String(data: data, encoding: .utf8) else {
             throw DocumentIntentError.needsOpenDocument(url.lastPathComponent)
         }
-        let text = AppModel.keepingOpeningMark(matchingLineEndings(markdown, of: original), of: file)
+        let text = AppModel.marked(matchingLineEndings(markdown, of: original), AppModel.startsWithMark(file) == true)
         do {
             try text.write(to: file, atomically: true, encoding: .utf8)
         } catch CocoaError.fileWriteNoPermission where DocumentAccess.isSandboxed {

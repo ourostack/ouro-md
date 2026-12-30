@@ -478,8 +478,8 @@
     // only punctuation. The numbers of a list don't, because an edit can change them.
     function wordsOf(lines, by, counts) {
       lines.forEach(function (line) {
-        var text = line.replace(/^([ \t>]*(?:[-*+][ \t]+)*)\d{1,9}(?=[.)][ \t])/, "$1"), marks = text.replace(LEAD, "").replace(/^[.)][ \t]+/, "").trim();
-        var isMarks = marks && !/[\p{L}\p{N}|\u0080-\uffff]/u.test(marks) && !/^(?:[-=*_ \t]+|[-*+]|`{3,}|~{3,}|\$\$|\\)$/.test(marks);
+        var text = line.replace(/^([ \t>]*(?:[-*+][ \t]+)*)\d{1,9}(?=[.)][ \t])/, "$1"), marks = text.replace(LEAD, "").replace(/^[.)][ \t]+/, "").replace(/[\\ \t]+$/, "");
+        var isMarks = marks && !/[\p{L}\p{N}|\u{80}-\u{10ffff}]/u.test(marks) && !/^(?:[-=*_ \t]+|[-*+]|`{3,}|~{3,}|\$\$)$/.test(marks);
         (isMarks ? [marks] : text.match(/[\p{L}\p{N}]+|[^\p{L}\p{N}\s\u200b\x00-\x7f]/gu) || []).forEach(function (word) {
           word = word.toLowerCase();
           counts.set(word, (counts.get(word) || 0) + by);

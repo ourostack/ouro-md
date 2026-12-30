@@ -326,6 +326,15 @@ test("addresses stay above indented code when its first line is edited", () => {
   assert.equal(create(file, file, same)(top + code.replace("code", "codeQ") + "\n" + list), file.replace("code", "codeQ"));
 });
 
+test("punctuation or emoji added to a line of them changes only that line", () => {
+  for (const line of ["???", "🙂", "- ???", "> 🙂", "- 🙂 🎉", "..."]) {
+    for (const end of ["\\", "  "]) {
+      const file = `${line}${end}\n${/^[->]/.test(line) ? "  " : ""}bb\n\ncc  \ndd\n\n|a|b|\n|-|-|\n|c|d|\n`;
+      for (const more of ["!", "🙃", "Q"]) { assert.equal(edit(file, line, line + more), file.replace(line, line + more), JSON.stringify([file, more])); }
+    }
+  }
+});
+
 test("a second copy of an address or footnote is saved", () => {
   for (const line of ["[1]: https://e.com", "[^1]: one"]) {
     for (const copy of [line, line + "x"]) {
