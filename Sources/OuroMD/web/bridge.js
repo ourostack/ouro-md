@@ -348,8 +348,10 @@
   var lastRead = null;
   var savedAhead = null;
   var typedSinceRead = false;
-  // Vditor's timer is set to report an edit.
+  // Vditor's timer is set to report an edit. `dueText` is what it would have said, once that text is loaded afresh.
   var reportDue = false;
+  var dueText = null;
+  var loading = false;
   function setDirty(d) {
     if (d === dirty && !typing) { return; }
     typing = false;
@@ -383,7 +385,7 @@
   // timer to report every edit, so count the edit when the timer is set. Its setValue sets the timer too, and reports
   // nothing. (Source mode reports at once.)
   function countEditsVditorMakes() {
-    var ir = vditor.vditor.ir, timer = ir.processTimeoutId, loading = false;
+    var ir = vditor.vditor.ir, timer = ir.processTimeoutId;
     var setValue = vditor.setValue;
     vditor.setValue = function () {
       loading = true;
@@ -397,21 +399,30 @@
       get: function () { return timer; },
       set: function (id) {
         timer = id;
-        reportDue = !!id && !loading;
+        if (loading) { return; }
+        reportDue = !!id;
+        dueText = null;
         if (reportDue) { countEdit(); }
       }
     });
   }
 
-  // The editor before this one was replaced with a report still due. Autosave waits for it, and it's what notices that a
-  // save wrote the normal view's version of undone edits. The timer goes where Vditor's own would, so typing restarts it.
-  function takeOverReport() {
+  // Makes a report that loading the text afresh, in this editor or a new one, would have dropped. Autosave waits for it, and it's what notices that a save wrote the normal view's
+  // version of undone edits. The timer goes where Vditor's own would, so typing replaces it.
+  function reportWhatWasDue() {
     if (!reportDue) { return; }
     var inner = vditor.vditor;
-    inner[inner.currentMode].processTimeoutId = setTimeout(function () {
-      if (inner.currentMode === "ir") { restoreTableCellSpaces(); }
-      inner.options.input(vditor.getValue());
+    var id = setTimeout(function () {
+      if (inner.currentMode === "ir") {
+        restoreTableCellSpaces();
+        // Loaded afresh, the text can lose an empty line or a space at a line's end. A save since then has that version.
+        if (vditor.getValue() === savedAhead) { savedAhead = dueText; }
+      }
+      inner.options.input(dueText);
     }, inner.options.undoDelay);
+    loading = true;
+    inner[inner.currentMode].processTimeoutId = id;
+    loading = false;
   }
 
   function postTyping() {
@@ -2097,8 +2108,8 @@
         installPasteCaretReveal();
         installEditorQOL();
         installWritingToolsGuard();
-        takeOverReport();   // before edits are counted, because this isn't one
         countEditsVditorMakes();
+        reportWhatWasDue();
         keepSelectionAtFirstKey();
         installPasteHighlight();
         changeMarks.update();
@@ -2399,10 +2410,11 @@
     if (vditor) {
       if (ready) { try { placeToKeep = currentPlace(); } catch (e) { placeToKeep = null; } }
       try {
-        // Destroying an editor leaves its timer running. The new editor makes the report instead; see `takeOverReport`.
-        var old = vditor.vditor;
-        clearTimeout(old[old.currentMode].processTimeoutId);
+        // Destroying the editor wouldn't stop its timer. The new one makes the report instead.
+        var inner = vditor.vditor;
+        clearTimeout(inner[inner.currentMode].processTimeoutId);
         var text = currentText();
+        if (reportDue && dueText === null) { dueText = vditor.getValue(); }
         // Undone edits may have been saved in the normal view's version meanwhile, so have the file written again.
         var saved = text === state.given && text !== state.value;
         state.value = state.given = text;
@@ -4683,7 +4695,16 @@
       if (vditor && ready && modeFlipped && document.querySelector(".language-mermaid")) {
         var scroller = pageScroller();
         var prevY = scroller ? scroller.scrollTop : window.scrollY;
+        var due = reportDue, ahead = savedAhead;
+        if (due) {
+          restoreTableCellSpaces();
+          state.value = vditor.getValue();   // it has words `input` hasn't heard of yet
+          if (dueText === null) { dueText = state.value; }
+        }
         vditor.setValue(state.value, true);
+        reportDue = due;
+        savedAhead = ahead;
+        reportWhatWasDue();
         queueTableScrollReset();
         schedulePostRender();
         var restore = function () {
