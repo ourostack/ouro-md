@@ -45,7 +45,7 @@ jobs:
         run: python3 -I scripts/app-store-upload-due.py
 
   package:
-    name: Package for the Mac App Store
+    name: Package for the Mac App Store ${{ needs.ready.outputs.version }}
     needs: ready
     if: needs.ready.outputs.go == 'true'
     concurrency: { group: app-store-upload, queue: max }
@@ -167,7 +167,7 @@ jobs:
         if: ${{ !env.VERSION }}
         run: ./scripts/package-app-store.sh --validate
 
-      # The script above reads this step's result to know that the version was uploaded.
+      # The script above reads this step's result, and the version in this job's name, to know what was uploaded.
       - name: Package, validate and upload
         if: env.VERSION
         run: ./scripts/package-app-store.sh --upload

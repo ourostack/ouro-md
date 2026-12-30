@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 STATUS = "App Store upload"
+PACKAGE = "Package for the Mac App Store"
 UPLOADS = "Package, validate and upload"
 WORKFLOWS = {"Release": "release.yml", "CI": "ci.yml"}
 MISSING = "hasn't reached the App Store"
@@ -53,7 +54,7 @@ class Repository:
     def record(self, commit, state, url, description):
         self.api(f"statuses/{commit}", "-f", f"state={state}", "-f", f"context={STATUS}", "-f", f"target_url={url}", "-f", f"description={description}")
 
-    def upload(self, commit):
+    def upload(self, version, commit):
         """How far this version's upload got: "none", "uploaded", "running", "stuck" or "failed", the run that says so, and if success is recorded."""
         statuses = [s for s in self.api(f"commits/{commit}/statuses?per_page=100") if s["context"] == STATUS]
         for status in statuses:
@@ -65,7 +66,9 @@ class Repository:
             # The run is read before its jobs, so one that has ended has all its steps.
             started = self.api(f"actions/runs/{number}")
             jobs = self.api(f"actions/runs/{number}/jobs?filter=all&per_page=100")["jobs"]
-            if any(step["name"] == UPLOADS and step["conclusion"] == "success" for job in jobs for step in job.get("steps", [])):
+            # Re-running all of a run can pick a newer version, so the job's name says which one each attempt uploaded.
+            if any(step["name"] == UPLOADS and step["conclusion"] == "success"
+                   for job in jobs if job["name"] == f"{PACKAGE} {name(version)}" for step in job.get("steps", [])):
                 return "uploaded", url, False
             # Seen from the run itself, "running" is somebody re-running it.
             if started["status"] != "completed" and number != self.env["GITHUB_RUN_ID"]:
@@ -109,7 +112,7 @@ def run(gh, refs, env):
     repository = Repository(gh, env)
     uploaded, waiting, missing, said = None, [], {}, []
     for version, commit in versions(refs):
-        state, url, recorded = repository.upload(commit)
+        state, url, recorded = repository.upload(version, commit)
         if state == "uploaded":
             uploaded = version
             said.append(f"{name(version)} is in App Store Connect.")
@@ -154,7 +157,7 @@ def still_due(gh, refs, env):
     """Asked on the billed machine: it can have been waited for a long time, and "Re-run failed jobs" starts there without asking run()."""
     repository = Repository(gh, env)
     for version, commit in versions(refs):
-        state = repository.upload(commit)[0]
+        state = repository.upload(version, commit)[0]
         if state in ("uploaded", "running", "stuck"):
             raise SystemExit(f"::error::{name(version)} is {'already in' if state == 'uploaded' else 'on its way to'} App Store Connect, so {env['VERSION']} isn't built.")
         if name(version) == env["VERSION"]:
@@ -224,7 +227,9 @@ def selftest():
             number, _, jobs = path.removeprefix("actions/runs/").partition("/")
             if jobs:
                 assert "filter=all" in jobs, "an earlier attempt can have uploaded it"
-                return json.dumps({"jobs": [{"steps": [{"name": UPLOADS, "conclusion": self.runs[number]["step"]}]}, {}]})
+                run = self.runs[number]
+                return json.dumps({"jobs": [{"name": f"{PACKAGE} {version}", "steps": [{"name": UPLOADS, "conclusion": step}]}
+                                            for version, step in [(run["version"], run["step"]), *run["earlier"]]] + [{"name": "Another"}]})
             result = self.runs[number]["result"] if number in self.runs else self.ends[tuple(number.split("-"))]
             began = datetime.now(timezone.utc) - timedelta(minutes=self.runs.get(number, {}).get("age", 0))
             return json.dumps({"status": "queued" if result == "running" else "completed", "conclusion": result, "run_started_at": began.strftime("%Y-%m-%dT%H:%M:%SZ")})
@@ -241,7 +246,9 @@ def selftest():
                 self.runs[self.number]["result"] = "running"
             self.outputs, self.said = run(self, self.refs, self.env(self.number, **({"GITHUB_RUN_ATTEMPT": "2"} if again else {}), **more))
             if self.outputs.get("version"):
-                self.runs[self.number] = {"result": "running", "step": None}
+                last = self.runs.get(self.number)
+                self.runs[self.number] = {"result": "running", "version": self.outputs["version"], "step": None,
+                                          "earlier": [(last["version"], last["step"]), *last["earlier"]] if last else []}
                 assert self.outputs["commit"] == self.outputs["version"][-1] * 40, "the commit that was tagged and passed is the one uploaded"
             return self.outputs.get("version")
 
@@ -331,6 +338,33 @@ def selftest():
     g.ends_with("failure")
     assert g.start() is None, "and what stopped it isn't billed again for an older one"
 
+    for step in ("failure", "success"):
+        g = GitHub().tag(2)
+        g.start()
+        older = g.number
+        g.ends_with("success", result="failure")
+        g.tag(3)
+        assert g.start() == "0.9.3"
+        g.ends_with("failure")
+        g.start()
+        assert g.open() == ["0.9.3"]
+        assert g.start(again=older) == "0.9.3" and g.allowed("0.9.3", older), "a run that uploaded an older version can be re-run for a newer one"
+        g.ends_with(step)
+        g.start()
+        assert (g.statuses["3" * 40][0]["state"] == "success") == (step == "success"), "and what it uploaded before doesn't count for the newer one"
+        assert g.open() == ([] if step == "success" else ["0.9.3"])
+
+    g = GitHub().tag(2)
+    g.start()
+    g.ends_with("failure")
+    g.start()
+    assert g.open() == ["0.9.2"]
+    g.tag(3)
+    assert g.start() == "0.9.3"
+    g.ends_with("success")
+    g.start()
+    assert not g.open(), "a newer version's upload closes the issue of one that never got there"
+
     g, waiting = GitHub(), []
     for n in range(2, 6):
         g.tag(n)
@@ -353,6 +387,7 @@ def selftest():
                        (ready, "    concurrency: { group: app-store-upload-decision, queue: max }\n"),
                        (ready, "    permissions: { contents: read, actions: read, statuses: write, issues: write }\n"),
                        (package, "    if: needs.ready.outputs.go == 'true'\n    concurrency: { group: app-store-upload, queue: max }\n"),
+                       (package, f"    name: {PACKAGE} ${{{{ needs.ready.outputs.version }}}}\n"),
                        (package, "      VERSION: ${{ needs.ready.outputs.version }}"),
                        (package, "          ref: ${{ needs.ready.outputs.commit }}\n"),
                        (package, f"      - name: {UPLOADS}\n        if: env.VERSION\n        run: ./scripts/package-app-store.sh --upload\n"),

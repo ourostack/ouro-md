@@ -94,8 +94,8 @@ A rejection, or anything else Apple refuses, opens an `app-review` issue here th
 **What's New** comes from `version.whatsNew` in `distribution/app-store/listing.json` when `versionString` beside it is
 the version being sent, and otherwise reads "Fixes and improvements." Screenshots and the rest of the listing carry over from the last version.
 
-**To retry a failed upload,** run Actions → **App Store upload** on `main` with `upload` ticked. Without it, the run only
-validates. Apple refuses the same version twice.
+**To retry a failed upload,** run Actions → **App Store upload** on `main` with `upload` ticked. It takes the newest
+version that is published and passed CI. Without it, the run only validates. Apple refuses the same version twice.
 
 **App Store upload** reads these repository secrets:
 
