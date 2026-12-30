@@ -2049,6 +2049,12 @@
     return null;
   }
 
+  // Where a place is drawn. A closed code block's own text can still have a size, so its height doesn't say it's hidden.
+  function drawnSpot(node, offset) {
+    var el = node.nodeType === 1 ? node : node.parentElement, own = el.closest(".vditor-ir__marker--pre");
+    return (own && !own.closest(".vditor-ir__node--expand") && spotInOtherCopy(node, offset)) || { node: node, offset: offset };
+  }
+
   function offsetInPieces(all, node, offset) {
     var el = node.nodeType === 1 ? node : node.parentElement, spot = el.closest(".vditor-ir__preview") && spotInOtherCopy(node, offset);
     if (spot) { node = spot.node; offset = spot.offset; }
@@ -2118,6 +2124,9 @@
 
   // Where the letter beside a place is drawn. WebKit gives a cursor on an empty line no size.
   function lineRect(root, node, offset) {
+    var drawnAt = drawnSpot(node, offset);
+    node = drawnAt.node;
+    offset = drawnAt.offset;
     var letter = document.createRange(), sides = [[offset - 1, offset], [offset, offset + 1]];
     if (node.nodeType === 3) {
       for (var i = 0; i < 2; i++) {
@@ -2127,8 +2136,6 @@
         var drawn = letter.getBoundingClientRect();
         if (drawn.height) { return drawn; }
       }
-      var shown = node.parentElement.closest(".vditor-ir__marker--pre") && spotInOtherCopy(node, offset);
-      if (shown) { return lineRect(root, shown.node, shown.offset); }
     }
     for (var el = node.nodeType === 1 ? node : node.parentElement; el && el !== root; el = el.parentElement) {
       var rect = el.getBoundingClientRect();
@@ -2139,11 +2146,7 @@
 
   // Vditor gives a code block taller than the window its own scrolling, so bring the line into view in there first.
   function scrollCodeTo(root, line, top) {
-    var el = line.node.nodeType === 1 ? line.node : line.node.parentElement, code = el.closest("pre > code");
-    if (code && !code.offsetHeight) {
-      var spot = spotInOtherCopy(line.node, line.offset);
-      code = spot && spot.node.parentElement.closest("pre > code");
-    }
+    var node = drawnSpot(line.node, line.offset).node, code = (node.nodeType === 1 ? node : node.parentElement).closest("pre > code");
     if (!code || code.scrollHeight <= code.clientHeight + 1) { return; }
     var rect = lineRect(root, line.node, line.offset), box = code.getBoundingClientRect();
     if (!rect || (rect.top >= box.top && rect.bottom <= box.bottom)) { return; }
