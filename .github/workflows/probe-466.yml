@@ -1,0 +1,54 @@
+name: probe 466
+on:
+  push:
+    branches: ["probe/466-*"]
+permissions: {}
+jobs:
+  see:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["0.9.215", "0.9.217"]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Install ${{ matrix.version }} from its DMG
+        run: |
+          curl -fsSL --retry 5 -o a.dmg https://github.com/ourostack/ouro-md/releases/download/v${{ matrix.version }}/Ouro-MD-${{ matrix.version }}.dmg
+          hdiutil attach -nobrowse -mountpoint /tmp/m a.dmg >/dev/null
+          cp -R "/tmp/m/Ouro MD.app" /Applications/
+      - name: Try it
+        run: |
+          cat > drive.sh <<'PROBE'
+          set -u
+          mkdir -p out; APP="/Applications/Ouro MD.app"
+          ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist"; }
+          echo "installed version $(ver) on macOS $(sw_vers -productVersion)"
+          system_profiler SPDisplaysDataType | grep -i resolution
+          mkdir -p ~/Documents/probe; DOC=~/Documents/probe/tasks.md
+          { echo '# Tasks'; echo; echo '- [ ] open task'; echo '- [x] done task'; echo '  - [ ] nested task'; echo '- plain bullet'; echo; echo '1. [ ] numbered task'; echo '2. plain number'; echo; for i in $(seq 1 60); do echo "Paragraph $i with a few words in it."; echo; done; } > "$DOC"
+          as() { osascript -e "$1" 2>&1; }
+          se() { as "tell application \"System Events\" to tell (first process whose bundle identifier is \"$BID\") to $1"; }
+          BID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")
+          open -a "$APP" "$DOC"; sleep 15
+          echo "running copy: $(ps axo command | grep '[O]uro MD.app/Contents/MacOS' | head -2)"
+          screencapture -x out/01-open.png
+          echo "windows: $(se 'get {name, position, size} of windows')"
+          echo "file menu: $(se 'get name of menu items of menu 1 of menu bar item "File" of menu bar 1')"
+          echo "export menu: $(se 'get name of menu items of menu 1 of menu item "Export" of menu 1 of menu bar item "File" of menu bar 1')"
+          echo "dock: $(as 'tell application "System Events" to tell process "Dock" to get {position, size} of list 1')"
+          se 'set frontmost to true'
+          se 'click menu item "Print…" of menu 1 of menu bar item "File" of menu bar 1'; sleep 6
+          screencapture -x out/02-print.png
+          echo "sheet: $(se 'get {position, size} of sheets of window 1')"
+          echo "sheet elements:"; se 'get entire contents of sheet 1 of window 1' | tr ',' '\n' | head -150
+          as 'tell application "System Events" to key code 53'; sleep 3
+          echo "sheets after Escape: $(se 'count sheets of window 1')"
+          screencapture -x out/03-escape.png
+          echo "windows: $(se 'get {name, position, size} of windows')"
+          echo "version at end $(ver)"
+          PROBE
+          bash drive.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "out-${{ matrix.version }}", path: out}
