@@ -588,6 +588,8 @@
       var needs = Math.max.apply(null, [0].concat(Array.prototype.map.call(formula.querySelectorAll(".base"), function (part) {
         return part.getBoundingClientRect().width;
       })));
+      // One on a line of its own never breaks at all.
+      if (formula.closest(".katex-display")) { needs = Math.max(needs, formula.scrollWidth); }
       return { node: formula, needs: needs, size: parseFloat(getComputedStyle(formula).fontSize),
         room: column.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
     });
