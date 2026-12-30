@@ -194,10 +194,10 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(list), ["Boat", "Colour", "Swift", "Green", "* one", "* two"])
     }
 
-    func testLeadingTabOutsideATableStillPastesAsABlock() async throws {
+    func testLeadingTabOutsideATablePastesAsIndentedCode() async throws {
         for text in ["\tone", "\tone\n\ttwo"] {
             let pasted = try await paste(text, in: "Before", at: "Before", after: 6)
-            XCTAssertEqual(pasted, "Before\n\n" + text.replacingOccurrences(of: "\t", with: ""))
+            XCTAssertEqual(pasted, "Before\n\n" + text)
         }
     }
 
