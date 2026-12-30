@@ -46,7 +46,7 @@ final class MathParagraphTests: XCTestCase {
             ["First", "$$x$$ is one", "mid", "end"],
             ["First", "mid", "$$x$$ is one"]
         ] {
-            let result = try await web.callAsyncJavaScript("""
+            let found = try await web.callAsyncJavaScript("""
             window.ouro.setValue(markdown);
             await new Promise(done => setTimeout(done, 300));
             const page = document.querySelector('.vditor-ir .vditor-reset');
@@ -56,7 +56,7 @@ final class MathParagraphTests: XCTestCase {
               errors: page.querySelectorAll('.vditor-reset--error').length
             };
             """, arguments: ["markdown": lines.joined(separator: "\n\n") + "\n"], contentWorld: .page) as? [String: Any]
-            let result = try XCTUnwrap(result)
+            let result = try XCTUnwrap(found)
             let paragraphs = try XCTUnwrap(result["paragraphs"] as? [String])
             XCTAssertEqual(paragraphs.count, lines.count, "\(lines)")
             for (paragraph, line) in zip(paragraphs, lines) {
