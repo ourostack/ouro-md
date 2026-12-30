@@ -207,6 +207,14 @@ final class TypingCountsAtOnceTests: XCTestCase {
         """)
     }
 
+    private func reload(_ markdown: String, showing words: String) async throws {
+        try markdown.write(to: file, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+        for _ in 0..<200 where try await text().contains(words) == false {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     private func saveAndCheckItStaysSaved(_ words: String) async throws {
         model.save()
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
@@ -248,6 +256,38 @@ final class TypingCountsAtOnceTests: XCTestCase {
         try await saveAndCheckItStaysSaved("New words.")
     }
 
+    /// A new editor drops the space at a line's end, so what it says of the page isn't quite what was saved.
+    func testRebuildingTheEditorAfterASaveWithASpaceAtALinesEndDoesNotMarkTheDocumentEdited() async throws {
+        try await reload("The first line.\n\nThe last line.\n", showing: "The last line.")
+        try await reportSlowly()
+        try await type(" New words. ")
+        model.save()
+        try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        for _ in 1...2 {
+            _ = try await web.evaluateJavaScript("window.oldEditor = window.__ouroEditor; 1")
+            model.toggleOutline()
+            try await waitForTheNewEditor()
+            try await letEveryReportArrive()
+            XCTAssertFalse(model.isDirty, "every word is saved, so the document isn't edited")
+        }
+    }
+
+    /// A diagram is drawn again in the new colours, which loads the page's text afresh.
+    func testChangingBetweenLightAndDarkKeepsWordsJustTyped() async throws {
+        try await reload("The first line.\n\n```mermaid\ngraph TD; A-->B;\n```\n", showing: "graph TD")
+        model.autoSaveEnabled = true
+        try await reportSlowly()
+        try await type(" New words.")
+        _ = try await web.evaluateJavaScript("""
+        for (const theme of ['classic', 'dark']) { window.ouro.setTheme(theme, '', 'github', '#808080'); }
+        1
+        """)
+        let page = try await text()
+        XCTAssertTrue(page.contains("New words."), page)
+        try await wait("autosave") { (try? self.saved())?.contains("New words.") == true }
+        try await wait("the edit to be settled") { !self.model.isDirty }
+    }
+
     func testWordsTypedJustBeforeTheEditorIsRebuiltAreAutosaved() async throws {
         model.autoSaveEnabled = true
         try await reportSlowly()
@@ -272,11 +312,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
     /// The normal view writes the document without the spaces in front of a line. Source mode shows them again.
     func testSpacesASaveLeftOutAreWrittenAgainAfterAQuickSwitchToSourceMode() async throws {
         let original = "The first line.\n\n  A line with spaces in front.\n"
-        try original.write(to: file, atomically: true, encoding: .utf8)
-        model.reconcileExternalChangeForTesting()
-        for _ in 0..<200 where try await text().contains("spaces in front") == false {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try await reload(original, showing: "spaces in front")
         try await reportSlowly()
         try await type("x")
         _ = try await web.evaluateJavaScript("document.execCommand('delete'); 1")
