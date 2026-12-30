@@ -1,7 +1,7 @@
 name: Feel look (temporary)
 on:
   push:
-    branches: [arimendelow/ouro-md-463-r58955]
+    branches: [probe/463-sheet]
 jobs:
   look:
     runs-on: macos-26
@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: |
-          sed -i '' 's|.upToNextMinor(from: "1.26.0")|revision: "d8044832a88efd83df4ddfde618304ae07ec0e4c"|' Package.swift
+          sed -i '' 's|.upToNextMinor(from: "1.27.0")|revision: "1c63717647f44d753f116b5d0669d2c17b99e00c"|' Package.swift
           grep -n ouro-ui-apple.git Package.swift
       - run: ./scripts/fetch-packages.sh
       - run: git diff Package.resolved
