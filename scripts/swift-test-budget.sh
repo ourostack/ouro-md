@@ -39,11 +39,14 @@ echo "$*" >> "$STUB_XCRUN_CALLS"
 [[ "$LLVM_PROFILE_FILE" == *ouro-test-budget-retry* ]] || exit 65
 test="${3#*/}"
 [[ "${STUB_RETRY_RESULT:-passed}" != crash ]] || exit 134
+result="${STUB_RETRY_RESULT:-passed}"
+[[ "$test" != "${STUB_SKIP_TEST:-}" ]] || result=skipped
 seconds="${STUB_RETRY_SECONDS:-2.000}"
 # testSlowAlone is genuinely slow: it is over budget on its own too.
 [[ "$test" != testSlowAlone ]] || seconds=30.000
-echo "Test Case '-[OuroMDTests.PrintTests ${test}]' ${STUB_RETRY_RESULT:-passed} (${seconds} seconds)."
-[[ "${STUB_RETRY_RESULT:-passed}" == passed ]]
+echo "Test Case '-[OuroMDTests.PrintTests ${test}]' ${result} (${seconds} seconds)."
+[[ "$result" != failed ]] || exit 1
+exit "${STUB_RETRY_STATUS:-0}"
 STUB
   chmod +x "$work/bin/swift" "$work/bin/xcrun"
   failures=0
@@ -72,6 +75,10 @@ STUB
   expect slow-again-on-retry 3 1 "budget exceeded" "" STUB_RETRY_SECONDS=25.000
   expect retry-fails 3 1 "budget exceeded" "" STUB_RETRY_RESULT=failed
   expect retry-crashes-without-a-result 3 1 "on its own: did not pass" "" STUB_RETRY_RESULT=crash
+  expect retry-skipped 0 1 "isolated retry was skipped" "budget exceeded" STUB_RETRY_RESULT=skipped GITHUB_ACTIONS=true
+  expect skipped-retry-fails 3 1 "budget exceeded" "" STUB_RETRY_RESULT=skipped STUB_RETRY_STATUS=1
+  expect passed-retry-crashes 3 1 "budget exceeded" "" STUB_RETRY_STATUS=134
+  expect skipped-and-real-slowdown 3 2 "testSlowAlone] (on its own: 30.000)" "testStalls] (on its own" STUB_SKIP_TEST=testStalls STUB_ALSO_SLOW=testSlowAlone
   expect stall-and-real-slowdown 3 2 "testSlowAlone] (on its own: 30.000)" "testStalls] (on its own" STUB_ALSO_SLOW=testSlowAlone
   expect too-many-over-budget-is-not-a-stall 3 0 "budget exceeded" "isolated retry" STUB_ALSO_SLOW="testB testC"
   expect retry-disabled 3 0 "budget exceeded" "" OURO_TEST_STALL_RETRY=0
