@@ -171,7 +171,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
         for (text, inserted) in [("    one", "one"), ("    one\n    two", "one<br />two"), ("  \tone", "one"),
                                  ("one\n\n    two", "one<br />two"), ("one\n\n \n\ttwo", "one<br />two"),
                                  ("\t\n\tone", "one"), ("  \n    one", "one"),
-                                 ("    if x:\n        # go", "if x:<br /># go"), ("  if x:\n    # go", "if x:<br /># go")] {
+                                 ("    if x:\n        # go", "if x:<br /># go"), ("  if x:\n    # go", "if x:<br /># go"),
+                                 ("\tif x:\n        # go", "if x:<br /># go")] {
             for (target, index) in [("Green", 3), ("Colour", 1)] {
                 let pasted = try await paste(text, in: table, at: target)
                 var expected = ["Boat", "Colour", "Swift", "Green"]
