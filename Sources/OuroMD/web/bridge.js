@@ -3659,10 +3659,11 @@
   // hold, such as a list, code or rows from a spreadsheet, which Vditor puts below the table.
   function linesForCell(text, html) {
     // TextEdit ends a line inside a paragraph with U+2028.
-    var lute = vditor.vditor.lute, plain = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^(?:[^\S\n]*\n)+|\s+$/g, "");
+    var lute = vditor.vditor.lute, typed = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^\n+|\s+$/g, "");
+    var plain = typed.replace(/^(?:[^\S\n]*\n)+/, "");
     // A paragraph that starts with a tab or four spaces is code in Markdown, which a cell can't hold.
-    var indented = /^(?: {0,3}\t| {4})/.test(plain);
-    if (!indented && !/\n/.test(plain)) { return null; }
+    var codeIndent = /^(?: {0,3}\t| {4})[ \t]*/, indented = codeIndent.test(plain);
+    if (!indented && !/\n/.test(typed)) { return null; }
     if (html) {
       var body = new DOMParser().parseFromString(html, "text/html").body;
       if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
@@ -3671,15 +3672,19 @@
       plain = lute.HTML2Md(html.replace(/<span[^>]*>[ \t]+<\/span>/g, " ").replace(/[\u2028\u2029]/g, "<br>")).trim();
       if (!indented && !/\n/.test(plain)) { return null; }
     }
-    // Each of its lines loses the same indent, so a list or a code fence among them still shows.
-    var indent = null;
+    // Each of its lines loses the same indent, so a list or a code fence among them still shows. One indented deeper
+    // shows only without any indent. A heading there is more likely a comment in a script.
+    var indent = null, flat = [];
     plain = plain.split("\n").map(function (line) {
-      if (!/\S/.test(line)) { indent = null; return line; }
-      if (indent === null) { indent = /^[ \t]*/.exec(line)[0]; }
+      if (!/\S/.test(line)) { indent = null; flat.push(line); return line; }
+      if (indent === null) { indent = (codeIndent.exec(line) || [""])[0]; }
+      flat.push(indent ? line.replace(/^[ \t]+/, "") : line);
       if (!indent) { return line; }
       return line.startsWith(indent) ? line.slice(indent.length) : line.replace(/^[ \t]+/, "");
     }).join("\n");
-    if (!blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
+    flat = flat.join("\n");
+    var only = function (tags, markdown) { return blocksOf(lute.Md2VditorIRDOM(markdown)).every(function (block) { return tags.test(block.tagName); }); };
+    if (!only(/^P$/, plain) || (flat !== plain && !only(/^(P|H[1-6])$/, flat))) { return null; }
     // Code ends at as many backticks as it began with, in the same paragraph. On one line, one that isn't code could pair with the next.
     var code = /(`+)(?!`)(?:(?!\n[^\S\n]*\n)[\s\S])*?[^`]\1(?!`)|`+/g;
     if (/\\`/.test(plain) || (plain.match(code) || []).some(function (run) { return /^`+$/.test(run); })) { return null; }
