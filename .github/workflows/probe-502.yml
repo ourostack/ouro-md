@@ -1,0 +1,39 @@
+name: Probe, see 502
+# Throwaway, for #502: real drags in a released copy and in this branch's build. Never merged.
+on:
+  push:
+    branches: [probe/see-502]
+permissions:
+  contents: read
+jobs:
+  see:
+    name: ${{ matrix.v }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        v: ['0.9.218', 'branch']
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+      OURO_MD_ALLOW_UNCONFIGURED_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Get the app
+        run: |
+          sw_vers; v=${{ matrix.v }}; mkdir -p "$RUNNER_TEMP/pictures"
+          if [[ $v == branch ]]; then
+            ./scripts/fetch-packages.sh; ./make-app.sh; ditto OuroMD.app "/Applications/Ouro MD.app"
+          else
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/app.dmg" "https://github.com/ourostack/ouro-md/releases/download/v$v/Ouro-MD-$v.dmg"
+            hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/vol" "$RUNNER_TEMP/app.dmg" >/dev/null
+            ditto "$RUNNER_TEMP/vol/Ouro MD.app" "/Applications/Ouro MD.app"
+          fi
+          for t in ax hand; do swiftc -o "$RUNNER_TEMP/$t" .github/probe/$t.swift; done
+      - name: Try it
+        run: bash .github/probe/see502.sh ${{ matrix.v }} 2>&1 | tee "$RUNNER_TEMP/pictures/log.txt"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: seen-${{ matrix.v }}
+          path: ${{ runner.temp }}/pictures/*
