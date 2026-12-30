@@ -41,8 +41,8 @@ protocol EditorBridge: AnyObject {
     func insertText(_ text: String)
     func copyAs(_ mode: String)
     func setDocBase(_ directory: String?)
-    /// `markdown` is the text that was read from the editor and written, or nil when the file's own bytes were copied.
-    func markSaved(_ markdown: String?)
+    /// `markdown` is the text that was read from the editor and written.
+    func markSaved(_ markdown: String)
     func undo()
     func redo()
     func focusEditor()
@@ -917,7 +917,8 @@ final class AppModel: ObservableObject {
         do {
             try markdown.write(to: target, atomically: true, encoding: .utf8)
             lastLoadedContent = markdown
-            markSaveSucceeded(readAs: read, telemetrySource: telemetrySource, result: "written")
+            bridge?.markSaved(read)
+            markSaveSucceeded(telemetrySource: telemetrySource, result: "written")
             completion(true)
         } catch {
             if telemetrySource == "autosave" {
@@ -953,7 +954,8 @@ final class AppModel: ObservableObject {
                 try data.write(to: target, options: .atomic)
             }
             lastLoadedContent = AppModel.readText(at: target) ?? lastLoadedContent
-            markSaveSucceeded(readAs: nil, telemetrySource: telemetrySource, result: "written")
+            // The editor had nothing unsaved, so it isn't told: an edit it makes from here on isn't in the copy.
+            markSaveSucceeded(telemetrySource: telemetrySource, result: "written")
             completion(true)
         } catch {
             presentError("Could not save \(destinationURL.lastPathComponent)", error)
@@ -965,8 +967,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func markSaveSucceeded(readAs markdown: String?, telemetrySource: String, result: String) {
-        bridge?.markSaved(markdown)
+    private func markSaveSucceeded(telemetrySource: String, result: String) {
         isDirty = false
         startWatching()
         refreshDocumentTruth()

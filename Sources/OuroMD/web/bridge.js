@@ -346,7 +346,7 @@
   var typing = false;
   var lastRead = null;
   var savedAhead = null;
-  // What has changed since the text was last read: "typed" if Vditor will still report it, "edited" if it won't.
+  // What has changed since the text was last read: "typed" if Vditor is still to report it, else "edited".
   var changedSinceRead = "";
   function setDirty(d) {
     if (d === dirty && !typing) { return; }
@@ -1953,6 +1953,7 @@
       },
       input: function (value) {
         state.value = value;
+        if (changedSinceRead) { changedSinceRead = "edited"; }
         invalidateReferenceLinkCache();
         cancelAnchorRequests();
         // The same words as the last save's are no edit, though Vditor set its timer again after that save.
@@ -4029,7 +4030,7 @@
     // `saved` is the text the app read and wrote.
     markSaved: function (saved) {
       // Half an emoji comes back from the app as a replacement character.
-      var holdsLastRead = saved == null || (lastRead || "").replace(/\p{Cs}/gu, "\ufffd") === saved;
+      var holdsLastRead = (lastRead || "").replace(/\p{Cs}/gu, "\ufffd") === saved;
       // Vditor's report of the last words typed may be still to come, and this save already holds them.
       savedAhead = holdsLastRead ? lastRead : saved;
       var reported = dirty && !typing;
