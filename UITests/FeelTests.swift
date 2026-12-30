@@ -45,7 +45,10 @@ final class FeelTests: XCTestCase {
     /// The source and its preview, side by side, so the page's words are there twice.
     func testSourceCodeMode() {
         choose("View", "Source Code Mode")
-        let words = app.webViews.staticTexts.matching(NSPredicate(format: "value BEGINSWITH 'Paragraph 1 says'"))
+        // A heading's value is its level, a number, and BEGINSWITH throws on one.
+        let words = app.webViews.staticTexts.matching(NSPredicate { element, _ in
+            ((element as? NSObject)?.value(forKey: "value") as? String)?.hasPrefix("Paragraph 1 says") == true
+        })
         look(feel(), "source code mode", sign: words.element(boundBy: 1))
     }
 
