@@ -10,6 +10,7 @@ import WebKit
 /// marked without moving the reader; and loading a document must add no cues.
 /// Agent cues persist until reached and scrolled past, with explicit navigation
 /// for off-screen changes and no saved review state.
+/// `--changehighlighttest --changehighlight-part lists` checks the cues beside tasks and list items instead.
 final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var webView: WKWebView!
     private let theme = ThemeStore.shared.defaultTheme
@@ -19,6 +20,10 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
 
     private static let paragraphs = (1...60).map { "Paragraph \($0) says something worth reading." }
     private static let original = paragraphs.joined(separator: "\n\n") + "\n"
+
+    private let onlyLists: Bool
+
+    init(onlyLists: Bool) { self.onlyLists = onlyLists }
 
     func run() -> Never {
         let app = NSApplication.shared
@@ -33,8 +38,6 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         controller.add(self, name: "ouro")
         configuration.userContentController = controller
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-        // WebKit slows the timers of a page nobody can see, and every wait here is one.
-        configuration.preferences.inactiveSchedulingPolicy = .none
         let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         webView = WKWebView(frame: frame, configuration: configuration)
         webView.navigationDelegate = self
@@ -62,7 +65,7 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         let codeTheme = theme.uiMode == "dark" ? "github-dark" : "github"
         webView.evaluateJavaScript("window.ouro.setTheme(\(jsLiteral(theme.uiMode)),\(jsLiteral(theme.editorCSS)),\(jsLiteral(codeTheme)),\(jsLiteral(theme.backgroundHex)))", completionHandler: nil)
         webView.evaluateJavaScript("window.ouro.setValue(\(jsLiteral(Self.original)))", completionHandler: nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.pasteCase() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { if self.onlyLists { self.listCases() } else { self.pasteCase() } }
     }
 
     /// Shared JS: the live highlight's text and on-screen rect.
@@ -465,13 +468,23 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
             self.record("consecutive reloads exclude local edits made while rendering settles", (r["consecutiveMarks"] as? Int) == 2, "\(r)")
             self.record("consecutive reloads exclude real typing before Vditor's input callback", (r["typingWorked"] as? Bool) == true && (r["typingMarks"] as? Int) == 2, "\(r)")
             self.record("late image reflow keeps the cue beside its passage", (r["reflowMoved"] as? Bool) == true && (r["reflowAligned"] as? Bool) == true, "\(r)")
-            self.listCases()
+            self.viewportEdgeCase()
         }
     }
 
     /// Each task and list item gets its own cue, and a tick alone is a change.
     private func listCases() {
-        let script = Self.probe + #"""
+        let script = Self.probe.replacingOccurrences(of: "const sleep =", with: "const timer =") + #"""
+        // WebKit holds each timer of a page off screen for up to a second, and there are many short waits here.
+        // Messages aren't held, and the editor still gets its turn between them.
+        const sleep = async (ms) => {
+          const channel = new MessageChannel(), end = performance.now() + ms;
+          while (performance.now() < end) {
+            await new Promise((resolve) => { channel.port1.onmessage = resolve; channel.port2.postMessage(0); });
+          }
+          channel.port1.close();
+        };
+        const started = performance.now();
         const marks = () => [...document.querySelectorAll(".ouro-change-mark")];
         const root = () => document.querySelector("#editor .vditor-ir .vditor-reset");
         const item = (text) => [...root().querySelectorAll("li")].reverse().find((li) => li.textContent.includes(text));
@@ -490,6 +503,7 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
           await until(() => marks().length > 0);
           await sleep(60);
           result[name] = beside(text);
+          result.milliseconds = Math.round(performance.now() - started);
           if (!result[name]) { result[name + "Bars"] = marks().map((bar) => bar.style.cssText).join(" / "); }
         };
         await change("ticked", list, list.replace("[ ] Fix", "[x] Fix"), "Fix the drip timer");
@@ -523,7 +537,7 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         // The editor passes a tick on after a pause.
         const ownTick = () => /\[x\]\s+Fix the drip timer/i.test(window.ouro.getValue());
         await until(ownTick);
-        await sleep(400);
+        await timer(400);
         result.ownTickTook = ownTick();
         result.ownTickMarks = marks().length;
 
@@ -559,7 +573,7 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
             self.record("a new list item gets a cue of its own", (r["inserted"] as? Bool) == true, "\(r)")
             self.record("the person's own tick gets no cue", (r["ownTickTook"] as? Bool) == true && (r["ownTickMarks"] as? Int) == 0, "\(r)")
             self.record("Next change stops at a ticked task far down a list", (r["offered"] as? Bool) == true && (r["stopped"] as? Bool) == true, "\(r)")
-            self.viewportEdgeCase()
+            self.finish()
         }
     }
 

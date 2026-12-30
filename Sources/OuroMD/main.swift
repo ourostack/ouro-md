@@ -116,7 +116,7 @@ if hasFlag("--writingtoolstest") {
 }
 
 if hasFlag("--changehighlighttest") {
-    ChangeHighlightTester().run()
+    ChangeHighlightTester(onlyLists: argValue("--changehighlight-part") == "lists").run()
 }
 
 if hasFlag("--selectionblurtest") {
