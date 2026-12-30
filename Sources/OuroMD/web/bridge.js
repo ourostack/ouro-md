@@ -1646,7 +1646,7 @@
         return start + open + SECOND_SIGN + math + SECOND_SIGN;
       });
     };
-    var signs = function (text) { return text.replace(/\ufdd4/g, "$$"); };
+    var signs = function (text) { return text.replace(/\ufdd4|%EF%B7%94/g, "$$"); };
     var drawn = function (html) {
       return signs(html.replace(/<span( data-type="inline-node"[^>]*><span class="vditor-ir__marker">\$<\/span><code[^>]*>(?:<wbr>)?)\ufdd4([^\ufdd4]*)\ufdd4((?:<wbr>)?<\/code><span[^>]*><span class="language-math">)\ufdd4([^\ufdd4]*)\ufdd4/g,
         '<span data-two-signs="1"$1$2$3$4'));

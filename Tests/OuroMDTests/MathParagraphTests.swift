@@ -110,6 +110,7 @@ final class MathParagraphTests: XCTestCase {
             "The area is $x^2$ here.\n",
             "$$x$$ is one\n",
             "See `the $$x$$ example` here.\n",
+            "See [this](https://e.com/$$a$$b) here.\n",
             "```\nThe area is $$x$$ here.\n```\n"
         ] {
             let result = try await web.callAsyncJavaScript("""
@@ -118,6 +119,14 @@ final class MathParagraphTests: XCTestCase {
             """, arguments: ["markdown": markdown], contentWorld: .page) as? String
             XCTAssertEqual(result, markdown)
         }
+    }
+
+    func testAnAddressWithDoubleDollarsKeepsThem() async throws {
+        let saved = try await web.callAsyncJavaScript("""
+        const lute = window.__ouroEditor.vditor.lute;
+        return lute.VditorIRDOM2Md(lute.Md2VditorIRDOM("See <https://e.com/$$a$$b> here.\\n"));
+        """, contentWorld: .page) as? String
+        XCTAssertEqual(saved, "See [https://e.com/$$a$$b](https://e.com/$$a$$b) here.\n")
     }
 
     func testEditingInlineDoubleDollarMathKeepsTheSentence() async throws {
