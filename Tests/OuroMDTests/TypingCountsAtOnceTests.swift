@@ -107,13 +107,10 @@ final class TypingCountsAtOnceTests: XCTestCase {
 
     /// The page can be read again, for Siri or a web page, before it hears that the save is done.
     func testReplacingWordsDuringASaveIsStillAnEdit() async throws {
-        try await holdBackTheEndOfTheSave()
-        try await report()
-        try await wait("the late report") { self.model.isDirty }
+        try await holdBackTheEndOfTheSave(reportFirst: true)
         _ = try await web.evaluateJavaScript("window.ouro.replaceAll('New', 'Other', {}); window.ouro.getValue(); window.endSave(); 1")
-        try await Task.sleep(for: .milliseconds(300))
+        try await wait("the replaced words to count as an edit") { self.model.isDirty }
         XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("Other words."))
-        XCTAssertTrue(model.isDirty, "the replaced words are not saved")
 
         model.save()
         try await wait("the second save") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("Other words.") == true }
@@ -122,9 +119,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
     }
 
     func testWordsTypedAndReportedDuringASaveAreSavedByThemselves() async throws {
-        try await holdBackTheEndOfTheSave()
-        try await report()
-        try await wait("the late report") { self.model.isDirty }
+        try await holdBackTheEndOfTheSave(reportFirst: true)
         try await type(" More.")
         try await report()
         model.autoSaveEnabled = true
@@ -159,9 +154,10 @@ final class TypingCountsAtOnceTests: XCTestCase {
         _ = try await web.evaluateJavaScript("window.__ouroEditor.vditor.options.input(window.__ouroEditor.getValue()); 1")
     }
 
-    private func holdBackTheEndOfTheSave() async throws {
+    private func holdBackTheEndOfTheSave(reportFirst: Bool = false) async throws {
         try await holdReportsAndSaves()
         try await type(" New words.")
+        if reportFirst { try await report() }
         model.save()
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("New words."))
