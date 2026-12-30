@@ -31,6 +31,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         try await wait("the editor") { self.model.isReady }
         web = try XCTUnwrap(editor(in: host))
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
         model.loadInitialFile(file.path)
         for _ in 0..<200 where try await text().contains("The first line") == false {
             try await Task.sleep(for: .milliseconds(50))
