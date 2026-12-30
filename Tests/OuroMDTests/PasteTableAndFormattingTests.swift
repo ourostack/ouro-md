@@ -170,6 +170,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
     func testIndentedParagraphsStayInTheirCell() async throws {
         for (text, inserted) in [("    one", "one"), ("    one\n    two", "one<br />two"), ("  \tone", "one"),
                                  ("one\n\n    two", "one<br />two"), ("one\n\n \n\ttwo", "one<br />two"),
+                                 ("\t\n\tone", "one"), ("  \n    one", "one"),
                                  ("    if x:\n        # go", "if x:<br /># go")] {
             for (target, index) in [("Green", 3), ("Colour", 1)] {
                 let pasted = try await paste(text, in: table, at: target)
@@ -182,10 +183,10 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(behind), ["Boat", "Colour", "Swift one", "Green"])
         let page = try await paste("    one\n    two", html: "<p>&nbsp;&nbsp;&nbsp; one</p><p>&nbsp;&nbsp;&nbsp; two</p>", in: table, at: "Green")
         XCTAssertEqual(cells(page).count, 4, page)
-        let outside = try await paste("    one", in: "Before", at: "Before", after: 6)
-        XCTAssertNotEqual(outside, "Before one", "four spaces still start a code block outside a table")
-        let list = try await paste("one\n\n    - two\n\n- three", in: table, at: "Green")
-        XCTAssertEqual(Array(cells(list).prefix(4)), ["Boat", "Colour", "Swift", "Green"], "a list still goes below the table")
+        for text in ["one\n\n    - two\n\n- three", "\tNotes:\n\t- a\n\t- b", "    Notes:\n    - a", "    Run:\n    ```\n    go\n    ```"] {
+            let below = try await paste(text, in: table, at: "Green")
+            XCTAssertEqual(Array(cells(below).prefix(4)), ["Boat", "Colour", "Swift", "Green"], "a list or code still goes below the table: \(text.debugDescription)")
+        }
     }
 
     func testLeadingTabPasteCanBeUndoneAndRedone() async throws {

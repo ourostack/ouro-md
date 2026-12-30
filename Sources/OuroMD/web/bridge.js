@@ -3659,7 +3659,7 @@
   // hold, such as a list, code or rows from a spreadsheet, which Vditor puts below the table.
   function linesForCell(text, html) {
     // TextEdit ends a line inside a paragraph with U+2028.
-    var lute = vditor.vditor.lute, plain = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^\n+|\s+$/g, "");
+    var lute = vditor.vditor.lute, plain = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^(?:[^\S\n]*\n)+|\s+$/g, "");
     // A paragraph that starts with a tab or four spaces is code in Markdown, which a cell can't hold.
     var indented = /^(?: {0,3}\t| {4})/.test(plain);
     if (!indented && !/\n/.test(plain)) { return null; }
@@ -3671,7 +3671,14 @@
       plain = lute.HTML2Md(html.replace(/<span[^>]*>[ \t]+<\/span>/g, " ").replace(/[\u2028\u2029]/g, "<br>")).trim();
       if (!indented && !/\n/.test(plain)) { return null; }
     }
-    plain = plain.replace(/(^|\n(?:[^\S\n]*\n)+)[ \t]+/g, "$1");
+    // Each of its lines loses the same indent, so a list or a code fence among them still shows.
+    var indent = null;
+    plain = plain.split("\n").map(function (line) {
+      if (!/\S/.test(line)) { indent = null; return line; }
+      if (indent === null) { indent = /^[ \t]*/.exec(line)[0]; }
+      if (!indent) { return line; }
+      return line.startsWith(indent) ? line.slice(indent.length) : line.replace(/^[ \t]+/, "");
+    }).join("\n");
     if (!blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
     // Code ends at as many backticks as it began with, in the same paragraph. On one line, one that isn't code could pair with the next.
     var code = /(`+)(?!`)(?:(?!\n[^\S\n]*\n)[\s\S])*?[^`]\1(?!`)|`+/g;
