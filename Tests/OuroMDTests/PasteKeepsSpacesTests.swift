@@ -675,14 +675,20 @@ final class PasteKeepsSpacesTests: XCTestCase {
             else getSelection().setBaseAndExtent(start, from, end, to);
             const data = new DataTransfer();
             node.dispatchEvent(new ClipboardEvent(action, { clipboardData: data, bubbles: true, cancelable: true }));
-            result.push([part, action, String(reverse), data.getData('text/plain')]);
+            result.push([part, action, String(reverse), data.getData('text/plain'), page.textContent.includes('lost words') ? editor.getValue() : '']);
           }
         }
         return result;
         """, arguments: [:], contentWorld: .page) as? [[String]]
         for row in try XCTUnwrap(rows) {
-            XCTAssertEqual(row[3], row[0].contains("Code") || row[0] == "code" ? "`x`" : "~~",
-                           "\(row[0]) \(row[1]) reversed=\(row[2])")
+            let name = "\(row[0]) \(row[1]) reversed=\(row[2])"
+            if row[0].contains("Code") || row[0] == "code" {
+                XCTAssertEqual(row[3], "`x`", name)
+            } else {
+                // Nothing people can see is selected, so Cut takes nothing and leaves the clipboard alone.
+                XCTAssertEqual(row[3], row[1] == "cut" ? "" : "~~", name)
+                XCTAssertEqual(row[4], "Some ~~lost words~~ here.\n", name)
+            }
         }
     }
 
@@ -755,6 +761,16 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(word[0], "three")
         let moved = try await paste(word[0], html: word[1], after: "", through: "one", in: "~~one two~~ x", typing: "")
         XCTAssertEqual(moved.trimmingCharacters(in: .newlines), "~~three two~~ x")
+    }
+
+    /// Pasting deletes what was selected first, which on its own would move the space left at the edge out of the phrase.
+    func testWordsPastedOverPartOfAPhraseStayInIt() async throws {
+        for mark in ["~~", "**", "*"] {
+            for (selected, wanted) in [("one", "new two three"), ("two", "one new three"), ("three", "one two new")] {
+                let pasted = try await paste("new", after: "", through: selected, in: "So \(mark)one two three\(mark) x", typing: "")
+                XCTAssertEqual(pasted, "So \(mark)\(wanted)\(mark) x")
+            }
+        }
     }
 
     /// The hidden stars around bold text can be half inside a selection made with the keys.

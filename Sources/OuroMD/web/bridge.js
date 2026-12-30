@@ -2372,6 +2372,13 @@
     return !!(first || last);
   }
 
+  // A paste deletes the selection first. Words pasted over part of a phrase belong to it, as typed ones do.
+  var pasting = false;
+  function startPaste() {
+    pasting = true;
+    setTimeout(function () { pasting = false; }, 0);
+  }
+
   function selectWholeMarkers(typed) {
     var sel = window.getSelection(), changed = false;
     var page = ready && vditor && state.mode === "ir" && vditor.vditor.ir.element;
@@ -2412,7 +2419,7 @@
         return;
       }
       var stars = /^(strong|em|s)$/.test(node.dataset.type);
-      if (typed && startsIn && endsIn && (typesWords || !stars)) {
+      if (startsIn && endsIn && ((typed && (typesWords || !stars)) || (pasting && !(atStart && atEnd)))) {
         if (atStart) { range.setStart(whole.startContainer, whole.startOffset); }
         if (atEnd) { range.setEnd(whole.endContainer, whole.endOffset); }
         changed = true;
@@ -3678,6 +3685,7 @@
   function onTransfer(e) {
     var dt = e.clipboardData || e.dataTransfer;
     if (!dt) { return; }
+    if (e.type === "paste") { startPaste(); }
     // Smart link: pasting a URL over a selection wraps it as a Markdown link.
     if (e.type === "paste" && dt.getData) {
       var text = dt.getData("text/plain");
@@ -3734,7 +3742,7 @@
       insertAtCursor(text);
       return;
     }
-    if (!sel.isCollapsed) { document.execCommand("delete"); }
+    if (!sel.isCollapsed) { startPaste(); document.execCommand("delete"); }
     if (state.mode !== "sv") { splitParagraph(root, text); }
     var at = window.getSelection().focusNode;
     var plain = new DataTransfer();
