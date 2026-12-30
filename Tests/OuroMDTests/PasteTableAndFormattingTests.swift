@@ -154,6 +154,17 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(copied), ["Boat", "Colour", "Swift", "one<br />twoGreen"], "copied from a web page, with a line end after it")
     }
 
+    /// ourostack/ouro-md#491
+    func testMultilineBarsKeepTheirSpacesInATableCell() async throws {
+        for (text, cell) in [
+            ("p | q\nr | s", #"p \| q<br />r \| sGreen"#),
+            ("a | b | c\n|start\nend|", #"a \| b \| c<br />\|start<br />end\|Green"#)
+        ] {
+            let pasted = try await paste(text, in: table, at: "Green")
+            XCTAssertTrue(pasted.contains("| Swift | \(cell) |"), pasted)
+        }
+    }
+
     func testLeadingTabsStayInBodyAndHeaderCells() async throws {
         for (text, inserted) in [("\tone", "one"), ("\tone\n\ttwo", "one<br />two")] {
             for (target, index) in [("Green", 3), ("Colour", 1)] {

@@ -3490,7 +3490,7 @@
     // together puts a non-breaking one in the file. A tab can't make a column there, so it's a space between two words.
     // Lute keeps the backslash of a bar in a link's address.
     return plain.trim().replace(code, function (run) { return run.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/[ \t]+/g, " ")
-      .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, "\\|");
+      .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, CELL_BAR);
   }
 
   function onTransfer(e) {
