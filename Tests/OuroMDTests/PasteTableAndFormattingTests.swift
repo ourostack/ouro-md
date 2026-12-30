@@ -107,15 +107,25 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let markdown = "---\n\n````text\n---\n````\n\nBoat harbour here\n\n[id]: https://example.com/a"
         _ = try await paste("x", in: markdown, at: "harbour")
         let edited = try await web.callAsyncJavaScript("""
-        const walk = document.createTreeWalker(document.querySelector('.vditor-ir .vditor-reset'), NodeFilter.SHOW_TEXT);
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const first = page.firstElementChild;
+        let redrawn = false;
+        const observer = new MutationObserver(records => {
+          if (records.some(record => record.target === page && Array.from(record.removedNodes).includes(first))) redrawn = true;
+        });
+        observer.observe(page, {childList: true});
+        const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
         while (walk.nextNode()) {
           const at = walk.currentNode.data.indexOf('example.com/a');
           if (at < 0) continue;
           getSelection().collapse(walk.currentNode, at + 'example.com/a'.length);
           document.execCommand('insertText', false, 'b');
-          await new Promise(done => setTimeout(done, 1200));
+          for (let i = 0; i < 100 && !redrawn; i++) await new Promise(done => setTimeout(done, 20));
+          observer.disconnect();
+          if (!redrawn) throw new Error('Timed out waiting for the link edit to redraw the page');
           return window.ouro.getValue();
         }
+        observer.disconnect();
         return null;
         """, contentWorld: .page) as? String
         let text = try XCTUnwrap(edited)
