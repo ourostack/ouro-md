@@ -425,7 +425,15 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("<a href=\"https://e.com\"><h3>One</h3></a><p>\(plain("q"))</p>", "First.[One](https://e.com)q"),
             ("<strong><a href=\"https://e.com\"><h3 style=\"font-weight:400\">One</h3></a></strong>", "First.[One](https://e.com)"),
             ("<p>\(plain("<i><b>one</b> <a href=\"https://e.com\">two</a> three<b>four</b></i>"))</p>", "First.***one** [two](https://e.com)* three**four**"),
-            ("<p>\(plain("<i>これは<b>重要</b>な本で<b>注意</b>してください。</i>"))</p>", "First.*これ*は**重要**な*本*で**注意**し*てください。*")
+            ("<p>\(plain("<i>これは<b>重要</b>な本で<b>注意</b>してください。</i>"))</p>", "First.*これ*は**重要**な*本*で**注意**し*てください。*"),
+            ("<p>\(plain("<i>これは<b>重要</b>な「本」で<b>注意</b>して</i>"))</p>", "First.*これ*は**重要**な「本」で**注意**し*て*"),
+            ("<p>\(plain("<i><b>東京</b>は「首都」で、<b>大阪</b>は違う。</i>"))</p>", "First.**東京**は「首都」で、**大阪**は*違う。*"),
+            ("<p>\(plain("<i>我们<b>必须</b>在《合同》中<b>注明</b>日期。</i>"))</p>", "First.*我*们**必须**在《合同》中**注明**日*期。*"),
+            ("<p>\(plain("<i>มากครับ<b>ระวัง</b>ด้วย<b>ระวัง</b></i>"))</p>", "First.*มากครั*บ**ระวัง**ด้*ว*ย**ระวัง**"),
+            // Lute reads text such as <div> as a tag, so these signs keep the marks beside them.
+            ("<p>\(plain("use <b>&lt;</b>div<b>&gt;</b>."))</p>", "First.use **<**div**>**."),
+            ("<a href=\"https://e.com\"><h3><b>One</b></h3></a><a href=\"https://e.com\"><h3><b>Two</b></h3></a><p>text \(plain("q"))</p>",
+             "First.[**One**](https://e.com)[**Two**](https://e.com)text q")
         ] {
             let page = try await paste("one two\nthree", html: html, in: "First.", at: "First.", after: 6)
             XCTAssertEqual(page, saved, html)
