@@ -20,7 +20,6 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
     private var blankCaptures: [String] = []
     private var captureCount = 0
     private var drewOnce = false
-    private var neverVisible = false
     private var lastState = ""
 
     // One case per theme and mode: each has its own time budget, and a loaded runner
@@ -40,12 +39,6 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
         defer { app.setActivationPolicy(previousPolicy) }
         try await verifyIndicator(theme: theme, mode: mode)
         if !blankCaptures.isEmpty {
-            if neverVisible {
-                throw XCTSkip("""
-                The indicator's styles were checked, but this host's window server kept the page hidden \
-                so its pixels could not be read: \(blankCaptures)
-                """)
-            }
             // Only a host that captures nothing at all, on macOS 27, may skip the pixels.
             // A blank capture anywhere else is a broken check and fails.
             XCTAssertEqual(blankCaptures.count, captureCount, "some captures were blank: \(blankCaptures)")
@@ -73,9 +66,7 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
         window.alphaValue = 0
         window.ignoresMouseEvents = true
         window.contentView = host
-        // A window outside every screen is occluded, so WebKit calls the page hidden, runs no
-        // rendering updates and leaves `cacheDisplay` an empty layer tree after a scroll. On a
-        // screen, still transparent and inert, the page is visible and paints (ourostack/ouro-md#169).
+        // Outside every screen, `cacheDisplay` finds an empty layer tree after a scroll (ourostack/ouro-md#169).
         if let screen = NSScreen.main {
             window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 10, y: screen.visibleFrame.minY + 10))
         }
@@ -92,7 +83,9 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
         }
         XCTAssertTrue(model.isReady)
         let web = try XCTUnwrap(editor(in: host))
-        try await waitUntilVisible(web, in: window)
+        // A host can call even this window hidden. WebKit then slows the page's timers to one a second, so the test ran
+        // for half a minute and its captures missed the one second the indicator shows (ourostack/ouro-md#483).
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
         // Occlusion detection would still call an off-screen window hidden and have WebKit
         // drop what it painted a few hundred milliseconds later; keep it painting.
         let keepPainting = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
@@ -142,11 +135,6 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
             }
             let drawnTop = indicatorTop(in: bitmap, scale: scale)
             if drawnTop == nil { lastState = try await pageState(web) }
-            if neverVisible, drawnTop == nil {
-                // A page the host keeps hidden gets no rendering updates, so no indicator is no verdict.
-                blankCaptures.append("\(theme)-\(mode) at \(scrollTo) [\(lastState)]")
-                continue
-            }
             let top = try XCTUnwrap(drawnTop, "\(theme)-\(mode) at \(scrollTo): no scroll indicator was drawn [\(lastState)]")
             XCTAssertGreaterThanOrEqual(top, headerInset - 1,
                                         "\(theme)-\(mode) at \(scrollTo): the scroll indicator starts under the header")
@@ -215,7 +203,7 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
     /// nothing yet gets a short budget, so one that never composites WebKit (macOS 27) is
     /// not slowed ten times over.
     private func drawnSnapshot(of web: WKWebView, scrolling scroll: () async throws -> Void) async throws -> NSBitmapImageRep {
-        let budget: Duration = neverVisible ? .milliseconds(300) : drewOnce || captureCount == 0 ? .seconds(5) : .milliseconds(500)
+        let budget: Duration = drewOnce || captureCount == 0 ? .seconds(5) : .milliseconds(500)
         let deadline = ContinuousClock.now + budget
         while true {
             try await scroll()
@@ -229,10 +217,6 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
                 return bitmap
             }
             if let window = web.window {
-                // A page the window server hides after the test began would keep its text and draw no
-                // new indicator, so bring it back before judging another capture.
-                try await waitUntilVisible(web, in: window)
-                if neverVisible { return bitmap }
                 window.orderFrontRegardless()
                 web.setNeedsDisplay(web.bounds)
                 window.displayIfNeeded()
@@ -243,34 +227,7 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
     private func pageState(_ web: WKWebView) async throws -> String {
         let visibility = try await web.evaluateJavaScript("document.visibilityState") as? String ?? "?"
         let occlusion = web.window?.occlusionState.rawValue ?? 0
-        return "page \(visibility), occlusion \(occlusion), frame \(web.window?.frame ?? .zero), never visible \(neverVisible)"
-    }
-
-    /// The window server reports a new window's occlusion a moment late, and until it says
-    /// "visible" the page is hidden: no rendering updates run and a capture can come back
-    /// empty. Order the window in again until the page itself reports visible. A host that
-    /// never gets there (macOS 27 composites no WebKit) is not waited on again.
-    private func waitUntilVisible(_ web: WKWebView, in window: NSWindow) async throws {
-        guard !neverVisible else { return }
-        let deadline = ContinuousClock.now + .seconds(2)
-        var attempt = 0
-        while ContinuousClock.now < deadline {
-            let state = try await web.evaluateJavaScript("document.visibilityState") as? String
-            if state == "visible" { return }
-            if let screen = NSScreen.main {
-                window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 10, y: screen.visibleFrame.minY + 10))
-            }
-            // Escalate: above other windows on every Space, then barely opaque.
-            if attempt >= 3 {
-                window.level = .screenSaver
-                window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-            }
-            if attempt >= 8 { window.alphaValue = 0.01 }
-            window.orderFrontRegardless()
-            attempt += 1
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        neverVisible = true
+        return "page \(visibility), occlusion \(occlusion), frame \(web.window?.frame ?? .zero)"
     }
 
     private func snapshot(of web: WKWebView) async throws -> NSBitmapImageRep {
