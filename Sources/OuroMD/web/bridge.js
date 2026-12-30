@@ -3472,6 +3472,7 @@
     var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
     var line = node && node.closest(source ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");
     // The editor itself is a <pre>, so only a code block inside the line counts, such as one in a list.
+    if (line && /^T[DH]$/.test(line.tagName) && !line.contains(range.endContainer) && codeBelowTable(e, dt)) { return; }
     if (!line || !line.contains(range.endContainer) || (!source && line.contains(node.closest("pre")))) { return; }
     // Selected from its first letter, code starts in the hidden backtick in front of it.
     var end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
@@ -3502,6 +3503,7 @@
         (/ [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : ""));
       return;
     }
+    if (/^(TD|TH)$/.test(line.tagName) && codeBelowTable(e, dt)) { return; }
     // Several blocks go below the line, where only the space behind them counts.
     if (!source && !isOneParagraph(text, html)) {
       var behind = /([ \u00a0]+)[\r\n]*$/.exec(text);
@@ -3542,6 +3544,28 @@
         plainSpaces = 1;
       }, 0);
     }
+  }
+
+  // Vditor writes copied code into the table cell itself, with what follows in the cell joined to its closing fence, so
+  // the rest of the row leaves the table. As Markdown text it's a block, which Vditor puts below the table. One line
+  // that isn't a <pre> stays in the cell, as inline code.
+  function codeBelowTable(e, dt) {
+    var text = dt.getData("text/plain"), code = text.replace(/\r\n?/g, "\n");
+    if (state.mode === "sv" || !state.editable || !/\S/.test(text)) { return false; }
+    var html = Lute.Sanitize(new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body.innerHTML);
+    var body = new DOMParser().parseFromString("<body>" + html, "text/html").body, only = body.childElementCount === 1 && body.firstElementChild;
+    var pres = body.querySelectorAll("pre").length;
+    // What Vditor knows copied code by: an editor such as VS Code, a page's <pre>, Xcode, and a browser's page source.
+    var copied = (only && (/monospace/.test(only.style.fontFamily) || pres === 1 ||
+      (only.tagName === "TABLE" && only.querySelector(".line-number") && only.querySelector(".line-content")))) || /^\n<p class="p1">/.test(html);
+    if (!copied || (!/\n/.test(code) && pres !== 1)) { return false; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var fence = "`".repeat((code.match(/`+/g) || []).reduce(function (most, run) { return Math.max(most, run.length + 1); }, 3));
+    var clean = new DataTransfer();
+    clean.setData("text/plain", fence + "\n" + code.replace(/\n+$/, "") + "\n" + fence);
+    e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean }));
+    return true;
   }
 
   var plainSpaces = 0;
@@ -3699,7 +3723,10 @@
       }
     }
     if (!dt.files || dt.files.length === 0) {
-      if (e.type === "drop") { dropInSource(e, dt); }
+      if (e.type === "drop") {
+        dropInSource(e, dt);
+        if (!e.defaultPrevented && !dt.getData("application/editor") && caretCell()) { codeBelowTable(e, dt); }
+      }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
