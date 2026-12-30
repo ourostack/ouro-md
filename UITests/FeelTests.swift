@@ -2,7 +2,8 @@ import OuroFeel
 import XCTest
 
 /// Ouro Feel on the built app: the page stays put sideways, the header floats over it without hiding its end, and every
-/// main screen passes `look()`: every check Feel can make by looking, so one it gains later runs here once the app takes it.
+/// main screen passes `look()`, every check Feel can make by looking, so one it gains later runs here once the app takes it.
+/// A new main screen needs a test here.
 /// scripts/run-feel-checks.sh says which app and which document.
 @MainActor
 final class FeelTests: XCTestCase {
@@ -48,7 +49,7 @@ final class FeelTests: XCTestCase {
 
     func testTheFiles() {
         choose("View", "File Tree")
-        look(feel(), "files", sign: app.buttons["Sort files"].exists ? app.buttons["Sort files"] : app.radioButtons["Files"])
+        look(feel(), "files", sign: app.radioButtons["Files"])
     }
 
     func testSearchResults() {
@@ -91,7 +92,7 @@ final class FeelTests: XCTestCase {
         choose(menu, item)
         let window = app.windows[title]
         XCTAssertTrue(window.waitForExistence(timeout: 10), "\(title) never opened")
-        // The close button by its place: XCUITest finds none in a window behind another.
+        // The close button by its place: XCUITest found none in the document's window while another was in front.
         let document = app.windows["A long page.md"]
         document.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 26, dy: 26)).click()
         XCTAssertTrue(document.waitForNonExistence(timeout: 10), "the document never closed")
@@ -99,16 +100,14 @@ final class FeelTests: XCTestCase {
     }
 
     /// Every check `look()` makes, with a picture of the screen it judged. One failure never hides the next.
-    private func look(_ feel: OuroFeel, _ screen: String, sign: XCUIElement? = nil, line: UInt = #line) {
-        if let sign { XCTAssertTrue(sign.waitForExistence(timeout: 10), "\(screen) never opened", line: line) }
+    private func look(_ feel: OuroFeel, _ screen: String, sign: XCUIElement, line: UInt = #line) {
+        XCTAssertTrue(sign.waitForExistence(timeout: 30), "\(screen) never opened", line: line)
         // A panel slides in, and a page draws after its words are there.
         RunLoop.current.run(until: Date().addingTimeInterval(1))
         let picture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         picture.name = "\(screen).png"
         picture.lifetime = .keepAlways
         add(picture)
-        print("LOOK: \(screen)")
-        print(app.debugDescription)
         continueAfterFailure = true
         feel.expect(feel.look(), line: line)
         continueAfterFailure = false

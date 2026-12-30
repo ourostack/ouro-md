@@ -142,8 +142,8 @@ jobs:
           export OURO_PROOF_RUNNER="$PWD/scripts/run-hosted-native-proof.sh"
           cd .ci/header-opaque
           "$OURO_PROOF_RUNNER" header
-      # Ouro Feel drives the built app as a person would. One Mac is enough: it reads positions, not pixels.
-      - name: Check that the page holds still and the header floats over it
+      # Ouro Feel drives the built app as a person would. One Mac is enough.
+      - name: Check the page, the header and every main screen with Ouro Feel
         if: matrix.runner == 'macos-26'
         env:
           OURO_MD_TELEMETRY_DISABLED: '1'
@@ -169,5 +169,7 @@ jobs:
         if: failure() && matrix.runner == 'macos-26'
         with:
           name: ouro-feel
-          path: .build/feel/feel.log
+          path: |
+            .build/feel/feel.log
+            .build/feel/*.xcresult
           if-no-files-found: ignore

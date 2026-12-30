@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs Ouro Feel against a built app: its page holds still sideways, and its header floats over the page.
+# Runs Ouro Feel against a built app: its page holds still sideways, its header floats over the page, and every main
+# screen passes look().
 #
 #   scripts/run-feel-checks.sh [OuroMD.app]
 #
