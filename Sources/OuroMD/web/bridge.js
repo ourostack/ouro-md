@@ -1719,6 +1719,25 @@
   var HTML_BLOCK = /^<(?:!--|[?!]|\/?(?:address|article|aside|base|blockquote|body|center|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|iframe|li|link|main|menu|nav|ol|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul|video)\b)/i;
   var HTML_BLOCK_ENDS = [[/^<!--/, /-->/], [/^<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/i]];
 
+  // Whether the `$$` a line starts with opens a block, though a formula in the words above could end there: the next one
+  // ends its line, and pairing this one with the words would leave one over.
+  function opensBlock(line, after, above) {
+    var text = line.slice(2), gap = false;
+    after.some(function (row) {
+      row = row.replace(/^[ \t>]+/, "");
+      var closed = text.indexOf("$$") >= 0;
+      if (closed && (!row || STARTS_A_BLOCK.test(row))) { return true; }
+      gap = gap || !row;
+      text += "\n" + row;
+    });
+    var signs = [];
+    text.replace(new RegExp(PIECES.source, "gi"), function (piece) {
+      if (piece === "$$") { signs.push(arguments[arguments.length - 2]); }
+    });
+    if (signs.length % 2 === 0 || !/\S/.test(text.slice(0, signs[0])) || !/^[ \t]*(?:\n|$)/.test(text.slice(signs[0] + 2))) { return false; }
+    return !gap || (/\n$/.test(text.slice(0, signs[0])) && !/\$\$[ \t]*\n/.test(above));
+  }
+
   // A Markdown file, a paragraph or a cell at a time. Code, HTML and formula blocks stay as they are.
   function holdSigns(text, oneLine) {
     if (!/\$\$/.test(text)) { return text; }
@@ -1736,7 +1755,10 @@
       }
       words = [];
     };
-    text.replace(/\r\n/g, "\n").split("\n").forEach(function (line) {
+    var properties = 0;
+    text.replace(/\r\n/g, "\n").split("\n").forEach(function (line, index, lines) {
+      if (!index && /^---[ \t]*$/.test(line)) { properties = lines.findIndex(function (row, i) { return i && /^---[ \t]*$/.test(row); }); }
+      if (index <= properties && properties > 1) { out.push(line); return; }
       var rest = line.replace(/^(?:[ \t>]|[-+*][ \t]|\d{1,9}[.)][ \t]|\[\^[^\]\n]+\]:)*/, function (lead) {
         for (var tab; (tab = lead.indexOf("\t")) >= 0;) { lead = lead.slice(0, tab) + "    ".slice(tab % 4) + lead.slice(tab + 1); }
         return lead;
@@ -1775,7 +1797,8 @@
       } else if (/^\$\$/.test(rest)) {
         // It may be the end of a formula that starts further up.
         var above = words.join("\n") + "\n", close = rest.indexOf("$$", 2);
-        var ends = words.length && holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] === SIGN;
+        var ends = words.length && holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] === SIGN &&
+          !opensBlock(rest, lines.slice(index + 1), above);
         if (!ends && (close < 0 || !/\S/.test(rest.slice(close + 2)))) { block = { ends: /\$\$[ \t]*$/, done: close >= 0 }; }
       } else if (HTML_BLOCK.test(rest) || (!words.length && /^<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?>$/i.test(rest))) {
         block = {};
@@ -1856,7 +1879,7 @@
       if (taken.test(html)) { return write.call(this, html); }
       return signs(write.call(this, holdSignsOnPage(html)).replace(/^.*\x12.*$/gm, function (line) {
         // A formula's next line stays in the quote or list its first line is in.
-        var lead = /^(?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t])*/.exec(line)[0].replace(/[^>\s]/g, " ");
+        var lead = /^(?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t]|\[\^[^\]\n]+\]:[ \t]*)*/.exec(line)[0].replace(/\[\^[^\]\n]+\]:[ \t]*/g, "    ").replace(/[^>\s]/g, " ");
         return line.replace(/\x12/g, "\n" + lead);
       }));
     };
@@ -1864,7 +1887,7 @@
     var print = engine.VditorIRDOM2HTML;
     engine.VditorIRDOM2HTML = function (html) {
       return print.call(this, html.replace(/(<code[^>]* data-type="math-inline"[^>]*>)([^<]*)/g, function (all, tag, math) {
-        return tag + math.replace(/((?:^|[^\\])(?:\\\\)*)%[^\n]*(?:\n[ \t]*%[^\n]*)*\n/g, "$1").replace(/\s*\n\s*/g, " ");
+        return tag + math.replace(/\\[\s\S]|%[^\n]*\n/g, function (piece) { return piece[0] === "%" ? "" : piece; }).replace(/\s*\n\s*/g, " ");
       }));
     };
   }

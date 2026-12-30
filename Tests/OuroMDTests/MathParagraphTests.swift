@@ -289,7 +289,8 @@ final class MathParagraphTests: XCTestCase {
             ("A[^1]\n\n[^1]: One.\n\n    The $$x$$ and $$y$$ here.\n", ["x", "y"]),
             ("~~~\n> ~~~\n~~~\n\nThe $$x$$ and $$y$$ here.\n", ["x", "y"]),
             ("~~~\n    ~~~\n~~~\n\nThe $$x$$ and $$y$$ here.\n", ["x", "y"]),
-            ("> <my-box>\n> a $$x\n> y$$ b\n> </my-box>\n\nThe $$p$$ here.\n", ["p"]),
+            ("> <my-box>\n> a $$x\n> y$$ b\n> </my-box>\n\nThe $$p +\nq$$ here.\n", ["p +\nq"]),
+            ("A[^1]\n\n[^1]: the $$y +\n    z$$ here\n", ["y +\nz"]),
             ("Words\n| A | B |\n| --- | --- |\n| $$ | $$x$$ d |\n", ["x"])
         ] {
             let typed = try await typing(["1"], after: "First", in: "First\n\n" + text)
@@ -298,6 +299,28 @@ final class MathParagraphTests: XCTestCase {
             if text.hasPrefix("Words") { XCTAssertTrue(typed.saved.contains("$$x$$ d |"), typed.saved); continue }
             XCTAssertEqual(typed.saved, "First1\n\n" + text)
         }
+    }
+
+    func testASignOnItsOwnLeavesTheFormulaBlockUnderItAlone() async throws {
+        for (words, block, formulas) in [
+            ("The price is $$ high", "$$\nx\n$$", []),
+            ("The shell writes $$ for its number, and\nthe sum is", "$$\nx\n$$", []),
+            ("The $$x$$ and $$ high:", "$$\ny\n$$", ["x"]),
+            ("It is $$ high:", "$$\nx\n\ny\n$$", []),
+            ("The sum is $$\nx\n$$ and", "$$\ny\n$$", ["\nx\n"])
+        ] as [(String, String, [String])] {
+            let typed = try await typing(["1"], after: "First", in: "First\n\n\(words)\n\(block)\n\nLast\n")
+            XCTAssertEqual(typed.formulas, formulas, words)
+            // Lute puts an empty line between words and the block under them.
+            XCTAssertEqual(typed.saved, "First1\n\n\(words)\n\n\(block)\n\nLast\n")
+        }
+    }
+
+    func testSignsInAFilesPropertiesLeaveItsFormulasAlone() async throws {
+        let typed = try await typing(["1"], after: "First", in: "---\nk: |\n  a\n\n  $$\nq: 1\n---\n\nThe $$x$$ and $$y$$ here.\n\nFirst\n")
+        XCTAssertEqual(typed.formulas, ["x", "y"])
+        XCTAssertTrue(typed.saved.hasPrefix("---\nk: |\n  a\n\n  $$\nq: 1\n---\n"), typed.saved)
+        XCTAssertTrue(typed.saved.hasSuffix("The $$x$$ and $$y$$ here.\n\nFirst1\n"), typed.saved)
     }
 
     func testAFormulaOverTwoLinesPrintsAsAFormula() async throws {
