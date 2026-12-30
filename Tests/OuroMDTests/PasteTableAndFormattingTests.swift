@@ -336,12 +336,12 @@ final class PasteTableAndFormattingTests: XCTestCase {
         for tag in ["b", "strong"] {
             for weight in ["normal", "400"] {
                 for marker in ["", " id=\"docs-internal-guid-1\""] {
-                    let html = "<\(tag)\(marker) style=\"font-weight:\(weight)\"><p>one <b>bold</b></p><p>two</p></\(tag)>"
+                    let html = "<\(tag)\(marker) style=\"font-weight:\(weight)\"><p>one <b>bold</b></p><p>two <span style=\"font-weight:700\">bright</span></p></\(tag)>"
                     let label = "\(tag) \(weight) \(marker)"
-                    let page = try await paste("one bold\ntwo", html: html, in: "First.", at: "First.", after: 6)
-                    XCTAssertEqual(page, "First.\n\none **bold**\n\ntwo", label)
-                    let cell = try await paste("one bold\ntwo", html: html, in: table, at: "Green", selecting: 5)
-                    XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "one **bold**<br />two"], label)
+                    let page = try await paste("one bold\ntwo bright", html: html, in: "First.", at: "First.", after: 6)
+                    XCTAssertEqual(page, "First.\n\none **bold**\n\ntwo **bright**", label)
+                    let cell = try await paste("one bold\ntwo bright", html: html, in: table, at: "Green", selecting: 5)
+                    XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "one **bold**<br />two **bright**"], label)
                 }
             }
         }

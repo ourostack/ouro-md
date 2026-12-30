@@ -3175,28 +3175,32 @@
 
   // Rich text copied from chat, mail and web pages: emoji sent as pictures become
   // characters, a blob: picture (it exists only in the app it came from) becomes
-  // its description, a span's hover title goes, Google Docs' bold wrapper goes, and spaces at the edges of emphasis
+  // its description, a span's hover title goes, normal-weight bold wrappers go, and spaces at the edges of emphasis
   // move outside it so Lute doesn't put them inside Markdown's emphasis markers.
   function pasteCleaned(e, dt) {
     if (e.ouroCleaned) { return; }
     var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
     var spaced = false;
-    // Google Docs puts everything it copies in one <b> that isn't bold, and marks real bold and italic by style alone.
-    var docs = body.querySelector("b[id^='docs-internal-guid']");
-    if (docs) {
+    // Google Docs and other pages can wrap plain text in <b> or <strong>, and mark real bold and italic by style alone.
+    var wrappers = Array.from(body.querySelectorAll("b,strong")).filter(function (element) {
+      return (element.tagName === "B" && /^docs-internal-guid/.test(element.id)) ||
+        /^(normal|400)$/.test(element.style.fontWeight);
+    });
+    wrappers.forEach(function (wrapper) {
       // Spans side by side share their marks: Markdown doesn't read **one****two** as bold.
-      [["b", function (span) { return /^(bold|[6-9]00)$/.test(span.style.fontWeight) && !span.closest("h1,h2,h3,h4,h5,h6"); }],
-       ["i", function (span) { return span.style.fontStyle === "italic"; }]].forEach(function (style) {
-        docs.querySelectorAll("span").forEach(function (span) {
-          if (span.closest(style[0] + ":not([id^='docs-internal-guid'])") || !style[1](span)) { return; }
+      [["b", "b,strong", function (span) { return /^(bold|[6-9]00)$/.test(span.style.fontWeight) && !span.closest("h1,h2,h3,h4,h5,h6"); }],
+       ["i", "i,em", function (span) { return span.style.fontStyle === "italic"; }]].forEach(function (style) {
+        wrapper.querySelectorAll("span").forEach(function (span) {
+          var parent = span.closest(style[1]);
+          if ((parent && wrapper.contains(parent) && !wrappers.includes(parent)) || !style[2](span)) { return; }
           var mark = document.createElement(style[0]);
           span.before(mark);
-          while (span && span.nodeName === "SPAN" && style[1](span)) { mark.append(span); span = mark.nextSibling; }
+          while (span && span.nodeName === "SPAN" && style[2](span)) { mark.append(span); span = mark.nextSibling; }
           if (!mark.textContent.trim()) { mark.replaceWith.apply(mark, mark.childNodes); }
         });
       });
-      docs.replaceWith.apply(docs, docs.childNodes);
-    }
+      wrapper.replaceWith.apply(wrapper, wrapper.childNodes);
+    });
     Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
       if (element.querySelector("table")) { return; }
       function edge(node, side) {
@@ -3227,7 +3231,7 @@
         /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
     });
     var titled = body.querySelectorAll("span[title]");
-    if (!pictures.length && !titled.length && !spaced && !docs) { return; }
+    if (!pictures.length && !titled.length && !spaced && !wrappers.length) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });
