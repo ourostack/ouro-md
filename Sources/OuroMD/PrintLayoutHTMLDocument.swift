@@ -220,6 +220,12 @@ enum PrintLayoutHTMLDocument {
         .markdown-body .ouro-drawing img {
           max-height: calc(var(--ouro-page-content-height) - 3em);
         }
+        .ouro-print-page-notes .ouro-drawing svg,
+        .ouro-print-page-notes .ouro-drawing img {
+          max-width: 100%;
+          height: auto;
+        }
+        .ouro-drawing img { object-fit: contain; }
         .markdown-body .katex-display {
           break-inside: avoid;
           -webkit-column-break-inside: avoid;

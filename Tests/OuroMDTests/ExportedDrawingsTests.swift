@@ -51,11 +51,11 @@ final class ExportedDrawingsTests: XCTestCase {
         return try XCTUnwrap(html)
     }
 
-    private func exportedPDF() async throws -> PDFDocument {
+    private func exportedPDF(_ settings: PrintLayoutSettings = .default) async throws -> PDFDocument {
         let folder = try PrintLayoutTestPaths.makeScratchDirectory(label: "preview-state-screenshots")
         let file = folder.appendingPathComponent("export.pdf")
         let written: Result<Bool, Error> = await withCheckedContinuation { continuation in
-            model.bridge?.exportPDF(to: file, settings: .default) { continuation.resume(returning: $0) }
+            model.bridge?.exportPDF(to: file, settings: settings) { continuation.resume(returning: $0) }
         }
         XCTAssertTrue(try written.get())
         let pdf = try XCTUnwrap(PDFDocument(url: file))
@@ -258,6 +258,46 @@ final class ExportedDrawingsTests: XCTestCase {
         let pdf = try await exportedPDF()
         XCTAssertTrue(pdf.string?.contains("Outside") == true)
         XCTAssertGreaterThan(try darkestPageLightness(pdf), 0.985, "without its own styles a diagram's boxes are black")
+    }
+
+    func testATallDiagramAndFormulaInNotesAreAllOnThePage() async throws {
+        let boxes = (1...12).map { "Box\($0)" }.joined(separator: " --> ")
+        let rows = (1...35).map { "x_{\($0)} &= \\frac{\(100 + $0)}{\(200 + $0)}" }.joined(separator: " \\\\ ")
+        try await open("""
+        One[^1] and two[^2].
+
+        [^1]: A diagram
+
+            ```mermaid
+            flowchart TD
+              \(boxes)
+            ```
+
+        [^2]: A formula
+
+            ```math
+            \\begin{aligned} \(rows) \\end{aligned}
+            ```
+        """)
+        let pdf = try await exportedPDF()
+        XCTAssertEqual(pdf.pageCount, 1)
+        let page = try XCTUnwrap(pdf.page(at: 0)), text = page.string ?? ""
+        for word in (1...12).map({ "Box\($0)" }) + (201...235).map(String.init) { XCTAssertTrue(text.contains(word), "\(word) is missing") }
+        let places = (0..<page.numberOfCharacters).map { page.characterBounds(at: $0) }.filter { $0.height > 0 }
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(places.map(\.minY).min()), 50, "the notes are cut off at the bottom")
+    }
+
+    func testLongNotesDoNotShrinkAFormulaThatFits() async throws {
+        let note = (1...18).map { "    line \($0)" }.joined(separator: "\n\n")
+        try await open("One[^1].\n\n$$\nQ^2\n$$\n\n[^1]: line 0\n\n\(note)\n")
+        var settings = PrintLayoutSettings.default
+        settings.fontSize = 24
+        let pdf = try await exportedPDF(settings)
+        let letters = (0..<pdf.pageCount).compactMap { pdf.page(at: $0) }.compactMap { page -> CGRect? in
+            let at = ((page.string ?? "") as NSString).range(of: "Q").location
+            return at == NSNotFound ? nil : page.characterBounds(at: at)
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(letters.first).width, 15)
     }
 
     func testADrawingCarriesItsOwnPartsAndLeavesTheDocumentsLinksAlone() async throws {
