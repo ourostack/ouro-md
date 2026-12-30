@@ -370,6 +370,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let italic = "<b><i>one <strong style=\"font-weight:normal\">two</strong> three</i></b>"
         let keptItalic = try await paste("one two three", html: italic, in: "First.", at: "First.", after: 6)
         XCTAssertEqual(keptItalic, "First.***one*** *two* ***three***")
+        let link = "<p><b>go <a href=\"https://e.com\">to <b style=\"font-weight:normal\">the</b> place</a> now</b></p>"
+        let splitLink = try await paste("go to the place now", html: link, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(splitLink, "First.**go [to](https://e.com)** [the](https://e.com) **[place](https://e.com) now**")
         let styled = "<p><span style=\"font-weight:700\">before <strong style=\"font-weight:normal\">plain</strong> after</span></p><p>two</p>"
         let styledPage = try await paste("before plain after\ntwo", html: styled, in: "First.", at: "First.", after: 6)
         XCTAssertEqual(styledPage, "First.\n\n**before** plain **after**\n\ntwo")

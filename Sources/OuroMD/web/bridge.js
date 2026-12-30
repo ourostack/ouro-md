@@ -3441,7 +3441,7 @@
     Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
       if (element.querySelector("table")) { return; }
       function edge(node, side) {
-        while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
+        while (node && node.nodeType === 1 && /^(SPAN|FONT|A|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
           node = node[side];
         }
         return node;
