@@ -139,3 +139,12 @@ test("two changes far apart in a long list with repeated tasks mark only those t
   next[0] += " ticked"; next[1198] += " ticked";
   assert.deepEqual(marked(reconcile(rows(original), next)), [0, 1198]);
 });
+
+test("a cue comes back with a passage the person pastes again or undoes, and only with it", () => {
+  const run = (before, after, external = false) => context.window.OuroChangeMarks.reconcile(before, after, external);
+  const before = run(rows(["one", "two", "three"]), ["one", "two agent", "three"], true);
+  const without = run(before, ["one", "three"]);
+  assert.deepEqual(marked(without), []);
+  assert.deepEqual(marked(run(without, ["one", "two agent", "three"])), [1]);
+  assert.deepEqual(marked(run(run(without, ["one", "three typed"]), ["one", "three typed", "two agent"])), [2]);
+});
