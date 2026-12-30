@@ -499,6 +499,9 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         await change("closing", after, after.replace("Closing words", "Closing new words"), "Closing new words");
         const deep = "- a\n- b\n- c\n";
         await change("indented", deep, "- a\n  - b\n- c\n", "b");
+        const quote = "> One\n>\n> Two\n";
+        await change("firstInQuote", quote, quote + ">\n> - New item\n", "New item");
+        await change("firstInItem", "- a\n\n  Closing\n", "- a\n\n  - New item\n\n  Closing\n", "New item");
         const oneBar = async (name, before, after) => {
           await cleared(before); window.ouro.reloadValue(after); await until(() => marks().length > 0); await sleep(60);
           result[name] = marks().length === 1 && marks()[0].getBoundingClientRect().height > 0;
@@ -513,9 +516,10 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         await cleared(list);
         item("Fix the drip timer").querySelector("input").click();
         // The editor passes a tick on after a pause.
-        await until(() => window.ouro.getValue().includes("[x] Fix"));
+        const ownTick = () => /\[x\]\s+Fix the drip timer/i.test(window.ouro.getValue());
+        await until(ownTick);
         await sleep(400);
-        result.ownTickTook = window.ouro.getValue().includes("[x] Fix");
+        result.ownTickTook = ownTick();
         result.ownTickMarks = marks().length;
 
         const long = Array.from({ length: 120 }, (_, i) => "- [ ] Task number " + i + ".").join("\n") + "\n";
@@ -543,6 +547,7 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
             }
             self.record("words after a nested list get the cue beside them", (r["closing"] as? Bool) == true, "\(r)")
             self.record("an item moved in a level gets a cue", (r["indented"] as? Bool) == true, "\(r)")
+            self.record("the first list in a quote or item leaves the words around it unmarked", (r["firstInQuote"] as? Bool) == true && (r["firstInItem"] as? Bool) == true, "\(r)")
             for name in ["deletedBeforeList", "deletedBeforeItem", "deletedLast"] {
                 self.record("a deleted list item leaves a cue: \(name)", (r[name] as? Bool) == true, "\(r)")
             }

@@ -78,7 +78,7 @@
     var result = after.map(function (signature) {
       return { signature: signature, marked: false, deletion: false, seen: false, atEnd: false };
     });
-    var pairs = matches(before, after), oldStart = 0, newStart = 0, moves = [];
+    var pairs = matches(before, after), oldStart = 0, newStart = 0, moves = [], lost = (before.lost || []).slice();
     var matched = new Set(pairs.map(function (pair) { return pair[1]; }));
     pairs.concat([[before.length, after.length]]).forEach(function (pair) {
       var oldStop = pair[0], newStop = pair[1];
@@ -101,8 +101,9 @@
           var moved = newStart === newStop || after.slice(newStart, newStop).indexOf(before[k].signature) < 0
             ? after.findIndex(function (signature, at) { return signature === before[k].signature && !matched.has(at); }) : -1;
           if (moved >= 0 && !before[k].deletion) { moves.push([moved, before[k]]); continue; }
-          // One the person deleted takes it away. A cue for something an agent deleted stays where that was.
-          if (newStart === newStop && after.length && !before[k].deletion) { continue; }
+          // One the person deleted takes it away, and brings it back if it is pasted or undone. A cue for something an
+          // agent deleted stays where that was.
+          if (newStart === newStop && after.length && !before[k].deletion) { lost.push(before[k]); continue; }
           var target = Math.min(newStart + k - oldStart, newStop - 1), score = -1;
           for (var t = newStart; t < newStop; t++) {
             var s = similarity(before[k].signature, after[t]);
@@ -130,6 +131,13 @@
       oldStart = oldStop + 1; newStart = newStop + 1;
     });
     moves.forEach(function (move) { result[move[0]] = Object.assign({}, move[1]); });
+    result.lost = lost.filter(function (row) {
+      var back = after.findIndex(function (signature, at) {
+        return signature === row.signature && !matched.has(at) && !result[at].marked;
+      });
+      if (back >= 0) { result[back] = Object.assign({}, row); }
+      return back < 0;
+    });
     return result;
   }
 
@@ -145,37 +153,37 @@
     var nextButton = document.getElementById("ouro-next-change");
     var offscreen = [];
 
-    var LIST = "UL, OL", QUOTE = "BLOCKQUOTE, DIV:not(.vditor-ir__node)";
+    // A quote, a callout and the footnotes are read paragraph by paragraph, with or without a list in them.
+    var HOLDERS = "UL, OL, BLOCKQUOTE, DIV:not(.vditor-ir__node)";
+    var BLOCKS = "P, UL, OL, BLOCKQUOTE, DIV, PRE, TABLE, HR, H1, H2, H3, H4, H5, H6";
 
-    // A list, or a quote, callout or footnote with a list in it: the items inside are passages of their own.
-    function holdsItems(node) {
-      return node.matches(LIST) || (node.matches(QUOTE) && Array.from(node.querySelectorAll("li")).some(function (item) {
-        return !item.closest(".vditor-ir__preview");
-      }));
+    // What follows a list item's own first line or paragraph.
+    function afterFirstWords(item) {
+      if (item.tagName !== "LI") { return null; }
+      return Array.from(item.children).find(function (node, index) {
+        return node.matches(BLOCKS) && !(index === 0 && node.tagName === "P");
+      }) || null;
     }
 
-    // Every list item is a passage, however deep it is, so a cue stands beside the item that changed. The items inside
-    // it, and any words after them, are passages too.
+    // Every list item is a passage, however deep it is, so a cue stands beside the item that changed. Whatever is inside
+    // it after its first words is a passage too.
     function passageNodes(root) {
       var nodes = [];
       Array.from(root.children).forEach(function (node) {
         if (node.matches("script, style, .vditor-ir__preview")) { return; }
-        if (holdsItems(node)) { nodes.push.apply(nodes, passageNodes(node)); return; }
-        var first = node.tagName === "LI" ? Array.from(node.children).find(holdsItems) : null;
-        if (!first) { nodes.push(node); return; }
+        if (node.matches(HOLDERS) && node.children.length) { nodes.push.apply(nodes, passageNodes(node)); return; }
+        var rest = afterFirstWords(node);
+        if (!rest) { nodes.push(node); return; }
         var own = ownContent(node);
         if (own.textContent.trim() || own.querySelector("input, img")) { nodes.push(node); }
-        for (var part = first; part; part = part.nextElementSibling) {
-          nodes.push.apply(nodes, passageNodes({ children: [part] }));
-        }
+        for (; rest; rest = rest.nextElementSibling) { nodes.push.apply(nodes, passageNodes({ children: [rest] })); }
       });
       return nodes;
     }
 
-    // A list item up to the first list inside it.
     function ownContent(node) {
-      if (node.tagName !== "LI" || !Array.from(node.children).some(holdsItems)) { return node; }
-      var own = node.cloneNode(true), rest = Array.from(own.children).find(holdsItems);
+      if (!afterFirstWords(node)) { return node; }
+      var own = node.cloneNode(true), rest = afterFirstWords(own);
       while (rest) { var next = rest.nextSibling; rest.remove(); rest = next; }
       return own;
     }
@@ -183,7 +191,7 @@
     // The bars stand in one line at the edge of the page, however far in the passage is.
     function passageRect(node, root) {
       var rect = node.getBoundingClientRect(), block = node;
-      var inner = node.tagName === "LI" && Array.from(node.children).find(holdsItems);
+      var inner = afterFirstWords(node);
       while (block !== root && block.parentElement && block.parentElement !== root) { block = block.parentElement; }
       return { left: block.getBoundingClientRect().left, top: rect.top,
         bottom: Math.max(rect.top + 3, inner ? inner.getBoundingClientRect().top : rect.bottom) };
@@ -342,7 +350,7 @@
         pending = true;
         activeTicket = {
           generation: ++generation,
-          rows: rows.map(function (row) { return Object.assign({}, row); }),
+          rows: Object.assign(rows.map(function (row) { return Object.assign({}, row); }), { lost: rows.lost }),
           target: options.renderMarkdown ? markdownSignatures(md) : null
         };
         return activeTicket;
