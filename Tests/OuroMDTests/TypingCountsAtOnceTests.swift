@@ -96,6 +96,19 @@ final class TypingCountsAtOnceTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Last."))
     }
 
+    /// Vditor's report of the words can come after the save has read them and before the page hears it is done.
+    func testAReportDuringASaveDoesNotLeaveTheDocumentEdited() async throws {
+        _ = try await web.callAsyncJavaScript("""
+        const saved = window.ouro.markSaved;
+        window.ouro.markSaved = () => { setTimeout(saved, 2000); };
+        """, arguments: [:], contentWorld: .page)
+        try await type(" New words.")
+        model.save()
+        try await wait("the save") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("New words.") == true }
+        try await wait("the late report") { self.model.isDirty }
+        try await wait("the edited mark to go") { !self.model.isDirty }
+    }
+
     func testTypingWhileASaveIsWritingIsStillAnEdit() async throws {
         try await type(" New words.")
         model.save()

@@ -4021,9 +4021,12 @@
     markSaved: function () {
       // Vditor's report of the last words typed may be still to come, and this save already holds them.
       savedAhead = lastRead;
+      var reported = dirty && !typing;
       dirty = typing = false;
       // A key pressed while the file was being written isn't in it.
-      if (typedSinceRead) { postTyping(); }
+      if (typedSinceRead) { postTyping(); return; }
+      // Vditor's report may have reached the app after the save did, and marked the document edited again.
+      if (reported && state.value === lastRead) { post("dirty", { dirty: false }); }
     },
     undo: function () {
       if (!state.editable) { return; }
