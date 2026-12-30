@@ -167,7 +167,43 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let last = try await paste("| q\nr |", in: table, at: "Green", after: 5)
         XCTAssertTrue(last.contains(#"| Swift | Green\| q<br />r \| |"#), last)
         let shown = try await web.evaluateJavaScript("document.querySelector('.vditor-ir .vditor-reset td:last-child').textContent") as? String
-        XCTAssertEqual(shown, "Green| qr |")
+        XCTAssertEqual(shown, "Green| q<br />r |")
+    }
+
+    func testABackslashPastedInFrontOfABarStaysInTheCell() async throws {
+        for (text, html, cell) in [
+            (#"foo\|bar"#, "<p>foo\\|bar</p><p>d</p>", #"Greenfoo\\\|bar<br />d"#),
+            (#"C:\\| x"#, nil, #"GreenC:\\\| x<br />d"#),
+            (#"p \| q"#, nil, #"Greenp \| q<br />d"#)
+        ] as [(String, String?, String)] {
+            let pasted = try await paste(text + "\nd", html: html, in: table, at: "Green", after: 5)
+            XCTAssertTrue(pasted.contains("| Swift | \(cell) |"), pasted)
+        }
+    }
+
+    func testEveryWordBesideABarIsPrintedAndCopied() async throws {
+        let opened = "| Boat | Colour |\n| --- | --- |\n| p \\| q<br />r \\| s | Green |"
+        for (text, markdown, row) in [
+            ("p | q\nr | s", table, ["Swift", "Greenp | qr | s"]),
+            ("!", opened, ["p | qr | s", "Green!"])
+        ] {
+            _ = try await paste(text, in: markdown, at: "Green", after: 5)
+            let found = try await web.callAsyncJavaScript("""
+            const printed = document.createElement('template');
+            printed.innerHTML = window.ouro.getHTML();
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            const cell = Array.from(page.querySelectorAll('td')).find(cell => cell.textContent.includes('|'));
+            getSelection().selectAllChildren(cell);
+            const data = new DataTransfer(), run = document.execCommand;
+            document.execCommand = () => page.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+            window.ouro.copyAs('markdown');
+            document.execCommand = run;
+            return { printed: Array.from(printed.content.querySelectorAll('td')).map(cell => cell.textContent), copied: data.getData('text/plain') };
+            """, contentWorld: .page) as? [String: Any]
+            let result = try XCTUnwrap(found)
+            XCTAssertEqual(result["printed"] as? [String], row)
+            XCTAssertTrue((result["copied"] as? String ?? "").hasSuffix(#"p \| q<br />r \| s"#), "\(result)")
+        }
     }
 
     func testLeadingTabsStayInBodyAndHeaderCells() async throws {

@@ -1629,6 +1629,8 @@
     };
     engine.SpinVditorIRDOM = function (html) { return redraw.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
     engine.VditorIRDOM2Md = function (html) { return write.call(this, holdBars(html)).replace(/\ufdd0/g, "\\|"); };
+    var print = engine.VditorIRDOM2HTML;
+    engine.VditorIRDOM2HTML = function (html) { return print.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
   }
 
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
@@ -2223,7 +2225,10 @@
         var md, plain, edges = ["", ""];
         if (hasSelection) {
           var words = copiedWords(sel.getRangeAt(0));
-          md = lute.VditorIRDOM2Md(words.html).trim();
+          var inside = sel.getRangeAt(0).commonAncestorContainer;
+          inside = (inside.nodeType === 1 ? inside : inside.parentElement).closest("td,th");
+          // The words of one cell come without the cell, and a table's Markdown needs a backslash before each bar.
+          md = lute.VditorIRDOM2Md(mode === "markdown" && inside ? holdBars("<td>" + words.html).slice(4) : words.html).trim();
           plain = sel.toString();
           // The trim takes the spaces at the ends of the selection too, and they keep two words apart.
           edges = [/^[ \u00a0]*/.exec(plain)[0].length, plain.trim() ? /[ \u00a0]*$/.exec(plain)[0].length : 0]
@@ -3680,7 +3685,9 @@
     // together puts a non-breaking one in the file. A tab can't make a column there, so it's a space between two words.
     // Lute keeps the backslash of a bar in a link's address.
     return plain.trim().replace(code, function (run) { return run.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/[ \t]+/g, " ")
-      .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, CELL_BAR);
+      .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); })
+      // One backslash is only there for the bar. In a run of them, the pairs are words.
+      .replace(/\\*\|/g, function (bar) { return bar.slice(0, bar.length - (bar.length % 2 ? 1 : 2)) + CELL_BAR; });
   }
 
   function onTransfer(e) {
