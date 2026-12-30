@@ -3518,12 +3518,12 @@
       }, undefined);
     };
     var reads = function (nodes) { return nodes.map(function (node) { return node.textContent; }).join(""); };
-    // Whether a link or the like has a letter right beside it, or a link has one in the paragraph after it, which Lute
-    // puts on the same line. Marks between the two would show as stars.
+    // Whether a link or the like has a letter right beside it, or a link has one in the paragraph or the like after it,
+    // which Lute puts on the same line. Marks between the two would show as stars.
     var touches = function (node, side) {
       var beside = node[side];
       return node.nodeType === 1 && beside && (beside.nodeType === 3 || /^[BI]$/.test(beside.tagName) ||
-        (side === "nextSibling" && node.tagName === "A" && /^(?:P|DIV|H[1-6])$/.test(beside.tagName))) &&
+        (side === "nextSibling" && node.tagName === "A" && !/^(?:A|BR|CODE|DEL|HR|IMG|OL|PRE|S|STRIKE|TABLE|UL)$/.test(beside.tagName))) &&
         (side === "nextSibling" ? /^[^\s\p{P}\p{S}]/u : /[^\s\p{P}\p{S}]$/u).test(beside.textContent);
     };
     var mark = function (nodes, kinds) {

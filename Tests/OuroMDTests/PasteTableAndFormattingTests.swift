@@ -435,6 +435,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("<h3>Usage</h3><b><code>npm i</code></b> \(plain("works"))", "First.\n\n### Usage\n\n**`npm i`** works"),
             ("<p>\(plain("Look<b>!</b><a href=\"https://e.com\">here</a>"))</p>", "First.Look**!**[here](https://e.com)"),
             // Lute reads text such as <div> as a tag, so these signs keep the marks beside them.
+            ("<p><span style=\"font-weight:600\">By <a href=\"https://e.com\">One</a></span><small>3h</small> \(plain("q"))</p>",
+             "First.**By** [**One**](https://e.com)3h q"),
             ("<p>\(plain("use <b>&lt;</b>div<b>&gt;</b>."))</p>", "First.use **<**div**>**."),
             ("<a href=\"https://e.com\"><h3><b>One</b></h3></a><a href=\"https://e.com\"><h3><b>Two</b></h3></a><p>text \(plain("q"))</p>",
              "First.[**One**](https://e.com)[**Two**](https://e.com)text q")
