@@ -154,6 +154,53 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(copied), ["Boat", "Colour", "Swift", "one<br />twoGreen"], "copied from a web page, with a line end after it")
     }
 
+    func testLeadingTabsStayInBodyAndHeaderCells() async throws {
+        for (text, inserted) in [("\tone", "one"), ("\tone\n\ttwo", "one<br />two")] {
+            for (target, index) in [("Green", 3), ("Colour", 1)] {
+                for (after, selecting) in [(0, 0), (target.count, 0), (0, target.count)] {
+                    let pasted = try await paste(text, in: table, at: target, after: after, selecting: selecting)
+                    var expected = ["Boat", "Colour", "Swift", "Green"]
+                    expected[index] = selecting > 0 ? inserted : (after > 0 ? target + inserted : inserted + target)
+                    XCTAssertEqual(cells(pasted), expected, "\(text.debugDescription) at \(target), after \(after), selecting \(selecting)")
+                }
+            }
+        }
+    }
+
+    func testLeadingTabPasteCanBeUndoneAndRedone() async throws {
+        model.bridge?.setMarkdown(table + "\n")
+        try await Task.sleep(for: .milliseconds(300))
+        _ = try await web.evaluateJavaScript("""
+        const editor = window.__ouroEditor.vditor;
+        editor.undo.clearStack(editor); editor.undo.addToUndoStack(editor); 1
+        """)
+        let pasted = try await paste("\tone\n\ttwo", in: table, at: "Green", replacingDocument: false)
+        XCTAssertEqual(cells(pasted), ["Boat", "Colour", "Swift", "one<br />twoGreen"])
+        try await Task.sleep(for: .seconds(1.2))
+        _ = try await web.evaluateJavaScript("window.ouro.undo(); 1")
+        try await Task.sleep(for: .milliseconds(300))
+        let undone = try await web.evaluateJavaScript("window.ouro.getValue()") as? String
+        XCTAssertEqual(cells(undone ?? ""), ["Boat", "Colour", "Swift", "Green"])
+        _ = try await web.evaluateJavaScript("window.ouro.redo(); 1")
+        try await Task.sleep(for: .milliseconds(300))
+        let redone = try await web.evaluateJavaScript("window.ouro.getValue()") as? String
+        XCTAssertEqual(cells(redone ?? ""), cells(pasted))
+    }
+
+    func testLeadingTabsWithHTMLKeepTextButNotListsInTheCell() async throws {
+        let text = try await paste("\tone\n\ttwo", html: "<p><span>\t</span>one</p><p><span>\t</span>two</p>", in: table, at: "Green")
+        XCTAssertEqual(cells(text), ["Boat", "Colour", "Swift", "one<br />twoGreen"])
+        let list = try await paste("\tone\n\ttwo", html: "<ul><li>one</li><li>two</li></ul>", in: table, at: "Green")
+        XCTAssertEqual(cells(list), ["Boat", "Colour", "Swift", "Green", "* one", "* two"])
+    }
+
+    func testLeadingTabOutsideATableStillPastesAsABlock() async throws {
+        for text in ["\tone", "\tone\n\ttwo"] {
+            let pasted = try await paste(text, in: "Before", at: "Before", after: 6)
+            XCTAssertEqual(pasted, "Before\n\n" + text.replacingOccurrences(of: "\t", with: ""))
+        }
+    }
+
     func testLinesInATableCellKeepTheirFormattingAndBars() async throws {
         let rich = try await paste("one\n\ntwo", html: "<p><a href=\"https://e.com\">one</a></p><p><img src=\"https://e.com/a.png\" alt=\"cat\"></p><p><b>two</b></p>",
                                    in: table, at: "Green")

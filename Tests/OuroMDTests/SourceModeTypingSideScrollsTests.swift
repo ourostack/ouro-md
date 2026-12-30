@@ -569,4 +569,94 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             XCTAssertEqual(now, expected, "\(command) over \(words.debugDescription)")
         }
     }
+
+    /// ourostack/ouro-md#387: once anything was edited, Vditor's own Backspace still joined the paragraph to the one above.
+    func testDeletingSelectedWordsAfterAnEditTakesOnlyThem() async throws {
+        for (words, expected) in [("First", "Title.\n\n line.\n\nMore below.\n\nLast wordsX"),
+                                  ("irst", "Title.\n\nF line.\n\nMore below.\n\nLast wordsX"),
+                                  ("line", "Title.\n\nFirst .\n\nMore below.\n\nLast wordsX"),
+                                  ("line.\n\nMore", "Title.\n\nFirst  below.\n\nLast wordsX")] {
+            try await loadAndEdit()
+            let now = try await inSource("""
+            select(words);
+            if (side.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace', code: 'Backspace' }))) {
+              document.execCommand('delete');
+            }
+            await settle();
+            return window.__ouroEditor.getValue().trimEnd();
+            """, ["words": words])
+            XCTAssertEqual(now, expected, "Delete over \(words.debugDescription)")
+        }
+    }
+
+    func testDeletingDownToABlockLeavesTheBlockAlone() async throws {
+        for block in ["```js\nx\n```", "- a\n- b", "> a\n> b", "$$\nx\n$$"] {
+            model.bridge?.setMarkdown("Title.\n\nPara one.\n\n\(block)\n\nLast.\n")
+            try await Task.sleep(for: .milliseconds(300))
+            let now = try await inSource("""
+            select('Para one.\\n\\n');
+            side.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace', code: 'Backspace' }));
+            await settle();
+            return window.__ouroEditor.getValue().trimEnd();
+            """)
+            XCTAssertEqual(now, "Title.\n\n\(block)\n\nLast.")
+        }
+    }
+
+    func testDraggingWordsKeepsEveryLineEnd() async throws {
+        for (words, onto, after, expected) in [
+            ("First", "More below.", 4, "Title.\n\nline.\n\nMore First below.\n\nLast wordsX"),
+            ("More", "First line.", 5, "Title.\n\nFirst More line.\n\nbelow.\n\nLast wordsX"),
+            ("line", "Title.", 5, "Title line.\n\nFirst.\n\nMore below.\n\nLast wordsX"),
+            ("First", "line.", 0, "Title.\n\nFirst line.\n\nMore below.\n\nLast wordsX")
+        ] {
+            try await loadAndEdit()
+            let now = try await inSource("""
+            const [node, at] = place(side.textContent.indexOf(onto) + after), spot = document.createRange();
+            spot.setStart(node, at); spot.setEnd(node, at);
+            const box = spot.getClientRects()[0] || spot.getBoundingClientRect(), data = new DataTransfer();
+            data.setData('application/editor', '1');
+            data.setData('text/plain', words);
+            select(words);
+            const drop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data,
+                                                 clientX: box.left, clientY: box.top + box.height / 2 });
+            node.parentElement.dispatchEvent(drop);
+            await settle();
+            return window.__ouroEditor.getValue().trimEnd();
+            """, ["words": words, "onto": onto, "after": after])
+            XCTAssertEqual(now, expected, "dragging \(words) into \(onto)")
+        }
+    }
+
+    private func loadAndEdit() async throws {
+        model.bridge?.setMarkdown("Title.\n\nFirst line.\n\nMore below.\n\nLast words\n")
+        try await Task.sleep(for: .milliseconds(300))
+        let edited = try await inSource("""
+        getSelection().collapse(...place(side.textContent.indexOf('Last words') + 10));
+        document.execCommand('insertText', false, 'X');
+        await settle();
+        return window.__ouroEditor.getValue().trimEnd();
+        """)
+        XCTAssertEqual(edited, "Title.\n\nFirst line.\n\nMore below.\n\nLast wordsX")
+    }
+
+    private func inSource(_ body: String, _ arguments: [String: Any] = [:]) async throws -> String? {
+        try await web.callAsyncJavaScript("""
+        const side = document.querySelector('.vditor-sv'), settle = () => new Promise(done => setTimeout(done, 900));
+        const place = (at, end = true) => {
+          const walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const length = walk.currentNode.data.length;
+            if (end ? at <= length : at < length) { return [walk.currentNode, at]; }
+            at -= length;
+          }
+        };
+        const select = words => {
+          const from = side.textContent.indexOf(words);
+          getSelection().setBaseAndExtent(...place(from, false), ...place(from + words.length));
+        };
+        side.focus({ preventScroll: true });
+        \(body)
+        """, arguments: arguments, contentWorld: .page) as? String
+    }
 }
