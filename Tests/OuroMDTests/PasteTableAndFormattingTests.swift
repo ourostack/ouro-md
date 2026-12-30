@@ -421,7 +421,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("<p>\(plain("<b>one</b><i>two</i>"))</p>", "First.**one***two*"),
             ("<strong><a href=\"https://e.com\"><h3>Title</h3><p>Sub</p></a></strong>", "First.[**Title Sub**](https://e.com)"),
             ("<p>\(plain("<a name=\"top\">one</a>"))</p>", "First.one"),
-            ("<p><b>注意：</b>文字</p>", "First.**注意**：文字")
+            ("<p>one <a name=\"top\">two</a> three</p>", "First.one two three"),
+            ("<a href=\"https://e.com\"><h3>One</h3></a><p>\(plain("q"))</p>", "First.[One](https://e.com)q"),
+            ("<strong><a href=\"https://e.com\"><h3 style=\"font-weight:400\">One</h3></a></strong>", "First.[One](https://e.com)"),
+            ("<p>\(plain("<i><b>one</b> <a href=\"https://e.com\">two</a> three<b>four</b></i>"))</p>", "First.***one** [two](https://e.com)* three**four**"),
+            ("<p>\(plain("<i>これは<b>重要</b>な本で<b>注意</b>してください。</i>"))</p>", "First.*これ*は**重要**な*本*で**注意**し*てください。*")
         ] {
             let page = try await paste("one two\nthree", html: html, in: "First.", at: "First.", after: 6)
             XCTAssertEqual(page, saved, html)

@@ -3379,24 +3379,24 @@
   // words inside their own paragraph, cell or link: Markdown's can't go around more.
   function markPastedWords(body) {
     var odd = Array.from(body.querySelectorAll("b,strong,i,em")).some(function (element) {
-      var kind = /^[BS]/.test(element.tagName) ? "b" : "i", before = element.previousSibling, after = element.nextSibling;
-      return (after && /[\p{P}\p{S}]\n[^\s\p{P}\p{S}]/u.test(element.textContent + "\n" + after.textContent)) ||
-        (before && /[^\s\p{P}\p{S}]\n[\p{P}\p{S}]/u.test(before.textContent + "\n" + element.textContent)) ||
-        styledAs(element, kind) === false || element.querySelector(PASTED_BLOCKS) ||
+      var kind = /^[BS]/.test(element.tagName) ? "b" : "i";
+      return styledAs(element, kind) === false || element.querySelector(PASTED_BLOCKS) ||
         Array.from(element.querySelectorAll("[style]")).some(function (part) { return styledAs(part, kind) === false; });
     });
-    if (!odd) { return false; }
+    var open = function (element) { element.replaceWith.apply(element, Array.from(element.childNodes)); };
+    var anchors = body.querySelectorAll("a:not([href])");   // places to link to, which Lute makes links to nowhere
+    if (!odd) { anchors.forEach(open); return anchors.length > 0; }
     var looks = function (node, kind) {
       for (var element = node.parentElement; element && element !== body; element = element.parentElement) {
         var heading = kind === "b" && element.closest("h1,h2,h3,h4,h5,h6"), tag = element.tagName;
-        if (element === heading) { return !!heading.closest("a[href]"); }   // which can't stay a heading
+        if (heading && heading.closest("a[href]")) { heading = null; }   // its words can't stay a heading
+        if (element === heading && heading) { return false; }
         var styled = styledAs(element, kind), marks = kind === "b" ? /^(B|STRONG)$/.test(tag) : /^(I|EM)$/.test(tag);
         if (styled === false || (styled && !heading)) { return styled; }
         if (marks) { return true; }
       }
       return false;
     };
-    var open = function (element) { element.replaceWith.apply(element, Array.from(element.childNodes)); };
     var words = new Map(), walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
       var text = walk.currentNode, holder = text.parentElement;
@@ -3407,9 +3407,9 @@
     body.querySelectorAll("b,strong,i,em").forEach(function (element) {
       if (!element.closest("pre")) { open(element); }
     });
+    anchors.forEach(open);
     // A link's words are one line, and Lute runs a description list's together.
     body.querySelectorAll("a").forEach(function (link) {
-      if (!link.hasAttribute("href")) { open(link); return; }
       if (link.querySelector("table,ul,ol,pre")) { return; }
       link.querySelectorAll(PASTED_BLOCKS).forEach(function (block) {
         if (block.previousSibling && !/\s$/.test(block.previousSibling.textContent)) { block.before(" "); }
@@ -3441,14 +3441,19 @@
       });
     });
     // Where bold or italic starts more than once in words that go together, marks between two letters are read as the
-    // wrong ones, so a word that changes there is only bold.
+    // wrong ones, so a word that changes there is only bold. Text without spaces, such as Japanese, changes by the letter.
+    var LETTER = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\u30fc";
+    var wordBefore = new RegExp("[^\\s" + LETTER + "]*$", "u"), wordAfter = new RegExp("^[^\\s" + LETTER + "]*", "u");
+    var meets = new RegExp("[^\\s\\p{P}\\p{S}]\\n[^\\s\\p{P}\\p{S}]|[" + LETTER + "]\\n[^\\s|]|[^\\s|]\\n[" + LETTER + "]", "u");
+    var parts = new RegExp("\\s+|[" + LETTER + "]|[^\\s" + LETTER + "]+", "gu");
     var together = [];
     var settle = function () {
       var starts = 0, was = {}, line = "", changes = [];
       together.forEach(function (leaf, at) {
         var look = words.get(leaf);
+        if (!look) { line += "|"; return; }   // a link's or a picture's edge
         starts += (look.b && !was.b) + (look.i && !was.i);
-        if (at && (look.b !== was.b || look.i !== was.i) && /[^\s\p{P}\p{S}]$/u.test(line) && /^[^\s\p{P}\p{S}]/u.test(leaf.textContent)) {
+        if (at && (look.b !== was.b || look.i !== was.i) && meets.test(line.slice(-2) + "\n" + leaf.textContent.slice(0, 2))) {
           changes.push(line.length);
         }
         was = look;
@@ -3457,11 +3462,13 @@
       var from = 0;
       if (starts > 2 && changes.length) {
         together.forEach(function (leaf) {
-          var look = words.get(leaf), start = from, pieces = leaf.nodeType === 3 ? leaf.data.match(/\s+|\S+/g) || [""] : [leaf.textContent];
+          var look = words.get(leaf), start = from;
+          if (!look) { from++; return; }
+          var pieces = leaf.nodeType === 3 ? leaf.data.match(look.b ? /\s+|\S+/g : parts) || [""] : [leaf.textContent];
           pieces.forEach(function (piece, at) {
             var end = start + piece.length, rest = at < pieces.length - 1 && leaf.splitText(piece.length);
-            var wordStart = start - /\S*$/.exec(line.slice(0, start))[0].length, wordEnd = end + /^\S*/.exec(line.slice(end))[0].length;
-            var changed = /\S/.test(piece) && changes.some(function (change) { return change > wordStart && change < wordEnd; });
+            var wordStart = start - wordBefore.exec(line.slice(0, start))[0].length, wordEnd = end + wordAfter.exec(line.slice(end))[0].length;
+            var changed = /\S/.test(piece) && changes.some(function (change) { return change >= wordStart && change <= wordEnd; });
             words.set(leaf, { b: look.b, i: look.i && !changed, blank: look.blank || !/\S/.test(piece) });
             start = end;
             leaf = rest;
@@ -3472,9 +3479,11 @@
       together = [];
     };
     (function visit(node) {
-      var look = words.get(node), apart = node.nodeType === 1 && node.matches(PASTED_BLOCKS + ",a,br,img");
+      var look = words.get(node), apart = node.nodeType === 1 && node.matches(PASTED_BLOCKS + ",br"), edge = node.nodeType === 1 && node.matches("a,img");
       if (apart || (look && !look.b && !look.i)) { settle(); }
+      if (edge) { together.push(node); }
       if (look) { if (look.b || look.i) { together.push(node); } } else { Array.from(node.childNodes).forEach(visit); }
+      if (edge) { together.push(node); }
       if (apart) { settle(); }
     })(body);
     settle();
