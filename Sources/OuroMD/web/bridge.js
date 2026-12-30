@@ -3188,8 +3188,13 @@
     });
     wrappers.forEach(function (wrapper) {
       // A normal-weight run inside bold text ends that bold run and starts another after it.
-      var bold;
-      while (wrapper.parentElement && (bold = wrapper.parentElement.closest("b,strong"))) {
+      var bold = wrapper.parentElement;
+      while (bold) {
+        if (!/^(B|STRONG)$/.test(bold.tagName) &&
+            !(bold.tagName === "SPAN" && /^(bold|[6-9]00)$/.test(bold.style.fontWeight))) {
+          bold = bold.parentElement;
+          continue;
+        }
         var before = bold.cloneNode(false), after = bold.cloneNode(false), range = document.createRange();
         range.selectNodeContents(bold);
         range.setEndBefore(wrapper);
@@ -3197,6 +3202,11 @@
         range.selectNodeContents(bold);
         range.setStartAfter(wrapper);
         after.append(range.extractContents());
+        [before, after].forEach(function (part) {
+          Array.from(part.querySelectorAll("span,b,strong,i,em")).reverse().forEach(function (element) {
+            if (!element.hasChildNodes()) { element.remove(); }
+          });
+        });
         var parents = [], parent = wrapper.parentElement;
         while (parent !== bold) { parents.push(parent); parent = parent.parentElement; }
         var middle = wrapper;
@@ -3205,7 +3215,25 @@
           copy.append(middle);
           middle = copy;
         });
+        if (bold.tagName === "SPAN") {
+          var plain = bold.cloneNode(false), ancestor = bold.parentElement;
+          plain.style.fontWeight = "";
+          plain.append(middle);
+          middle = plain;
+          while (ancestor && !/^(B|STRONG)$/.test(ancestor.tagName) &&
+                 !(ancestor.tagName === "SPAN" && /^(bold|[6-9]00)$/.test(ancestor.style.fontWeight))) {
+            ancestor = ancestor.parentElement;
+          }
+          if (!ancestor) {
+            var beforeMark = document.createElement("b"), afterMark = document.createElement("b");
+            beforeMark.append(before);
+            afterMark.append(after);
+            before = beforeMark;
+            after = afterMark;
+          }
+        }
         bold.replaceWith(before, middle, after);
+        bold = middle.parentElement;
       }
       // Spans side by side share their marks: Markdown doesn't read **one****two** as bold.
       [["b", "b,strong", function (span) { return /^(bold|[6-9]00)$/.test(span.style.fontWeight) && !span.closest("h1,h2,h3,h4,h5,h6"); }],

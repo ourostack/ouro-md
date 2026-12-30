@@ -370,6 +370,14 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let italic = "<b><i>one <strong style=\"font-weight:normal\">two</strong> three</i></b>"
         let keptItalic = try await paste("one two three", html: italic, in: "First.", at: "First.", after: 6)
         XCTAssertEqual(keptItalic, "First.***one*** *two* ***three***")
+        let styled = "<p><span style=\"font-weight:700\">before <strong style=\"font-weight:normal\">plain</strong> after</span></p><p>two</p>"
+        let styledPage = try await paste("before plain after\ntwo", html: styled, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(styledPage, "First.\n\n**before** plain **after**\n\ntwo")
+        let styledCell = try await paste("before plain after\ntwo", html: styled, in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(styledCell), ["Boat", "Colour", "Swift", "**before** plain **after**<br />two"])
+        let styledRuns = "<span style=\"font-weight:700\">one <b style=\"font-weight:normal\">two</b> three <strong style=\"font-weight:400\">four</strong> five</span>"
+        let separatedStyled = try await paste("one two three four five", html: styledRuns, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(separatedStyled, "First.**one** two **three** four **five**")
     }
 
     /// ourostack/ouro-md#373
