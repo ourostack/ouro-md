@@ -81,7 +81,6 @@ final class PasteKeepsSpacesTests: XCTestCase {
         page.focus();
         const at = node.data.indexOf(word ?? (after + through)) + after.length;
         getSelection().setBaseAndExtent(node, at, node, at + through.length);
-        const before = window.__ouroEditor.getValue();
         const data = new DataTransfer();
         data.setData('text/plain', plain);
         if (html) data.setData('text/html', html);
@@ -211,7 +210,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
 
     private func pasteUpToOne(from: String) async throws {
         model.bridge?.setMarkdown("Say `one two`.\n")
-        try await waitForRenderedText("Say one two.")
+        try await waitForRenderedText("one two")
         XCTAssertFalse(model.isDirty)
         _ = try await web.callAsyncJavaScript("""
         const walk = document.createTreeWalker(document.querySelector('.vditor-ir .vditor-reset p'), NodeFilter.SHOW_TEXT);
@@ -239,7 +238,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
 
     func testFormattedTextKeepsItsSpacesInSourceMode() async throws {
         model.setMode("sv")
-        try await waitForRenderedText("Thefirst line.", selector: ".vditor-sv")
+        try await waitForRenderedText("The first line.", selector: ".vditor-sv")
         let both = try await paste(" pasted ", html: "<span> pasted </span>", after: "The", in: "Thefirst line.")
         XCTAssertEqual(both, "The pasted |first line.")
         let plain = try await paste(" pasted ", after: "The", in: "Thefirst line.")

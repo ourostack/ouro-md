@@ -64,7 +64,6 @@ final class PasteTableAndFormattingTests: XCTestCase {
         page.focus();
         const offset = node.data.indexOf(target) + after;
         getSelection().setBaseAndExtent(node, offset, node, offset + selecting);
-        const before = window.__ouroEditor.getValue();
         const data = new DataTransfer();
         data.setData('text/plain', plain);
         if (html) data.setData('text/html', html);

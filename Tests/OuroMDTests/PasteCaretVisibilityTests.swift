@@ -150,6 +150,7 @@ final class PasteCaretVisibilityTests: XCTestCase {
             try pasteboard("\n\nharbour\n\nzebra")
             XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
             try await waitForText(web, present: true)
+            // Let the paste close its undo group before undoing it.
             try await Task.sleep(for: .seconds(1.2))
             _ = try await web.evaluateJavaScript("""
             (() => {
