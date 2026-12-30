@@ -288,16 +288,19 @@ final class ExportedDrawingsTests: XCTestCase {
     }
 
     func testLongNotesDoNotShrinkAFormulaThatFits() async throws {
-        let note = (1...18).map { "    line \($0)" }.joined(separator: "\n\n")
-        try await open("One[^1].\n\n$$\nQ^2\n$$\n\n[^1]: line 0\n\n\(note)\n")
         var settings = PrintLayoutSettings.default
         settings.fontSize = 24
-        let pdf = try await exportedPDF(settings)
-        let letters = (0..<pdf.pageCount).compactMap { pdf.page(at: $0) }.compactMap { page -> CGRect? in
+        let more = (1...18).map { "\n\n    line \($0)" }.joined()
+        var widths: [CGFloat] = []
+        for note in ["line 0", "line 0" + more] {
+            try await open("One[^1].\n\n$$\nQ^2\n$$\n\n[^1]: \(note)\n")
+            let page = try XCTUnwrap(try await exportedPDF(settings).page(at: 0))
             let at = ((page.string ?? "") as NSString).range(of: "Q").location
-            return at == NSNotFound ? nil : page.characterBounds(at: at)
+            guard at != NSNotFound else { return XCTFail("no formula in: \(page.string ?? "")") }
+            widths.append(page.characterBounds(at: at).width)
         }
-        XCTAssertGreaterThan(try XCTUnwrap(letters.first).width, 15)
+        XCTAssertGreaterThan(widths[0], 5)
+        XCTAssertEqual(widths[1], widths[0], accuracy: 0.5)
     }
 
     func testADrawingCarriesItsOwnPartsAndLeavesTheDocumentsLinksAlone() async throws {
