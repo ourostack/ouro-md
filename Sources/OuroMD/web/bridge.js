@@ -2076,7 +2076,12 @@
     var found = null;
     for (var i = 0; i < all.pieces.length; i++) {
       var piece = all.pieces[i], length = piece.node.length;
-      if (beforeWord && at < piece.start + length) { return { node: piece.node, offset: Math.max(0, at - piece.start) }; }
+      if (beforeWord && at < piece.start + length) {
+        // Typing between an emoji and its hidden name is lost, so go before both.
+        var emoji = at <= piece.start && i && piece.node.parentElement.closest("[data-type='emoji']");
+        if (emoji && emoji.contains(all.pieces[i - 1].node)) { return { node: all.pieces[i - 1].node, offset: 0 }; }
+        return { node: piece.node, offset: Math.max(0, at - piece.start) };
+      }
       if (piece.start >= at && found) { break; }
       if (length) { found = { node: piece.node, offset: Math.min(length, Math.max(0, at - piece.start)) }; }
     }
@@ -2127,6 +2132,8 @@
     var next = best < b.at.length ? b.at[best] : to.text.length;
     var between = from.text.slice(end, at), restOfLine = from.text.slice(at).split("\n")[0];
     if (best < b.at.length && (a.at[before] === at || ((!before || /\n/.test(between)) && /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(restOfLine)))) {
+      // A quote mark or an emoji's name can start the line. Marks that format it stay before the cursor.
+      for (var first = a.at[before]; first > at && from.text.charAt(first - 1) === to.text.charAt(next - 1) && !/[\s*_~`#>|=[\]!\\$^+-]/.test(to.text.charAt(next - 1)); first--) { next -= 1; }
       return { at: next, beforeWord: true };
     }
     var place = best ? b.at[best - 1] + b.letters[best - 1].length : 0;

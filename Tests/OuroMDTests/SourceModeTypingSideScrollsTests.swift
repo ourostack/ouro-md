@@ -656,6 +656,41 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         }
     }
 
+    /// Typing beside an emoji's hidden name loses the letter.
+    func testSwitchingViewsKeepsACursorBeforeALinesFirstMark() async throws {
+        for line in ["- :x: Done", "&copy; Entity", "\"Quoted\" words", "(In brackets)"] {
+            let marker = line.hasPrefix("- ") ? "- " : "", words = String(line.dropFirst(marker.count))
+            for (from, to) in [("sv", "ir"), ("ir", "sv")] {
+                model.setMode("sv")
+                try await waitForMode("sv")
+                model.bridge?.setMarkdown("Before this.\n\n\(line)\n")
+                try await Task.sleep(for: .milliseconds(200))
+                model.setMode(from)
+                try await waitForMode(from)
+                _ = try await web.callAsyncJavaScript("""
+                const vditor = window.__ouroEditor.vditor, side = vditor[vditor.currentMode].element;
+                const walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+                side.focus({ preventScroll: true });
+                let text = '';
+                while (walk.nextNode()) {
+                  const at = side === vditor.sv.element ? side.textContent.indexOf(words) - text.length : 0;
+                  const mark = walk.currentNode.data.search(/[^\\s\\u200b]/);
+                  if (side === vditor.sv.element ? at >= 0 && at < walk.currentNode.length : text.includes('this.') && mark >= 0) {
+                    getSelection().collapse(walk.currentNode, Math.max(at, mark));
+                    return;
+                  }
+                  text += walk.currentNode.data;
+                }
+                """, arguments: ["words": words], contentWorld: .page)
+                model.setMode(to)
+                try await waitForMode(to)
+                try await Task.sleep(for: .milliseconds(300))
+                let now = try await web.evaluateJavaScript("document.execCommand('insertText', false, 'X'), window.__ouroEditor.getValue()") as? String ?? ""
+                XCTAssertTrue(now.contains("\n\(marker)X\(words)"), "from \(from): \(now.debugDescription)")
+            }
+        }
+    }
+
     /// The cursor is above the lines being read, in the text Vditor splits.
     func testSwitchingViewsKeepsTheLinesBeingReadInACodeBlock() async throws {
         let around = (1...30).map { "Paragraph \($0)." }.joined(separator: "\n\n")
