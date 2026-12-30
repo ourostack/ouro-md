@@ -181,6 +181,28 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    func testABackslashAlreadyInTheCellStaysBesideAPastedBar() async throws {
+        let head = "| Boat | Colour |\n| --- | --- |\n| Swift | "
+        for (cell, target, after, text, result) in [
+            (#"C:\"#, #"C:\"#, 3, "| q\nr", #"C:\\\| q<br />r"#),
+            (#"`C:\`"#, #"C:\"#, 3, "| q\nr", #"`C:\| q r`"#),
+            (#"a \| z"#, "| z", 0, "x\nC:\\", #"a x<br />C:\\\| z"#)
+        ] {
+            let pasted = try await paste(text, in: head + cell + " |", at: target, after: after)
+            XCTAssertTrue(pasted.hasSuffix("| Swift | \(result) |"), pasted)
+        }
+    }
+
+    func testTypingABackslashInFrontOfABarKeepsTheRestOfTheCell() async throws {
+        for row in [#"| Swift | a \| z end |"#, #"| a \| z end | Swift |"#] {
+            // Pasting one letter puts the caret in front of the bar.
+            _ = try await paste("w", in: "| Boat | Hue |\n| --- | --- |\n" + row, at: "| z")
+            try await type("\\")
+            let kept = try await saved().trimmingCharacters(in: .newlines)
+            XCTAssertTrue(kept.hasSuffix(row.replacingOccurrences(of: #"\|"#, with: #"w\|"#)), kept)
+        }
+    }
+
     func testEveryWordBesideABarIsPrintedAndCopied() async throws {
         let opened = "| Boat | Colour |\n| --- | --- |\n| p \\| q<br />r \\| s | Green |"
         for (text, markdown, row) in [
