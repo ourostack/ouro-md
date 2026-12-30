@@ -82,10 +82,11 @@ Nobody uploads or submits by hand. When a change with a new version merges:
 3. **App Store** sends it to App Review, hourly and after each upload, and it goes live on approval. A version
    already with App Review keeps its place, and the newest one goes after it is live.
 
-If the newest version doesn't get there, whatever the reason, an issue here says why within about an hour, and it closes once
-that version or a newer one is uploaded. A version whose CI failed is uploaded by itself once CI passes on its commit. An
-upload that was started and failed isn't tried again by itself, because its machine is billed: run **App Store upload** on
-main with `upload=true`. The **App Store upload** status on the version's commit records whether it was uploaded.
+If a version doesn't get there, whatever the reason, an issue here says why, and it closes once that version or a newer one is
+uploaded. The hourly run opens it, or after 90 minutes for an upload that is still waiting for a machine. A version whose CI
+failed is uploaded by itself once CI passes on its commit. An upload that was started and failed isn't tried again by itself,
+because its machine is billed: run **App Store upload** on main with `upload=true`. The **App Store upload** status on the
+version's commit links the run that uploaded it.
 
 A rejection, or anything else Apple refuses, opens an `app-review` issue here that says what to do. How it works:
 [the kit's manual](https://github.com/ourostack/apple-distribution-kit/blob/main/docs/manual.md#every-green-build-reaches-the-app-store).

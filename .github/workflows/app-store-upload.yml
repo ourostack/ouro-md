@@ -1,11 +1,11 @@
 name: App Store upload
 
 # Builds the sandboxed Mac App Store package, signs it with the Mac App Distribution and Mac Installer Distribution
-# identities, and validates it with App Store Connect. The newest version is uploaded once Release has published it and CI
-# passed on the same commit, whichever ends last; app-store.yml then sends it to App Review. CI can take two hours, so this
-# looks when each of them ends, and no machine waits (#469). The hourly look opens an issue here if the version didn't get
-# there, and closes it once that one or a newer one has. scripts/app-store-upload-due.py decides.
-# By hand it validates only, or uploads with upload=true, which is how to retry an upload that failed.
+# identities, and validates it with App Store Connect. A version is uploaded once Release has published it and CI passed on
+# the same commit, whichever ends last; app-store.yml then sends it to App Review. CI can take two hours, so this looks when
+# each of them ends, and no machine waits (#469). The hourly look opens an issue here if a version didn't get there, and
+# closes it once that one or a newer one has. scripts/app-store-upload-due.py decides.
+# By hand it only validates main, or with upload=true uploads the newest published version, which is how to retry one that failed.
 #
 # The run creates a temporary keychain, profile and API key file under RUNNER_TEMP and deletes the
 # keychain at the end, pass or fail. No signing material is printed or kept in the artifacts.
@@ -15,26 +15,20 @@ on:
   workflow_dispatch:
     inputs:
       upload:
-        description: Upload the validated package to App Store Connect
+        description: Upload the newest published version to App Store Connect
         type: boolean
         default: false
 
 permissions:
   contents: read
 
-# Runs take turns, so each sees what the one before it uploaded, and none that waits is replaced.
-concurrency:
-  group: app-store-upload
-  queue: max
-
-env:
-  STATUS: App Store upload
-
 jobs:
   # Free, so the billed runner starts only for a new version.
   ready:
     name: Is there a new version to upload
     if: github.ref == 'refs/heads/main'
+    # Decisions take turns, and so do uploads, but no decision waits for an upload: it has to report one that is stuck.
+    concurrency: { group: app-store-upload-decision, queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: { contents: read, actions: read, statuses: write, issues: write }
@@ -42,7 +36,6 @@ jobs:
       go: ${{ steps.decide.outputs.go }}
       commit: ${{ steps.decide.outputs.commit }}
       version: ${{ steps.decide.outputs.version }}
-      version-commit: ${{ steps.decide.outputs.version-commit }}
     steps:
       - uses: actions/checkout@v5
       - id: decide
@@ -55,26 +48,28 @@ jobs:
     name: Package for the Mac App Store
     needs: ready
     if: needs.ready.outputs.go == 'true'
+    concurrency: { group: app-store-upload, queue: max }
     runs-on: xcode-27
     timeout-minutes: 40
-    permissions: { contents: read, statuses: write }
+    permissions: { contents: read, actions: read, statuses: read }
     env:
       COMMIT: ${{ needs.ready.outputs.commit }}
       VERSION: ${{ needs.ready.outputs.version }} # Empty when this only validates.
-      VERSION_COMMIT: ${{ needs.ready.outputs.version-commit }}
     steps:
-      # "Re-run failed jobs" starts here without asking the job above again.
-      - name: Stop if a re-run finds it uploaded
-        if: env.VERSION && github.run_attempt > 1
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          state="$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION_COMMIT/status?per_page=100" --jq '.statuses[] | select(.context == env.STATUS) | .state')"
-          [[ "$state" != success ]] || { echo "::error::$VERSION is already in App Store Connect, so there is nothing to run again."; exit 1; }
-
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.COMMIT }}
+          ref: ${{ needs.ready.outputs.commit }}
           fetch-depth: 0
+
+      # The version's own commit can be older than this script.
+      - uses: actions/checkout@v5
+        with: { path: .ci/decision, sparse-checkout: scripts }
+
+      # "Re-run failed jobs" starts here without asking the job above again, and a newer version can be uploaded while this waits.
+      - name: Stop if this version or a newer one is uploaded
+        if: env.VERSION
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: python3 -I .ci/decision/scripts/app-store-upload-due.py --still-due
 
       - name: Select Xcode 27.2 (macOS 27.2 SDK)
         run: |
@@ -172,20 +167,10 @@ jobs:
         if: ${{ !env.VERSION }}
         run: ./scripts/package-app-store.sh --validate
 
+      # The script above reads this step's result to know that the version was uploaded.
       - name: Package, validate and upload
         if: env.VERSION
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          set -euo pipefail
-          ./scripts/package-app-store.sh --upload
-          for wait in 5 20 60 120 0; do
-            gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$VERSION_COMMIT" -f state=success -f context="$STATUS" \
-              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-              -f description="$VERSION is in App Store Connect" && exit 0
-            sleep "$wait"
-          done
-          echo "::error::$VERSION was uploaded, but GitHub didn't take the status that records it, so an issue will say it is missing."
-          exit 1
+        run: ./scripts/package-app-store.sh --upload
 
       - name: Record the package
         run: |
