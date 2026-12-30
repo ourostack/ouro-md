@@ -430,6 +430,10 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("<p>\(plain("<i><b>東京</b>は「首都」で、<b>大阪</b>は違う。</i>"))</p>", "First.**東京**は「首都」で、**大阪**は*違う。*"),
             ("<p>\(plain("<i>我们<b>必须</b>在《合同》中<b>注明</b>日期。</i>"))</p>", "First.*我*们**必须**在《合同》中**注明**日*期。*"),
             ("<p>\(plain("<i>มากครับ<b>ระวัง</b>ด้วย<b>ระวัง</b></i>"))</p>", "First.*มากครั*บ**ระวัง**ด้*ว*ย**ระวัง**"),
+            ("<p>\(plain("<i>น้ำ<b>ดื่ม</b>ได้ เก่า<b>น้ำ</b>ำมาก</i>"))</p>", "First.น้ำ**ดื่ม**ไ*ด้ เก่*า**น้ำ**ำ*มาก*"),
+            ("<p>Type <b><code>git</code></b><code>status</code> \(plain("q"))</p>", "First.Type **`git`**`status` q"),
+            ("<h3>Usage</h3><b><code>npm i</code></b> \(plain("works"))", "First.\n\n### Usage\n\n**`npm i`** works"),
+            ("<p>\(plain("Look<b>!</b><a href=\"https://e.com\">here</a>"))</p>", "First.Look**!**[here](https://e.com)"),
             // Lute reads text such as <div> as a tag, so these signs keep the marks beside them.
             ("<p>\(plain("use <b>&lt;</b>div<b>&gt;</b>."))</p>", "First.use **<**div**>**."),
             ("<a href=\"https://e.com\"><h3><b>One</b></h3></a><a href=\"https://e.com\"><h3><b>Two</b></h3></a><p>text \(plain("q"))</p>",

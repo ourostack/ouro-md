@@ -3426,12 +3426,18 @@
       if (!span.closest("pre,code,[class*='math' i],[class*='katex' i],[data-tex]")) { open(span); }
     });
     // Marks between a letter and a punctuation mark show as stars, so that punctuation stays outside them. A sign that
-    // could then become a tag, a quote or the like keeps its marks, since it would be gone from the page.
+    // could then become a tag, a picture, a list, an emoji or the like keeps its marks, or it would be gone from the page.
+    var means = function (signs, text, beside, side) {
+      var next = text.nextSibling, far = beside[side];
+      return /[<>[\]`\\$~|*_&#]/.test(signs) || (signs === text.data && /!$/.test(signs) && next && next.nodeName === "A") ||
+        (side === "previousSibling" && /^[.)]/.test(signs) && /^\s*\d+$/.test(beside.data)) ||
+        (/:/.test(signs) && /^[\w+-]+$/.test(beside.data) && far && (side === "nextSibling" ? /^:/ : /:$/).test(far.textContent));
+    };
     Array.from(words.keys()).forEach(function (text) {
       if (text.nodeType !== 3) { return; }
       [["previousSibling", /^[\p{P}\p{S}]+/u, /[^\s\p{P}\p{S}]$/u], ["nextSibling", /[\p{P}\p{S}]+$/u, /^[^\s\p{P}\p{S}]/u]].forEach(function (edge) {
         var beside = text[edge[0]], look = words.get(text), other = words.get(beside), signs = edge[1].exec(text.data);
-        if (!signs || /[<>[\]`\\$~|*_&#]/.test(signs[0]) || !other || beside.nodeType !== 3 || !edge[2].test(beside.data)) { return; }
+        if (!signs || !other || beside.nodeType !== 3 || !edge[2].test(beside.data) || means(signs[0], text, beside, edge[0])) { return; }
         var own = { b: look.b && other.b, i: look.i && other.i, blank: false };
         if (own.b === look.b && own.i === look.i) { return; }
         if (signs[0] === text.data) { words.set(text, own); return; }
@@ -3445,7 +3451,8 @@
     // wrong ones, so a word that changes there is only bold. Text without spaces, such as Japanese, can change between two letters.
     var LETTER = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\u30fc";
     var meets = new RegExp("[^\\s\\p{P}\\p{S}]\\n[^\\s\\p{P}\\p{S}]|[" + LETTER + "]\\n[^\\s|]|[^\\s|]\\n[" + LETTER + "]", "u");
-    var between = new RegExp("\\s\n|\n\\s|[" + LETTER + "]\\p{M}*\n[\\p{L}\\p{N}]|[\\p{L}\\p{N}]\\p{M}*\n(?!\\p{M})[" + LETTER + "]", "u");
+    // The vowel and the two marks here belong to the letter before them, though they count as letters.
+    var between = new RegExp("\\s\n|\n\\s|(?:[" + LETTER + "]\\p{M}*\n[\\p{L}\\p{N}]|[\\p{L}\\p{N}]\\p{M}*\n[" + LETTER + "])(?<!\n[\\p{M}\\u0e33\\uff9e\\uff9f])", "u");
     var together = [];
     var settle = function () {
       var starts = 0, was = {}, line = "", changes = [];
@@ -3511,11 +3518,12 @@
       }, undefined);
     };
     var reads = function (nodes) { return nodes.map(function (node) { return node.textContent; }).join(""); };
-    // Whether a link or the like has a letter right beside it, or in a paragraph there, which Lute puts on the same
-    // line. Marks between the two would show as stars.
+    // Whether a link or the like has a letter right beside it, or a link has one in the paragraph after it, which Lute
+    // puts on the same line. Marks between the two would show as stars.
     var touches = function (node, side) {
       var beside = node[side];
-      return node.nodeType === 1 && beside && (beside.nodeType === 3 || !/^(?:A|BR|HR|IMG|PRE|TABLE|UL|OL)$/.test(beside.tagName)) &&
+      return node.nodeType === 1 && beside && (beside.nodeType === 3 || /^[BI]$/.test(beside.tagName) ||
+        (side === "nextSibling" && node.tagName === "A" && /^(?:P|DIV|H[1-6])$/.test(beside.tagName))) &&
         (side === "nextSibling" ? /^[^\s\p{P}\p{S}]/u : /[^\s\p{P}\p{S}]$/u).test(beside.textContent);
     };
     var mark = function (nodes, kinds) {
