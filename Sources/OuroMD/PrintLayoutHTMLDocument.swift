@@ -172,6 +172,13 @@ enum PrintLayoutHTMLDocument {
           page-break-inside: avoid;
           -webkit-column-break-inside: avoid;
         }
+        .markdown-body .vditor-task {
+          list-style: none;
+        }
+        .markdown-body .vditor-task input {
+          margin: 0 0.5em 0 -1.3em;
+          vertical-align: middle;
+        }
         .markdown-body .ouro-print-keep-together {
           display: block;
         }
