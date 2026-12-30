@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ["0.9.215", "0.9.217"]
+        version: ["0.9.215", "0.9.216"]
     runs-on: macos-15
     timeout-minutes: 30
     steps:
