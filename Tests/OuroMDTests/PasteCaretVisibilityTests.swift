@@ -274,15 +274,17 @@ final class PasteCaretVisibilityTests: XCTestCase {
             XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
         }
         try await waitForText(web, present: true)
-        // assertVisible polls the caret, end-position, and source-preview predicates.
-        try await assertVisible(web, mode: mode, action: "paste", inTallCode: pasted == .code)
-        // Vditor records undo snapshots after its input delay; retain the settling window before undo.
+        // The view can look right before the preview redraws and code highlighting changes its height, and assertVisible
+        // passes on the first look that is right. This also lets the paste close its undo step.
         try await Task.sleep(for: .seconds(1.6))
+        try await assertVisible(web, mode: mode, action: "paste", inTallCode: pasted == .code)
 
         _ = try await web.evaluateJavaScript("window.ouro.undo(); 1")
         try await waitForText(web, present: false)
         _ = try await web.evaluateJavaScript("window.ouro.redo(); 1")
         try await waitForText(web, present: true)
+        // As after the paste: until it redraws, the preview still shows the text from before the undo.
+        try await Task.sleep(for: .seconds(1.6))
         try await assertVisible(web, mode: mode, action: "redo", inTallCode: pasted == .code)
     }
 
