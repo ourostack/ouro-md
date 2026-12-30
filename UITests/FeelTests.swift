@@ -58,7 +58,7 @@ final class FeelTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10), "the search panel never opened")
         field.click()
         field.typeText("harbour\r")
-        look(feel(), "search", sign: app.buttons["Search folder"])
+        look(feel(), "search", sign: app.descendants(matching: .any)["Open A long page.md at line 3"].firstMatch)
     }
 
     func testTheCommandPalette() {
