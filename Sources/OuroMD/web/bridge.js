@@ -3428,6 +3428,7 @@
     clean.setData("text/plain", spaced ? dt.getData("text/plain").replace(/\u00a0/g, " ") : dt.getData("text/plain"));
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     paste.ouroCleaned = true;
+    paste.ouroBelowTable = e.ouroBelowTable;
     e.target.dispatchEvent(paste);
   }
 
@@ -3566,8 +3567,7 @@
     clean.setData("text/plain", fence + "\n" + code.replace(/\n+$/, "") + "\n" + fence);
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     paste.ouroBelowTable = true;
-    // Sent to inline code, Vditor would write it in there.
-    vditor.vditor.ir.element.dispatchEvent(paste);
+    pasteInEditor(e, paste);
     return true;
   }
 
@@ -3576,8 +3576,8 @@
     return !!at && !!at.closest("td code,th code");
   }
 
-  // Vditor writes what lands on inline code into it, line ends too, which would split a table's row. Sent to the editor
-  // instead, it goes where it would from plain words.
+  // Vditor writes what lands on inline code into it, line ends too, which would split a table's row. Pasted in the
+  // editor instead, it goes where it would from plain words.
   function linesOffCellCode(e, dt) {
     var text = dt.getData("text/plain"), html = dt.getData("text/html");
     if (state.mode === "sv" || !state.editable || !html || !/[\r\n]/.test(text) || !onCellCode(e)) { return; }
@@ -3589,6 +3589,13 @@
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     // Typed into inline code, blocks of code would become one line.
     paste.ouroBelowTable = !!new DOMParser().parseFromString(html, "text/html").querySelector("pre");
+    pasteInEditor(e, paste);
+  }
+
+  // Sent to inline code, Vditor would write it in there. A paste replaces what is selected; a drop takes nothing away.
+  function pasteInEditor(e, paste) {
+    var sel = window.getSelection();
+    if (e.type === "drop" && sel.rangeCount) { sel.collapseToEnd(); }
     vditor.vditor.ir.element.dispatchEvent(paste);
   }
 
