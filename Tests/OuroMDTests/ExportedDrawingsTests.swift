@@ -294,7 +294,8 @@ final class ExportedDrawingsTests: XCTestCase {
         var widths: [CGFloat] = []
         for note in ["line 0", "line 0" + more] {
             try await open("One[^1].\n\n$$\nQ^2\n$$\n\n[^1]: \(note)\n")
-            let page = try XCTUnwrap(try await exportedPDF(settings).page(at: 0))
+            let pdf = try await exportedPDF(settings)
+            let page = try XCTUnwrap(pdf.page(at: 0))
             let at = ((page.string ?? "") as NSString).range(of: "Q").location
             guard at != NSNotFound else { return XCTFail("no formula in: \(page.string ?? "")") }
             widths.append(page.characterBounds(at: at).width)
