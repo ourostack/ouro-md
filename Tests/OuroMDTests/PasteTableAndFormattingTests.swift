@@ -241,6 +241,27 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    func testIndentedParagraphsStayInTheirCell() async throws {
+        for (text, inserted) in [("    one", "one"), ("    one\n    two", "one<br />two"), ("  \tone", "one"),
+                                 ("one\n\n    two", "one<br />two"), ("one\n\n \n\ttwo", "one<br />two"),
+                                 ("    if x:\n        # go", "if x:<br /># go")] {
+            for (target, index) in [("Green", 3), ("Colour", 1)] {
+                let pasted = try await paste(text, in: table, at: target)
+                var expected = ["Boat", "Colour", "Swift", "Green"]
+                expected[index] = inserted + target
+                XCTAssertEqual(cells(pasted), expected, "\(text.debugDescription) at \(target)")
+            }
+        }
+        let behind = try await paste("    one", in: table, at: "Swift", after: 5)
+        XCTAssertEqual(cells(behind), ["Boat", "Colour", "Swift one", "Green"])
+        let page = try await paste("    one\n    two", html: "<p>&nbsp;&nbsp;&nbsp; one</p><p>&nbsp;&nbsp;&nbsp; two</p>", in: table, at: "Green")
+        XCTAssertEqual(cells(page).count, 4, page)
+        let outside = try await paste("    one", in: "Before", at: "Before", after: 6)
+        XCTAssertNotEqual(outside, "Before one", "four spaces still start a code block outside a table")
+        let list = try await paste("one\n\n    - two\n\n- three", in: table, at: "Green")
+        XCTAssertEqual(Array(cells(list).prefix(4)), ["Boat", "Colour", "Swift", "Green"], "a list still goes below the table")
+    }
+
     func testLeadingTabPasteCanBeUndoneAndRedone() async throws {
         model.bridge?.setMarkdown(table + "\n")
         try await Task.sleep(for: .milliseconds(300))
