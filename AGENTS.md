@@ -35,6 +35,7 @@
 ## CI tiers
 
 - Pull requests run the four required checks (`Swift tests`, `Native scenario verifier`, `App bundle`, `Coverage`), plus the hosted window-chrome capture only when a pull request changes the window chrome itself (`window-chrome.yml` lists the paths).
+- A pull request that changes only documents, agent notes or the few other files `scripts/needs-mac.py` lists uses no Mac: `Swift tests` runs its other checks on Linux, and the other three are skipped, which GitHub counts as passed. A new kind of file gets the full set until it's on that list.
 - The pull request `next-version.yml` opens changes only the version, so it runs `Swift tests` alone. A commit somebody else pushes to it runs all four.
 - Every push to `main` that changes `Sources/` runs the full window-chrome capture. A red `main` run is fixed by whoever merged the change that turned it red, before their next pull request; if that agent is gone, the next agent to open a pull request here owns it.
 - Don't add a macOS job to every pull request when a step in an existing job will do: the organization shares five macOS slots, and each extra job waits for one.
