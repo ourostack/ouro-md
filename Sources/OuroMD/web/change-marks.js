@@ -11,7 +11,7 @@
     }
     var m = oldEnd - first, n = newEnd - first;
     // Bound quadratic work; large rewrites use increasing passage matches.
-    if (m * n <= 250000) {
+    if (m * n <= 4000000) {
       var width = n + 1, table = new Uint32Array((m + 1) * width);
       for (var i = m - 1; i >= 0; i--) {
         for (var j = n - 1; j >= 0; j--) {
@@ -78,7 +78,8 @@
     var result = after.map(function (signature) {
       return { signature: signature, marked: false, deletion: false, seen: false, atEnd: false };
     });
-    var pairs = matches(before, after), oldStart = 0, newStart = 0;
+    var pairs = matches(before, after), oldStart = 0, newStart = 0, moves = [];
+    var matched = new Set(pairs.map(function (pair) { return pair[1]; }));
     pairs.concat([[before.length, after.length]]).forEach(function (pair) {
       var oldStop = pair[0], newStop = pair[1];
       if (external) {
@@ -88,13 +89,20 @@
           if (gap < 0) {
             result.push({ signature: "", marked: true, deletion: true, seen: false, atEnd: false });
           } else {
-            result[gap].marked = true; result[gap].deletion = true;
-            result[gap].seen = false; result[gap].atEnd = newStop === after.length;
+            var kept = result[gap].marked && !result[gap].deletion;
+            result[gap].marked = true; result[gap].deletion = !kept;
+            result[gap].seen = false; result[gap].atEnd = !kept && newStop === after.length;
           }
         }
       } else {
         for (var k = oldStart; k < oldStop; k++) {
           if (!before[k].marked) { continue; }
+          // A passage the person moved takes its cue along.
+          var moved = newStart === newStop || after.slice(newStart, newStop).indexOf(before[k].signature) < 0
+            ? after.findIndex(function (signature, at) { return signature === before[k].signature && !matched.has(at); }) : -1;
+          if (moved >= 0 && !before[k].deletion) { moves.push([moved, before[k]]); continue; }
+          // One the person deleted takes it away. A cue for something an agent deleted stays where that was.
+          if (newStart === newStop && after.length && !before[k].deletion) { continue; }
           var target = Math.min(newStart + k - oldStart, newStop - 1), score = -1;
           for (var t = newStart; t < newStop; t++) {
             var s = similarity(before[k].signature, after[t]);
@@ -112,12 +120,16 @@
         var gapMark = result[newStop];
         result[newStop] = Object.assign({}, before[oldStop], { signature: after[newStop] });
         if (gapMark.marked) {
-          result[newStop].marked = true; result[newStop].deletion = gapMark.deletion;
-          result[newStop].seen = false; result[newStop].atEnd = gapMark.atEnd;
+          // A passage with a cue of its own keeps it: the short cue for a deletion would hide it.
+          if (!before[oldStop].marked || before[oldStop].deletion) {
+            result[newStop].deletion = gapMark.deletion; result[newStop].atEnd = gapMark.atEnd;
+          }
+          result[newStop].marked = true; result[newStop].seen = false;
         }
       }
       oldStart = oldStop + 1; newStart = newStop + 1;
     });
+    moves.forEach(function (move) { result[move[0]] = Object.assign({}, move[1]); });
     return result;
   }
 
@@ -133,51 +145,69 @@
     var nextButton = document.getElementById("ouro-next-change");
     var offscreen = [];
 
-    function isList(node) { return node.tagName === "UL" || node.tagName === "OL"; }
+    var LIST = "UL, OL", QUOTE = "BLOCKQUOTE, DIV:not(.vditor-ir__node)";
 
-    // Every list item is a passage of its own, nested ones too, so a cue stands beside the item that changed.
+    // A list, or a quote, callout or footnote with a list in it: the items inside are passages of their own.
+    function holdsItems(node) {
+      return node.matches(LIST) || (node.matches(QUOTE) && Array.from(node.querySelectorAll("li")).some(function (item) {
+        return !item.closest(".vditor-ir__preview");
+      }));
+    }
+
+    // Every list item is a passage, however deep it is, so a cue stands beside the item that changed. The items inside
+    // it, and any words after them, are passages too.
     function passageNodes(root) {
       var nodes = [];
       Array.from(root.children).forEach(function (node) {
         if (node.matches("script, style, .vditor-ir__preview")) { return; }
-        if (!isList(node)) { nodes.push(node); return; }
-        Array.from(node.children).forEach(function (item) {
-          nodes.push(item);
-          Array.from(item.children).filter(isList).forEach(function (list) {
-            nodes.push.apply(nodes, passageNodes({ children: [list] }));
-          });
-        });
+        if (holdsItems(node)) { nodes.push.apply(nodes, passageNodes(node)); return; }
+        var first = node.tagName === "LI" ? Array.from(node.children).find(holdsItems) : null;
+        if (!first) { nodes.push(node); return; }
+        var own = ownContent(node);
+        if (own.textContent.trim() || own.querySelector("input, img")) { nodes.push(node); }
+        for (var part = first; part; part = part.nextElementSibling) {
+          nodes.push.apply(nodes, passageNodes({ children: [part] }));
+        }
       });
       return nodes;
     }
 
-    // A list item without the lists inside it, whose items are passages themselves.
+    // A list item up to the first list inside it.
     function ownContent(node) {
-      if (node.tagName !== "LI" || !Array.from(node.children).some(isList)) { return node; }
-      var own = node.cloneNode(true);
-      Array.from(own.children).filter(isList).forEach(function (list) { list.remove(); });
+      if (node.tagName !== "LI" || !Array.from(node.children).some(holdsItems)) { return node; }
+      var own = node.cloneNode(true), rest = Array.from(own.children).find(holdsItems);
+      while (rest) { var next = rest.nextSibling; rest.remove(); rest = next; }
       return own;
     }
 
+    // The bars stand in one line at the edge of the page, however far in the passage is.
     function passageRect(node, root) {
       var rect = node.getBoundingClientRect(), block = node;
-      var nested = node.tagName === "LI" && Array.from(node.children).find(isList);
-      while (block.parentElement && block !== root && block.parentElement !== root) { block = block.parentElement; }
+      var inner = node.tagName === "LI" && Array.from(node.children).find(holdsItems);
+      while (block !== root && block.parentElement && block.parentElement !== root) { block = block.parentElement; }
       return { left: block.getBoundingClientRect().left, top: rect.top,
-        bottom: nested ? Math.max(rect.top, nested.getBoundingClientRect().top) : rect.bottom };
+        bottom: Math.max(rect.top + 3, inner ? inner.getBoundingClientRect().top : rect.bottom) };
+    }
+
+    // The lists and quotes a passage is in, so that one moved in or out a level has changed.
+    function place(node) {
+      var path = node.tagName;
+      for (var outer = node.parentElement; outer; outer = outer.parentElement) {
+        if (outer.matches("UL, OL, BLOCKQUOTE")) { path = outer.tagName + ">" + path; }
+      }
+      return path;
     }
 
     function signatures(nodes) {
       return nodes.map(function (passage) {
         var node = ownContent(passage);
-        var kind = passage.tagName === "LI" && passage.parentElement ? passage.parentElement.tagName + ">LI" : passage.tagName;
         var formatting = Array.from(node.querySelectorAll("strong, em, del, a, code, img, input")).map(function (el) {
           var destination = el.tagName === "A" ? el.getAttribute("href")
             : el.tagName === "IMG" ? el.getAttribute("src") + "|" + el.getAttribute("alt")
             : el.tagName === "INPUT" ? (el.hasAttribute("checked") ? "ticked" : "") : "";
           return el.tagName + ":" + destination;
         }).join(",");
-        return kind + "|" + options.text(node) + "|" + formatting;
+        return place(passage) + "|" + options.text(node) + "|" + formatting;
       });
     }
 
@@ -187,6 +217,18 @@
       var template = document.createElement("template");
       template.innerHTML = html;
       return md.trim() ? signatures(passageNodes(template.content)) : [];
+    }
+
+    // Markdown has no empty nested item, so while the person starts one the page has a passage more than the Markdown.
+    function besideMarkdown(nodes) {
+      if (nodes.length === snapshotSignatures.length) { return nodes; }
+      var beside = [], last = -1;
+      var pairs = new Map(matches(snapshotSignatures.map(function (signature) { return { signature: signature }; }), signatures(nodes)));
+      snapshotSignatures.forEach(function (_, index) {
+        last = pairs.has(index) ? pairs.get(index) : Math.min(last + 1, nodes.length - 1);
+        beside.push(nodes[last]);
+      });
+      return beside;
     }
 
     function passages() {
@@ -201,7 +243,7 @@
           snapshotSignatures = next;
           snapshotMarkdown = md;
         }
-        return { nodes: nodes, signatures: snapshotSignatures };
+        return { nodes: besideMarkdown(nodes), signatures: snapshotSignatures };
       }
       return {
         nodes: nodes,
@@ -221,18 +263,21 @@
       if (options.mode() === "sv" || !options.root()) { nextButton.hidden = true; return; }
       var root = options.root();
       var top = options.viewportTop ? options.viewportTop() : 0;
-      if (resizeObserver && (observedRoot !== root || observedNodes.length !== current.nodes.length
-          || current.nodes.some(function (node, index) { return node !== observedNodes[index]; }))) {
+      // A list item can't grow without its list growing.
+      var blocks = Array.from(root.children);
+      if (resizeObserver && (observedRoot !== root || observedNodes.length !== blocks.length
+          || blocks.some(function (node, index) { return node !== observedNodes[index]; }))) {
         resizeObserver.disconnect(); resizeObserver.observe(root); observedRoot = root;
-        observedNodes = current.nodes.slice();
+        observedNodes = blocks;
         observedNodes.forEach(function (node) { resizeObserver.observe(node); });
       }
+      var bars = [];
       rows.forEach(function (mark, index) {
         if (!mark.marked) { return; }
         var node = current.nodes[index] || options.root();
         if (!node) { return; }
+        if (!node.getClientRects().length) { return; }
         var rect = passageRect(node, root);
-        if (rect.bottom <= rect.top) { return; }
         var bounds = mark.deletion
           ? { top: mark.atEnd ? rect.bottom - 3 : rect.top, bottom: mark.atEnd ? rect.bottom : rect.top + 3 }
           : rect;
@@ -245,8 +290,10 @@
         bar.style.left = Math.max(3, rect.left - 10) + "px";
         bar.style.top = bounds.top - top + "px";
         bar.style.height = Math.max(3, bounds.bottom - bounds.top) + "px";
-        overlay.appendChild(bar);
+        bars.push(bar);
       });
+      // Together, after every place has been read: one at a time, each would lay the page out again.
+      overlay.replaceChildren.apply(overlay, bars);
       nextButton.hidden = offscreen.length === 0;
     }
 
