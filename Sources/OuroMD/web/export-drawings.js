@@ -119,6 +119,15 @@
     });
   }
 
+  // A renderer can leave an empty frame, or a picture that only says it failed. The text is worth more than either.
+  function checkPicture(item) {
+    var failed = item.querySelector('.error-icon, svg[aria-roledescription="error"]');
+    var drawn = item.querySelector("img, .katex") || Array.from(item.querySelectorAll(
+      "svg path, svg line, svg rect, svg circle, svg ellipse, svg polygon, svg polyline, svg text, svg image, svg use, svg foreignObject"
+    )).some(function (shape) { return !shape.closest("defs, marker, clipPath, mask, symbol"); });
+    if (failed || !drawn) { throw new Error("not drawn"); }
+  }
+
   // Names inside a drawing would otherwise answer the document's own links: "database" is in every sequence diagram.
   var drawings = 0;
   function keepNamesApart(item) {
@@ -188,6 +197,7 @@
         try {
           if (waiting.indexOf(jobs[i]) >= 0 || jobs[i].item.classList.contains("vditor-reset--error")) { throw new Error("not drawn"); }
           if (rules.finish) { await rules.finish(jobs[i].item); }
+          checkPicture(jobs[i].item);
           letItScale(jobs[i].item);
           keepNamesApart(jobs[i].item);
           place(jobs[i], kind);

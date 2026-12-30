@@ -235,7 +235,29 @@ final class ExportedDrawingsTests: XCTestCase {
         let pdf = try await exportedPDF()
         let text = try XCTUnwrap(pdf.string)
         for last in ["y", "z", "w", "v"] { XCTAssertTrue(text.contains(last), "\(last) is missing from: \(text)") }
-        try assertNothingInTheMargins(pdf)
+        // What is cut off at the edge of the text keeps its place in the file, so its place tells.
+        let page = try XCTUnwrap(pdf.page(at: 0)), whole = page.bounds(for: .mediaBox)
+        let places = (0..<page.numberOfCharacters).map { page.characterBounds(at: $0) }.filter { $0.width > 0 }
+        XCTAssertLessThanOrEqual(try XCTUnwrap(places.map(\.maxX).max()), whole.maxX - 53)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(places.map(\.minX).min()), 53)
+    }
+
+    func testALongDerivationIsAllOnOnePage() async throws {
+        let rows = (1...35).map { "x_{\($0)} &= \\frac{\(100 + $0)}{\(200 + $0)}" }.joined(separator: " \\\\ ")
+        try await open("Before.\n\n$$\n\\begin{aligned} \(rows) \\end{aligned}\n$$\n\nAfter.")
+        let pdf = try await exportedPDF()
+        let pages = (0..<pdf.pageCount).compactMap { pdf.page(at: $0) }
+        let page = try XCTUnwrap(pages.first { $0.string?.contains("101") == true })
+        for row in 1...35 { XCTAssertTrue(page.string?.contains("\(200 + row)") == true, "row \(row)") }
+        let places = (0..<page.numberOfCharacters).map { page.characterBounds(at: $0) }.filter { $0.height > 0 }
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(places.map(\.minY).min()), 50, "a row is cut off at the bottom")
+    }
+
+    func testADiagramInAFootnoteKeepsItsColours() async throws {
+        try await open("One[^1].\n\n[^1]: A note\n\n    ```mermaid\n    flowchart LR\n      Inside --> Outside\n    ```\n")
+        let pdf = try await exportedPDF()
+        XCTAssertTrue(pdf.string?.contains("Outside") == true)
+        XCTAssertGreaterThan(try darkestPageLightness(pdf), 0.96, "without its own styles a diagram's boxes are black")
     }
 
     func testADrawingCarriesItsOwnPartsAndLeavesTheDocumentsLinksAlone() async throws {
@@ -297,7 +319,18 @@ final class ExportedDrawingsTests: XCTestCase {
 
         ```mermaid
         flowchart LR
+          First line --> kept
+          Second --> line
           Broken --> --> [
+          Last --> of all
+        ```
+
+        ```smiles
+        C1CC(
+        ```
+
+        ```smiles
+        CCO
         ```
 
         ```plantuml
@@ -309,6 +342,10 @@ final class ExportedDrawingsTests: XCTestCase {
         let html = try await exportedHTML(), text = try await visibleText(html)
         XCTAssertTrue(text.contains("Fine") && !text.contains("Good --> Fine"))
         XCTAssertTrue(text.contains("Broken --> --> ["), "a diagram that can't be drawn stays readable")
+        XCTAssertTrue(text.contains("Second --> line") && text.contains("Last --> of all"), "all its lines")
+        XCTAssertFalse(text.contains("Syntax error"))
+        XCTAssertTrue(text.contains("C1CC("), "a formula that can't be read stays readable")
+        XCTAssertFalse(text.contains("CCO"), "a good one is drawn")
         XCTAssertTrue(text.contains("The end."))
         XCTAssertFalse(html.contains("plantuml.com"), "the file must not need a server")
         XCTAssertTrue(text.contains("Alice -> Bob: Hello") || html.contains("data:image/svg+xml;base64,"), "drawn, or readable without its server")

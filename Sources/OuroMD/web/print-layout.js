@@ -325,6 +325,7 @@
       noteLayer.replaceChildren();
       root.style.height = (fullHeight - reserved) + "px";
       root.style.setProperty("--ouro-page-content-height", (fullHeight - reserved) + "px");
+      fitFormulas(fullHeight - reserved);
       var rootRect = root.getBoundingClientRect();
       var pages = Object.create(null);
       // Batch geometry reads before attaching any of the footer DOM.
@@ -364,8 +365,12 @@
           var ref = root.querySelector('[data-ouro-note="' + CSS.escape(id) + '"]');
           label.textContent = "Note " + (ref ? ref.textContent : id) + ". ";
           entry.prepend(label);
+          // A drawing's styles and arrowheads go by its names, so those change everywhere in it at once.
+          Array.prototype.forEach.call(entry.querySelectorAll("svg"), function (svg) {
+            if (!svg.ownerSVGElement) { svg.outerHTML = svg.outerHTML.replace(/ouro-drawing-\d+-/g, "$&page-" + page + "-"); }
+          });
           Array.prototype.forEach.call(entry.querySelectorAll("[id]"), function (node) {
-            node.id += "-ouro-page-" + page;
+            if (!node.closest("svg")) { node.id += "-ouro-page-" + page; }
           });
           Array.prototype.forEach.call(entry.querySelectorAll("a[href]"), function (backlink) {
             var isBacklink = backlink.matches(".footnote-backref, .vditor-footnotes__goto-ref, [role='doc-backlink']") || /^[↩↵][\uFE0E\uFE0F]?$/.test(backlink.textContent.trim());
@@ -579,8 +584,8 @@
   }
 
   // Lines break between the parts of a formula, never inside one, and paper can't scroll: a part wider than its column
-  // is made smaller until all of it is on the page.
-  function fitFormulas() {
+  // is made smaller until all of it is on the page. So is one taller than the page, such as a long derivation.
+  function fitFormulas(pageHeight) {
     var formulas = Array.prototype.map.call(article().querySelectorAll(".katex"), function (formula) {
       var column = formula.parentElement;
       while (column.parentElement && getComputedStyle(column).display.indexOf("inline") === 0) { column = column.parentElement; }
@@ -591,12 +596,15 @@
       // One on a line of its own never breaks at all.
       if (formula.closest(".katex-display")) { needs = Math.max(needs, formula.scrollWidth); }
       return { node: formula, needs: needs, size: parseFloat(getComputedStyle(formula).fontSize),
+        tall: formula.getBoundingClientRect().height,
         room: column.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
     });
     formulas.forEach(function (formula) {
-      if (formula.room > 0 && formula.needs > formula.room) {
-        formula.node.style.fontSize = (0.98 * formula.size * formula.room / formula.needs) + "px";
-      }
+      var scale = formula.room > 0 && formula.needs > formula.room ? 0.98 * formula.room / formula.needs : 1;
+      // An inline formula's lines can go on different pages.
+      var height = pageHeight - 4 * formula.size;
+      if (formula.node.closest(".katex-display") && formula.tall * scale > height) { scale = 0.98 * height / formula.tall; }
+      if (scale < 1) { formula.node.style.fontSize = (scale * formula.size) + "px"; }
     });
   }
 
@@ -605,7 +613,7 @@
     cachedMetrics = null;
     article().style.transform = "translateX(0px)";
     Array.prototype.forEach.call(article().querySelectorAll("details"), function (details) { details.open = true; });
-    measuredStep("fit_formulas", fitFormulas);
+    measuredStep("fit_formulas", function () { fitFormulas(Number(config.pageContentHeight)); });
     if (config.pageFootnotes) { measuredStep("prepare_footnotes", preparePageFootnotes); }
     measuredStep("split_tables", splitTablesForPages);
     measuredStep("wrap_tables", wrapTablesForPagination);
