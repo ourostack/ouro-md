@@ -249,18 +249,19 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     /// ourostack/ouro-md#493
     func testCodePastedOrDroppedAroundInlineCodeInATableGoesBelowIt() async throws {
-        let code = "<pre>one\ntwo</pre>", block = "\n```\none\ntwo\n```\n"
+        let code = "<pre>one\ntwo</pre>", captioned = "<p>Run:</p><pre>one\ntwo</pre>", block = "\n```\none\ntwo\n```\n"
         let cut = "`?Gr[^|\\n]*\\|[^\\n]*st *\\|", whole = "`Green` *\\| Last *\\|"
-        for (event, start, end, at, html, row, below) in [
+        let cases: [(String, String, String, String, String, String, [String])] = [
             ("paste", "Green", "Last", "Green", code, cut, [block]),
             ("drop", "Swift", "Swift", "Green", code, whole, [block]),
             ("drop", "Green", "Green", "Swift", code, whole, [block]),
             ("drop", "After", "After", "Green", code, whole, [block]),
-            ("paste", "Green", "Last", "Green", "<p>Run:</p>" + code, cut, ["\nRun:\n", block]),
-            ("drop", "Swift", "Swift", "Green", "<p>Run:</p>" + code, whole, ["\nRun:\n", block]),
-            ("drop", "Green", "Green", "Green", "<p>Run:</p>" + code, whole, ["\nRun:\n", block]),
+            ("paste", "Green", "Last", "Green", captioned, cut, ["\nRun:\n", block]),
+            ("drop", "Swift", "Swift", "Green", captioned, whole, ["\nRun:\n", block]),
+            ("drop", "Green", "Green", "Green", captioned, whole, ["\nRun:\n", block]),
             ("drop", "Swift", "Swift", "Green", "<pre>one</pre><pre>two</pre>", whole, ["\n```\none\n```\n", "\n```\ntwo\n```\n"]),
-        ] {
+        ]
+        for (event, start, end, at, html, row, below) in cases {
             model.bridge?.setMarkdown("| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n\nAfter\n")
             try await Task.sleep(for: .milliseconds(300))
             let result = try await web.callAsyncJavaScript("""
