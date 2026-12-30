@@ -115,3 +115,4 @@ Telemetry is off by default (opt-in). Direct-download release builds packaged wi
 Telemetry does not include document contents, filenames, folder paths, search queries, clipboard contents, or raw error strings. Turn it on or off any time in **Ouro MD -> Settings -> Telemetry**. App Store builds keep telemetry strictly off.
 
 See [../PRIVACY.md](../PRIVACY.md) for the complete contract.
+
