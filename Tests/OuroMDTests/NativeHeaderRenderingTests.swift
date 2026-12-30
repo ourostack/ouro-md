@@ -215,8 +215,8 @@ final class NativeHeaderRenderingTests: XCTestCase {
                 let scroller = Self.scroller(selector)
                 for zoom in [0.75, 1.0, 2.0] {
                     controller.model.setTextScale(zoom)
-                    controller.model.bridge?.setMarkdown(fixture)
-                    try await wait("document.querySelector('\(selector)')?.textContent.includes('Native caret paragraph 31.')",
+                    controller.model.bridge?.setMarkdown(fixture + "\n\nZoom fixture \(zoom).")
+                    try await wait("document.querySelector('\(selector)')?.textContent.includes('Zoom fixture \(zoom).')",
                                    in: web, phase: "\(mode) zoom \(zoom) caret fixture")
                     let inset = Double(controller.window.frame.height - controller.window.contentLayoutRect.maxY) / zoom
                     for avoidsHeader in [false, true] {

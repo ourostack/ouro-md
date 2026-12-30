@@ -51,6 +51,16 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertTrue(done(), "timed out waiting for \(what)")
     }
 
+    private func waitForRenderedText(_ expected: String, selector: String = ".vditor-ir .vditor-reset") async throws {
+        var found = false
+        for _ in 0..<100 {
+            found = try await web.evaluateJavaScript("document.querySelector('\(selector)')?.textContent.includes('\(expected)') === true") as? Bool ?? false
+            if found { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(found, "Timed out waiting for rendered text: \(expected)")
+    }
+
     private func text() async throws -> String {
         try await web.evaluateJavaScript("document.querySelector('.vditor-ir .vditor-reset')?.textContent ?? ''") as? String ?? ""
     }
@@ -71,6 +81,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
         page.focus();
         const at = node.data.indexOf(word ?? (after + through)) + after.length;
         getSelection().setBaseAndExtent(node, at, node, at + through.length);
+        const before = window.__ouroEditor.getValue();
         const data = new DataTransfer();
         data.setData('text/plain', plain);
         if (html) data.setData('text/html', html);
@@ -116,6 +127,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
         _ = try await web.evaluateJavaScript("window.__ouroEditor.vditor.undo.clearStack(window.__ouroEditor.vditor); 1")
         let pasted = try await paste(" pasted", after: "The first")
         XCTAssertEqual(pasted, "The first pasted| line.")
+        // Keep the paste outside the preceding undo group.
         try await Task.sleep(for: .seconds(1.2))
         let undone = try await web.evaluateJavaScript("""
         window.__ouroEditor.vditor.undo.undo(window.__ouroEditor.vditor); window.__ouroEditor.getValue()
@@ -199,7 +211,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
 
     private func pasteUpToOne(from: String) async throws {
         model.bridge?.setMarkdown("Say `one two`.\n")
-        try await Task.sleep(for: .seconds(1))
+        try await waitForRenderedText("Say one two.")
         XCTAssertFalse(model.isDirty)
         _ = try await web.callAsyncJavaScript("""
         const walk = document.createTreeWalker(document.querySelector('.vditor-ir .vditor-reset p'), NodeFilter.SHOW_TEXT);
@@ -227,7 +239,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
 
     func testFormattedTextKeepsItsSpacesInSourceMode() async throws {
         model.setMode("sv")
-        try await Task.sleep(for: .seconds(1))
+        try await waitForRenderedText("Thefirst line.", selector: ".vditor-sv")
         let both = try await paste(" pasted ", html: "<span> pasted </span>", after: "The", in: "Thefirst line.")
         XCTAssertEqual(both, "The pasted |first line.")
         let plain = try await paste(" pasted ", after: "The", in: "Thefirst line.")
@@ -255,7 +267,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
 
     func testCopyCompletesSelectedFormattingMarkers() async throws {
         model.bridge?.setMarkdown("Some **loud words** here.\n\nSome *soft words* here.\n\nSome ~~lost words~~ here.\n")
-        try await Task.sleep(for: .seconds(1))
+        try await waitForRenderedText("lost words")
         let copied = try await web.callAsyncJavaScript("""
         const page = document.querySelector('.vditor-ir .vditor-reset');
         page.focus();
@@ -285,7 +297,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
 
     func testCopyAcrossFormattedTextKeepsItsFormatting() async throws {
         model.bridge?.setMarkdown("Some **loud words** here.\n\nSome *soft words* here.\n\nSome ~~lost words~~ here.\n")
-        try await Task.sleep(for: .seconds(1))
+        try await waitForRenderedText("lost words")
         let copied = try await web.callAsyncJavaScript("""
         const page = document.querySelector('.vditor-ir .vditor-reset');
         page.focus();
@@ -398,7 +410,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
 
     func testCopyAcrossDifferentStrikeMarkersKeepsEachDelimiter() async throws {
         model.bridge?.setMarkdown("A ~~loud words~~ and ~soft words~ end.\n")
-        try await Task.sleep(for: .seconds(1))
+        try await waitForRenderedText("soft words")
         let copied = try await web.callAsyncJavaScript("""
         const page = document.querySelector('.vditor-ir .vditor-reset');
         const [first, second] = page.querySelectorAll('[data-type="s"]');

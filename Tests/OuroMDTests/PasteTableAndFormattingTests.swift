@@ -64,6 +64,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         page.focus();
         const offset = node.data.indexOf(target) + after;
         getSelection().setBaseAndExtent(node, offset, node, offset + selecting);
+        const before = window.__ouroEditor.getValue();
         const data = new DataTransfer();
         data.setData('text/plain', plain);
         if (html) data.setData('text/html', html);
@@ -176,6 +177,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         """)
         let pasted = try await paste("\tone\n\ttwo", in: table, at: "Green", replacingDocument: false)
         XCTAssertEqual(cells(pasted), ["Boat", "Colour", "Swift", "one<br />twoGreen"])
+        // Keep paste and undo in separate Vditor undo groups.
         try await Task.sleep(for: .seconds(1.2))
         _ = try await web.evaluateJavaScript("window.ouro.undo(); 1")
         try await Task.sleep(for: .milliseconds(300))
@@ -372,11 +374,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let pasted = try await paste("mine ", html: "<b>mine </b>", in: table, at: "Green")
         XCTAssertEqual(cells(pasted), ["Boat", "Colour", "Swift", "**mine** Green"])
         try await type("x")
-        let next = try await saved()
+        let next = try await saved(containing: "**mine** xGreen")
         XCTAssertEqual(cells(next), ["Boat", "Colour", "Swift", "**mine** xGreen"])
         _ = try await paste("mine ", html: "<b>mine </b>", in: table, at: "Swift", after: 5)
         try await type("x")
-        let end = try await saved()
+        let end = try await saved(containing: "Swift **mine** x")
         XCTAssertEqual(cells(end), ["Boat", "Colour", "Swift **mine** x", "Green"])
     }
 
@@ -384,9 +386,15 @@ final class PasteTableAndFormattingTests: XCTestCase {
         _ = try await web.callAsyncJavaScript("document.execCommand('insertText', false, text)", arguments: ["text": text], contentWorld: .page)
     }
 
-    private func saved() async throws -> String {
-        try await Task.sleep(for: .milliseconds(200))
-        return try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+    private func saved(containing expected: String) async throws -> String {
+        var found = ""
+        for _ in 0..<40 {
+            found = try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+            if found.contains(expected) { return found }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Timed out waiting for editor value containing \(expected)")
+        return found
     }
 
     /// ourostack/ouro-md#361
