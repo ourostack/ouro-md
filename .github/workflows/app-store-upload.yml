@@ -1,77 +1,75 @@
 name: App Store upload
 
-# Builds the sandboxed Mac App Store package from main, signs it with the Mac App Distribution and
-# Mac Installer Distribution identities, and validates it with App Store Connect. Each version is uploaded
-# once Release has published it and CI passed on the same commit; app-store.yml then sends it to App Review.
-# By hand it validates only, or uploads with upload=true, which is how to retry an upload that failed.
+# Builds the sandboxed Mac App Store package, signs it with the Mac App Distribution and Mac Installer Distribution
+# identities, and validates it with App Store Connect. A version is uploaded once Release has published it and CI passed on
+# the same commit, whichever ends last; app-store.yml then sends it to App Review. CI can take two hours, so this looks when
+# each of them ends, and no machine waits (#469). The hourly look opens an issue here if a version didn't get there, and
+# closes it once that one or a newer one has. scripts/app-store-upload-due.py decides.
+# By hand it only validates main, or with upload=true tries the newest version that passed again.
 #
 # The run creates a temporary keychain, profile and API key file under RUNNER_TEMP and deletes the
 # keychain at the end, pass or fail. No signing material is printed or kept in the artifacts.
 on:
-  workflow_run: { workflows: [Release], types: [completed], branches: [main] }
+  workflow_run: { workflows: [CI, Release], types: [completed], branches: [main] }
+  schedule: [{ cron: "53 * * * *" }]
   workflow_dispatch:
     inputs:
       upload:
-        description: Upload the validated package to App Store Connect
+        description: Upload the newest version that is published and passed CI, even if an upload of it failed
         type: boolean
         default: false
 
 permissions:
   contents: read
-  actions: read
-
-concurrency:
-  group: app-store-upload
-  cancel-in-progress: false
-
-env:
-  COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
-  UPLOAD: ${{ github.event_name == 'workflow_run' || inputs.upload }}
 
 jobs:
-  # Free, so a push that published no new version never starts the billed runner.
+  # Free, so the billed runner starts only for a new version.
   ready:
     name: Is there a new version to upload
-    if: >-
-      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    if: github.ref == 'refs/heads/main'
+    # Decisions take turns, and so do uploads, but no decision waits for an upload: it has to report one that is stuck.
+    concurrency: { group: app-store-upload-decision, queue: max }
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
+    permissions: { contents: read, actions: read, statuses: write, issues: write }
     outputs:
       go: ${{ steps.decide.outputs.go }}
+      commit: ${{ steps.decide.outputs.commit }}
+      version: ${{ steps.decide.outputs.version }}
     steps:
       - uses: actions/checkout@v5
-        with:
-          ref: ${{ env.COMMIT }}
-          fetch-depth: 0
       - id: decide
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then echo "go=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          version="$(./scripts/verify-release-version.sh --print)"
-          if [[ "$(git rev-parse -q --verify "v$version^{commit}")" != "$COMMIT" ]]; then
-            echo "$version was published from an earlier commit, so there is nothing new to upload."
-            exit 0
-          fi
-          ci="$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --event push --commit "$COMMIT" --limit 1 --json databaseId -q '.[0].databaseId')"
-          [[ -n "$ci" ]] || { echo "::error::CI never ran on $COMMIT, so $version was not uploaded."; exit 1; }
-          gh run watch "$ci" -R "$GITHUB_REPOSITORY" --interval 60 --exit-status > /dev/null \
-            || { echo "::error::CI failed on $COMMIT, so $version was not uploaded. Once it passes, run this workflow with upload=true."; exit 1; }
-          echo "go=true" >> "$GITHUB_OUTPUT"
+          UPLOAD: ${{ inputs.upload }}
+        run: python3 -I scripts/app-store-upload-due.py
 
   package:
-    name: Package for the Mac App Store
+    name: Package for the Mac App Store ${{ needs.ready.outputs.version }}
     needs: ready
     if: needs.ready.outputs.go == 'true'
+    concurrency: { group: app-store-upload, queue: max }
     runs-on: xcode-27
     timeout-minutes: 40
+    permissions: { contents: read, actions: read, statuses: read }
+    env:
+      COMMIT: ${{ needs.ready.outputs.commit }}
+      VERSION: ${{ needs.ready.outputs.version }} # Empty when this only validates.
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.COMMIT }}
+          ref: ${{ needs.ready.outputs.commit }}
           fetch-depth: 0
+
+      # The version's own commit can be older than this script.
+      - uses: actions/checkout@v5
+        with: { path: .ci/decision, sparse-checkout: scripts }
+
+      # "Re-run failed jobs" starts here without asking the job above again, and a newer version can be on its way by the time this has a machine.
+      - name: Stop if this version is uploaded or a newer one is on its way
+        if: env.VERSION
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: python3 -I .ci/decision/scripts/app-store-upload-due.py --still-due
 
       - name: Select Xcode 27.2 (macOS 27.2 SDK)
         run: |
@@ -166,11 +164,12 @@ jobs:
           python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); b=r.get("blockers",[]); [print("blocker:",x["code"],"-",x["message"]) for x in b]; sys.exit(1 if b else 0)' dist/app-store/readiness.json
 
       - name: Package and validate
-        if: env.UPLOAD != 'true'
+        if: ${{ !env.VERSION }}
         run: ./scripts/package-app-store.sh --validate
 
+      # The script above reads this step's result, and the version in this job's name, to know what was uploaded.
       - name: Package, validate and upload
-        if: env.UPLOAD == 'true'
+        if: env.VERSION
         run: ./scripts/package-app-store.sh --upload
 
       - name: Record the package
@@ -183,7 +182,7 @@ jobs:
             echo "- Commit: \`$COMMIT\`"
             echo "- Version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' OuroMD.app/Contents/Info.plist) ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' OuroMD.app/Contents/Info.plist))"
             echo "- Package: \`$(basename "$pkg")\`, SHA-256 \`$(shasum -a 256 "$pkg" | cut -d' ' -f1)\`"
-            echo "- Uploaded: $UPLOAD"
+            echo "- Uploaded: ${VERSION:-no, only validated}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v6
