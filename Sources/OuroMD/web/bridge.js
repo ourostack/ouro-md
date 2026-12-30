@@ -151,7 +151,8 @@
     var rest = document.createRange();
     rest.selectNodeContents(side);
     rest.setStart(selection.focusNode, selection.focusOffset);
-    return !/[^\s\u200b]/.test(rest.toString());
+    // A bracket or quote you open gets its pair after the cursor, which can finish a picture's address before you do.
+    return !/[^\s\u200b)\]}"]/.test(rest.toString());
   }
 
   // The headings the outline lists, in its order. Raw HTML in a table makes one on Source mode's typing side too.
