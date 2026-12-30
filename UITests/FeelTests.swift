@@ -125,8 +125,6 @@ final class FeelTests: XCTestCase {
         picture.name = "\(screen).png"
         picture.lifetime = .keepAlways
         add(picture)
-        print("LOOK: \(screen)")
-        print(app.debugDescription)
         continueAfterFailure = true
         feel.expect(feel.look(), line: line)
         continueAfterFailure = false
