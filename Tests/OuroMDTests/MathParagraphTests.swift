@@ -123,4 +123,20 @@ final class MathParagraphTests: XCTestCase {
     func testSavingAnEditOnAnotherParagraph() async throws {
         try await checkSaving(after: "First")
     }
+
+    func testTypingInFrontOfTheMathKeepsAllItsSigns() async throws {
+        for typed in ["\\", "$", "a"] {
+            let saved = try await web.callAsyncJavaScript("""
+            window.ouro.setValue('First\\n\\n$$x$$ is one\\n');
+            await new Promise(done => setTimeout(done, 300));
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            page.focus();
+            getSelection().collapse(page.querySelectorAll('p')[1], 0);
+            document.execCommand('insertText', false, typed);
+            await new Promise(done => setTimeout(done, 300));
+            return window.ouro.getValue();
+            """, arguments: ["typed": typed], contentWorld: .page) as? String
+            XCTAssertEqual(saved, "First\n\n" + typed + "$$x$$ is one\n")
+        }
+    }
 }

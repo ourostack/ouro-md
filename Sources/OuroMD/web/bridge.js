@@ -1635,28 +1635,28 @@
   }
 
   // Lute takes a line that starts with `$$x$$` and goes on with words for the start of a formula block, and draws all that
-  // follows as formula. So such a line goes to Lute as `$x$`, with a letter that says it had two signs, and is written with
-  // both. Where Lute reads no formula there, as in code, it gets its own signs back.
-  var TWO_SIGNS = "\ufdd4";
+  // follows as formula. So such a line goes to Lute as `$x$`, with a letter in place of each of its other two signs. A
+  // letter that isn't in a formula afterwards, as in code, is a sign again.
+  var SECOND_SIGN = "\ufdd4";
   var MATH_THEN_WORDS = /^((?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t])*)\$\$([^$\r\n]+)\$\$(?=[ \t]*[^ \t\r\n])/gm;
 
   function keepLeadingMath(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
     var hold = function (html) {
-      return html.replace(/(<span[^>]*) data-two-signs="1"([^>]*>[\s\S]*?<code[^>]*>)/g, "$1$2" + TWO_SIGNS);
+      return html.replace(/(<span[^>]*) data-two-signs="1"([^>]*>[\s\S]*?<code[^>]*>)([\s\S]*?)(?=<\/code>)/g, function (all, start, open, math) {
+        return start + open + SECOND_SIGN + math + SECOND_SIGN;
+      });
     };
-    var ownSigns = function (text) {
-      return text.replace(/\$\ufdd4([^$]*)\$/g, function (all, math) { return "$$" + math + "$$"; }).replace(/\ufdd4/g, "");
-    };
+    var signs = function (text) { return text.replace(/\ufdd4/g, "$$"); };
     var drawn = function (html) {
-      return ownSigns(html.replace(/<span( data-type="inline-node"[^>]*>(?:<wbr>)?<span class="vditor-ir__marker">\$<\/span>(?:<wbr>)?<code[^>]*>(?:<wbr>)?)\ufdd4([\s\S]*?<span class="language-math">)\ufdd4/g,
-        '<span data-two-signs="1"$1$2'));
+      return signs(html.replace(/<span( data-type="inline-node"[^>]*><span class="vditor-ir__marker">\$<\/span><code[^>]*>(?:<wbr>)?)\ufdd4([^\ufdd4]*)\ufdd4((?:<wbr>)?<\/code><span[^>]*><span class="language-math">)\ufdd4([^\ufdd4]*)\ufdd4/g,
+        '<span data-two-signs="1"$1$2$3$4'));
     };
     engine.Md2VditorIRDOM = function (text) {
-      return drawn(read.call(this, text.replace(MATH_THEN_WORDS, function (all, before, math) { return before + "$" + TWO_SIGNS + math + "$"; })));
+      return drawn(read.call(this, text.replace(MATH_THEN_WORDS, function (all, before, math) { return before + "$" + SECOND_SIGN + math + SECOND_SIGN + "$"; })));
     };
     engine.SpinVditorIRDOM = function (html) { return drawn(redraw.call(this, hold(html))); };
-    engine.VditorIRDOM2Md = function (html) { return ownSigns(write.call(this, hold(html))); };
+    engine.VditorIRDOM2Md = function (html) { return signs(write.call(this, hold(html))); };
   }
 
   // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,
