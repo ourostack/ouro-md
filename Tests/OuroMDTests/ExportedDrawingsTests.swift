@@ -69,6 +69,25 @@ final class ExportedDrawingsTests: XCTestCase {
         return pdf
     }
 
+    /// Words can have a place in the margin and not show there, so this looks at the ink.
+    private func assertNothingInTheMargins(_ pdf: PDFDocument) throws {
+        for index in 0..<pdf.pageCount {
+            let page = try XCTUnwrap(pdf.page(at: index)), whole = page.bounds(for: .mediaBox)
+            let image = page.thumbnail(of: NSSize(width: whole.width, height: whole.height), for: .mediaBox)
+            let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            let wide = bitmap.pixelsWide, high = bitmap.pixelsHigh, margin = Int(40 * Double(wide) / whole.width)
+            var inked: [String] = []
+            for y in 0..<high {
+                for x in 0..<wide where x < margin || x >= wide - margin || y < margin || y >= high - margin {
+                    if (bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceGray)?.whiteComponent ?? 1) < 0.9 { inked.append("\(x),\(y)") }
+                }
+            }
+            let outside = page.selection(for: whole)?.selectionsByLine().filter { !whole.insetBy(dx: 36, dy: 36).contains($0.bounds(for: page)) } ?? []
+            print("page \(index + 1), words placed in the margin:", outside.map { "\($0.bounds(for: page)) \($0.string ?? "")" })
+            XCTAssertEqual(inked.count, 0, "page \(index + 1) has ink in its margin, first at \(inked.first ?? "")")
+        }
+    }
+
     /// How light the darkest page is on average, from 0 (black) to 1 (white).
     private func darkestPageLightness(_ pdf: PDFDocument) throws -> Double {
         try (0..<pdf.pageCount).map { index -> Double in
@@ -134,15 +153,7 @@ final class ExportedDrawingsTests: XCTestCase {
         XCTAssertLessThanOrEqual(pdf.pageCount, 3)
         XCTAssertGreaterThan(try darkestPageLightness(pdf), 0.75, "a dark window's diagram is drawn for white paper")
 
-        for index in 0..<pdf.pageCount {
-            let page = try XCTUnwrap(pdf.page(at: index)), whole = page.bounds(for: .mediaBox)
-            let words = page.selection(for: whole)?.selectionsByLine().map { $0.bounds(for: page) } ?? []
-            for word in words {
-                XCTAssertGreaterThanOrEqual(word.minX, 36, "page \(index + 1) runs off the left")
-                XCTAssertLessThanOrEqual(word.maxX, whole.maxX - 36, "page \(index + 1) runs off the right")
-                XCTAssertGreaterThanOrEqual(word.minY, 36, "page \(index + 1) runs off the bottom")
-            }
-        }
+        try assertNothingInTheMargins(pdf)
     }
 
     func testTheHTMLHoldsTheDrawnDiagramAndFormula() async throws {
@@ -222,11 +233,9 @@ final class ExportedDrawingsTests: XCTestCase {
         | Sum | $\\left( b_1 + b_2 + b_3 + b_4 + b_5 + b_6 + b_7 + b_8 + v \\right)$ | Beside |
         """)
         let pdf = try await exportedPDF()
-        let page = try XCTUnwrap(pdf.page(at: 0)), whole = page.bounds(for: .mediaBox), text = try XCTUnwrap(pdf.string)
+        let text = try XCTUnwrap(pdf.string)
         for last in ["y", "z", "w", "v"] { XCTAssertTrue(text.contains(last), "\(last) is missing from: \(text)") }
-        let boxes = (0..<page.numberOfCharacters).map { page.characterBounds(at: $0) }.filter { $0.width > 0 }
-        XCTAssertLessThanOrEqual(try XCTUnwrap(boxes.map(\.maxX).max()), whole.maxX - 36)
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(boxes.map(\.minX).min()), 36)
+        try assertNothingInTheMargins(pdf)
     }
 
     func testADrawingCarriesItsOwnPartsAndLeavesTheDocumentsLinksAlone() async throws {
