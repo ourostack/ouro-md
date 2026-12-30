@@ -347,6 +347,8 @@
   var lastRead = null;
   var savedAhead = null;
   var typedSinceRead = false;
+  // Vditor's timer is set to report an edit.
+  var reportDue = false;
   function setDirty(d) {
     if (d === dirty && !typing) { return; }
     typing = false;
@@ -384,6 +386,7 @@
     var setValue = vditor.setValue;
     vditor.setValue = function () {
       loading = true;
+      reportDue = false;
       savedAhead = null;
       try { return setValue.apply(vditor, arguments); } finally { loading = false; }
     };
@@ -393,9 +396,21 @@
       get: function () { return timer; },
       set: function (id) {
         timer = id;
-        if (id && !loading) { countEdit(); }
+        reportDue = !!id && !loading;
+        if (reportDue) { countEdit(); }
       }
     });
+  }
+
+  // The editor before this one was replaced with a report still due. Autosave waits for it, and it's what notices that a
+  // save wrote the normal view's version of undone edits. The timer goes where Vditor's own would, so typing restarts it.
+  function takeOverReport() {
+    if (!reportDue) { return; }
+    var inner = vditor.vditor;
+    inner[inner.currentMode].processTimeoutId = setTimeout(function () {
+      if (inner.currentMode === "ir") { restoreTableCellSpaces(); }
+      inner.options.input(vditor.getValue());
+    }, inner.options.undoDelay);
   }
 
   function postTyping() {
@@ -1914,7 +1929,7 @@
   function create() {
     ready = false;
     document.body.classList.toggle("ouro-source-mode", state.mode === "sv");
-    var editor = vditor = new Vditor("editor", {
+    vditor = new Vditor("editor", {
       cdn: "vditor",
       lang: "en_US",
       mode: state.mode,
@@ -1944,8 +1959,7 @@
         }
       },
       input: function (value) {
-        // Vditor's timer outlives its editor, and `rebuild` has taken that editor's words already.
-        if (vditor !== editor) { return; }
+        reportDue = false;
         if (state.mode === "sv" && ready) { value = vditor.getValue(); }
         state.value = value;
         invalidateReferenceLinkCache();
@@ -1975,6 +1989,7 @@
         installPasteCaretReveal();
         installEditorQOL();
         installWritingToolsGuard();
+        takeOverReport();   // before edits are counted, because this isn't one
         countEditsVditorMakes();
         keepSelectionAtFirstKey();
         installPasteHighlight();
@@ -2005,8 +2020,9 @@
   function rebuild() {
     if (vditor) {
       try {
-        // Autosave waits for Vditor's report of the last words typed, and it won't come from an editor that is gone.
-        if (dirty) { vditor.vditor.options.input(vditor.getValue()); }
+        // Destroying an editor leaves its timer running. The new editor makes the report instead; see `takeOverReport`.
+        var old = vditor.vditor;
+        clearTimeout(old[old.currentMode].processTimeoutId);
         var text = currentText();
         // Undone edits may have been saved in the normal view's version meanwhile, so have the file written again.
         var saved = text === state.given && text !== state.value;
@@ -4012,7 +4028,7 @@
       if (vditor && ready) { vditor.setValue(state.value, true); }
       queueTableScrollReset();
       schedulePostRender();
-      dirty = false;
+      dirty = reportDue = false;
       postCount(state.value);
     },
     // Synchronously recompute the layout-derived decorations (table cell sizing
@@ -4038,7 +4054,7 @@
       afterEditorSettles(function () { changeMarks.finish(cueTicket); });
       queueTableScrollReset();
       schedulePostRender();
-      dirty = false;
+      dirty = reportDue = false;
       postCount(state.value);
       var restore = function () {
         if (scroller) { scroller.scrollTop = prevY; } else { window.scrollTo(0, prevY); }

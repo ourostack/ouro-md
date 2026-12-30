@@ -181,46 +181,54 @@ final class TypingCountsAtOnceTests: XCTestCase {
         try await wait("the edit to be settled") { !self.model.isDirty }
     }
 
-    /// Rebuilds the editor just after words are typed in it. The old one reports them three seconds after they were typed.
-    private func typeThenRebuild(_ rebuild: () -> Void) async throws {
-        _ = try await web.evaluateJavaScript("""
-        window.oldEditor = window.__ouroEditor;
-        const options = oldEditor.vditor.options, input = options.input;
-        options.undoDelay = 3000;
-        options.input = value => { input(value); window.lastReport = value; };
-        1
-        """)
-        try await type(" New words.")
-        rebuild()
-        try await waitInPage("the new editor", "window.__ouroEditor !== window.oldEditor")
-        _ = try await web.evaluateJavaScript("window.lastReport = null; 1")
+    /// Has the editor on the page now take three seconds to report an edit, so that a test can act before it does.
+    private func reportSlowly() async throws {
+        _ = try await web.evaluateJavaScript("(window.oldEditor = window.__ouroEditor).vditor.options.undoDelay = 3000; 1")
     }
 
-    private func waitInPage(_ what: String, _ condition: String) async throws {
+    private func waitForTheNewEditor() async throws {
         for _ in 0..<200 {
-            if try await web.evaluateJavaScript(condition) as? Bool == true { return }
+            if try await web.evaluateJavaScript("window.__ouroEditor !== window.oldEditor") as? Bool == true { return }
             try await Task.sleep(for: .milliseconds(50))
         }
-        XCTFail("timed out waiting for \(what)")
+        XCTFail("timed out waiting for the new editor")
     }
 
-    private func saveThenLetTheOldEditorReport(_ words: String) async throws {
+    private func letEveryReportArrive() async throws { try await Task.sleep(for: .seconds(4)) }
+
+    private func saved() throws -> String { try String(contentsOf: file, encoding: .utf8) }
+
+    /// Runs `script` once, after the app has read the page's text to save it and before it has written the file.
+    private func duringTheNextSave(_ script: String) async throws {
+        _ = try await web.evaluateJavaScript("""
+        const read = window.ouro.getValue;
+        window.ouro.getValue = () => { const text = read(); window.ouro.getValue = read; \(script); return text; };
+        1
+        """)
+    }
+
+    private func saveAndCheckItStaysSaved(_ words: String) async throws {
         model.save()
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
-        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(words))
-        try await waitInPage("the old editor's report", "window.lastReport !== null")
-        try await Task.sleep(for: .seconds(1.2))
+        XCTAssertTrue(try saved().contains(words), try saved())
+        try await letEveryReportArrive()
         XCTAssertFalse(model.isDirty, "every word is saved, so the document isn't edited")
     }
 
     func testAnEditorThatIsGoneDoesNotMarkASavedDocumentEdited() async throws {
-        try await typeThenRebuild { model.toggleOutline() }
+        try await reportSlowly()
+        try await type(" New words.")
+        model.toggleOutline()
+        try await waitForTheNewEditor()
         try await type(" More.")
-        try await saveThenLetTheOldEditorReport("New words. More.")
+        try await saveAndCheckItStaysSaved("New words. More.")
     }
 
     func testSwitchingToSourceModeWhileTypingDoesNotMarkASavedDocumentEdited() async throws {
-        try await typeThenRebuild { model.setMode("sv") }
+        try await reportSlowly()
+        try await type(" New words.")
+        model.setMode("sv")
+        try await waitForTheNewEditor()
         _ = try await web.evaluateJavaScript("""
         const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
         while (walk.nextNode() && !walk.currentNode.data.includes('New words.')) {}
@@ -230,13 +238,55 @@ final class TypingCountsAtOnceTests: XCTestCase {
         document.execCommand('insertText', false, ' More.');
         1
         """)
-        try await saveThenLetTheOldEditorReport("New words. More.")
+        try await saveAndCheckItStaysSaved("New words. More.")
+    }
+
+    func testRebuildingTheEditorDuringASaveDoesNotMarkTheDocumentEdited() async throws {
+        try await reportSlowly()
+        try await type(" New words.")
+        try await duringTheNextSave("window.ouro.setTypewriter(true)")
+        try await saveAndCheckItStaysSaved("New words.")
     }
 
     func testWordsTypedJustBeforeTheEditorIsRebuiltAreAutosaved() async throws {
         model.autoSaveEnabled = true
-        try await typeThenRebuild { model.toggleOutline() }
-        try await wait("autosave") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("New words.") == true }
+        try await reportSlowly()
+        try await type(" New words.")
+        model.toggleOutline()
+        try await wait("autosave") { (try? self.saved())?.contains("New words.") == true }
         try await wait("the edit to be settled") { !self.model.isDirty }
+    }
+
+    func testWordsTypedDuringASaveJustBeforeTheEditorIsRebuiltAreAutosaved() async throws {
+        model.autoSaveEnabled = true
+        try await reportSlowly()
+        try await type(" New words.")
+        try await duringTheNextSave("""
+        document.execCommand('insertText', false, ' Late.'); window.ouro.setTypewriter(true)
+        """)
+        model.save()
+        try await wait("autosave") { (try? self.saved())?.contains("New words. Late.") == true }
+        try await wait("the edit to be settled") { !self.model.isDirty }
+    }
+
+    /// The normal view writes the document without the spaces in front of a line. Source mode shows them again.
+    func testSpacesASaveLeftOutAreWrittenAgainAfterAQuickSwitchToSourceMode() async throws {
+        let original = "The first line.\n\n  A line with spaces in front.\n"
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        model.reconcileExternalChangeForTesting()
+        for _ in 0..<200 where try await text().contains("spaces in front") == false {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await reportSlowly()
+        try await type("x")
+        _ = try await web.evaluateJavaScript("document.execCommand('delete'); 1")
+        model.save()
+        try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        XCTAssertNotEqual(try saved(), original, "the case this test is about needs the save to leave the spaces out")
+        model.setMode("sv")
+        try await wait("the missing spaces to count as an edit") { self.model.isDirty }
+        model.save()
+        try await wait("the second save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        XCTAssertEqual(try saved(), original)
     }
 }
