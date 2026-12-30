@@ -616,6 +616,84 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         }
     }
 
+    /// Vditor splits the text at the cursor 0.8 s after a switch, and the normal view has an emoji beside its name.
+    func testSwitchingViewsKeepsTheStartOfALineAndTheRightOneOfSeveralAlike() async throws {
+        let around = (1...30).map { "Paragraph \($0)." }.joined(separator: "\n\n")
+        let alike = Array(repeating: "- :x: No", count: 20).joined(separator: "\n")
+        let document = "\(alike)\n\n\(around)\n\nfirst alpha\nsecond beta\nthird gamma\n\n\(around)\n"
+        for (words, nth, expected) in [("No", 18, 18.0), ("third", 0, 83.0)] {
+            model.setMode("sv")
+            try await waitForMode("sv")
+            model.bridge?.setMarkdown(document)
+            try await Task.sleep(for: .milliseconds(400))
+            let before = try await web.callAsyncJavaScript("""
+            const side = window.__ouroEditor.vditor.sv.element, walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT), spots = [];
+            let text = '', at = -1;
+            while (walk.nextNode()) { spots.push([walk.currentNode, text.length]); text += walk.currentNode.data; }
+            for (let i = 0; i <= nth; i++) { at = text.indexOf(words, at + 1); }
+            const [node, start] = spots.find(([node, start]) => at >= start && at < start + node.length), letter = document.createRange();
+            side.focus({ preventScroll: true });
+            getSelection().collapse(node, at - start);
+            letter.setStart(node, at - start);
+            letter.setEnd(node, at - start + 1);
+            side.scrollTop += letter.getBoundingClientRect().top - 300;
+            return letter.getBoundingClientRect().top;
+            """, arguments: ["words": words, "nth": nth], contentWorld: .page) as? Double
+            model.setMode("ir")
+            try await waitForMode("ir")
+            try await Task.sleep(for: .milliseconds(1300))
+            let after = try await web.callAsyncJavaScript("""
+            document.execCommand('insertText', false, 'X');
+            const typed = getSelection().focusNode, letter = document.createRange(), at = getSelection().focusOffset;
+            letter.setStart(typed, at - 1);
+            letter.setEnd(typed, at);
+            const lines = window.__ouroEditor.getValue().split('\\n');
+            return [letter.getBoundingClientRect().top, lines.findIndex((line) => line.includes('X' + words))];
+            """, arguments: ["words": words], contentWorld: .page) as? [Double]
+            let found = try XCTUnwrap(after)
+            XCTAssertEqual(found[1], expected, "the line the cursor is in: \(words)")
+            if words == "third" { XCTAssertEqual(found[0], try XCTUnwrap(before), accuracy: 15, "the line's height in the window") }
+        }
+    }
+
+    /// The cursor is above the lines being read, in the text Vditor splits.
+    func testSwitchingViewsKeepsTheLinesBeingReadInACodeBlock() async throws {
+        let around = (1...30).map { "Paragraph \($0)." }.joined(separator: "\n\n")
+        let code = (1...100).map { "let row\($0) = \($0);" }.joined(separator: "\n")
+        let top = """
+        const letters = (root, words) => {
+          const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), spots = [], letter = document.createRange();
+          let text = '';
+          while (walk.nextNode()) {
+            if (walk.currentNode.parentElement.closest('.vditor-ir__preview')) { continue; }
+            spots.push([walk.currentNode, text.length]);
+            text += walk.currentNode.data;
+          }
+          const at = text.indexOf(words), [node, start] = spots.find(([node, start]) => at >= start && at < start + node.length);
+          letter.setStart(node, at - start);
+          letter.setEnd(node, at - start + 1);
+          return letter;
+        };
+        const vditor = window.__ouroEditor.vditor, side = vditor[vditor.currentMode].element;
+        """
+        model.setMode("sv")
+        try await waitForMode("sv")
+        model.bridge?.setMarkdown("\(around)\n\n```js\n\(code)\n```\n\n\(around)\n")
+        try await Task.sleep(for: .milliseconds(400))
+        let before = try await web.callAsyncJavaScript(top + """
+        side.focus({ preventScroll: true });
+        const cursor = letters(side, 'let row2 ');
+        getSelection().collapse(cursor.startContainer, cursor.startOffset);
+        side.scrollTop += letters(side, 'row61 ').getBoundingClientRect().top - 60;
+        return letters(side, 'row61 ').getBoundingClientRect().top;
+        """, contentWorld: .page) as? Double
+        model.setMode("ir")
+        try await waitForMode("ir")
+        try await Task.sleep(for: .milliseconds(1300))
+        let after = try await web.callAsyncJavaScript(top + "return letters(side, 'row61 ').getBoundingClientRect().top;", contentWorld: .page) as? Double
+        XCTAssertEqual(try XCTUnwrap(after), try XCTUnwrap(before), accuracy: 25, "the line's height in the window")
+    }
+
     private func waitForMode(_ mode: String) async throws {
         for _ in 0..<100 {
             let ready = try? await web.evaluateJavaScript("window.__ouroEditor.vditor.currentMode === '\(mode)'")

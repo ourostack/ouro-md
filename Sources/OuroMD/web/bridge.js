@@ -2014,23 +2014,25 @@
 
   // The editor's text, with a line end between blocks, and where each piece of it is in the page.
   function textPieces(root) {
-    var walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), pieces = [], text = "", block = null;
+    var walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), pieces = [], text = "", words = "", block = null;
     var source = root.classList.contains("vditor-sv");
     while (walk.nextNode()) {
       var node = walk.currentNode, parent = node.parentElement;
       if (!source) {
         if (parent.closest(".vditor-ir__preview, .vditor-ir__marker--hide")) { continue; }
         var now = parent.closest("p, h1, h2, h3, h4, h5, h6, li, td, th, pre, [data-block]");
-        if (block && now !== block) { text += "\n"; }
+        if (block && now !== block) { text += "\n"; words += "\n"; }
         block = now;
       }
       pieces.push({ node: node, start: text.length });
       text += node.data;
+      // The normal view has an emoji's name and the emoji itself, and Source mode only the name.
+      words += !source && parent.closest("[data-type='emoji'] > [data-render]") ? " ".repeat(node.length) : node.data;
     }
     // The normal view draws a list's markers and boxes, so they aren't in its text.
-    var words = source ? text.replace(/^([ \t>]*)((?:[-*+]|\d{1,9}[.)])(?:[ \t]+\[[ xX]\])?)(?=[ \t])/gm, function (all, indent, marker) {
+    if (source) { words = text.replace(/^([ \t>]*)((?:[-*+]|\d{1,9}[.)])(?:[ \t]+\[[ xX]\])?)(?=[ \t])/gm, function (all, indent, marker) {
       return indent + " ".repeat(marker.length);
-    }) : text;
+    }); }
     return { pieces: pieces, text: text, words: words };
   }
 
@@ -2083,13 +2085,15 @@
 
   function lettersIn(text) {
     var found = { letters: [], at: [] };
+    // A picture kept in the text is millions of letters that say nothing about the place.
+    text = text.replace(/;base64,[A-Za-z0-9+\/=]+/g, function (picture) { return " ".repeat(picture.length); });
     text.replace(/[\p{L}\p{N}\p{Extended_Pictographic}]/gu, function (letter, at) { found.letters.push(letter); found.at.push(at); });
     return found;
   }
 
   // The place in `to` that has the same words around it as `at` has in `from`.
   function samePlace(from, at, to) {
-    var a = lettersIn(from.words), b = lettersIn(to.words), before = 0, reach = 24;
+    var a = from.found || (from.found = lettersIn(from.words)), b = to.found || (to.found = lettersIn(to.words)), before = 0, reach = 24;
     while (before < a.at.length && a.at[before] < at) { before += 1; }
     var alike = function (there) {
       var count = 0, i;
@@ -2099,7 +2103,19 @@
     };
     // A box, an emoji's name or a footnote is in one view only or somewhere else, so the count of letters can be out.
     var most = Math.min(reach, before) + Math.min(reach, a.at.length - before);
-    var best = Math.min(before, b.at.length), score = alike(best);
+    var best = Math.min(before, b.at.length);
+    // Of lines that say the same, it's the first, second or later one here and there alike.
+    var allLike = function (letters) {
+      var found = [], i;
+      for (var there = 0; there <= letters.length; there++) {
+        for (i = -reach; i < reach && a.letters[before + i] === letters[there + i]; i++) { /* the same so far */ }
+        if (i === reach) { found.push(there); }
+      }
+      return found;
+    };
+    var here = allLike(a.letters), same = allLike(b.letters);
+    if (here.length === same.length) { best = same[here.indexOf(before)]; }
+    var score = alike(best);
     for (var away = 1; score < most && away <= Math.max(before, b.at.length); away++) {
       [before + away, before - away].forEach(function (there) {
         if (there < 0 || there > b.at.length) { return; }
@@ -2127,12 +2143,19 @@
     var drawnAt = drawnSpot(node, offset);
     node = drawnAt.node;
     offset = drawnAt.offset;
-    var letter = document.createRange(), sides = [[offset - 1, offset], [offset, offset + 1]];
+    var letter = document.createRange();
     if (node.nodeType === 3) {
-      for (var i = 0; i < 2; i++) {
-        if (sides[i][0] < 0 || sides[i][1] > node.length || node.data.charAt(sides[i][0]) === "\n") { continue; }
-        letter.setStart(node, sides[i][0]);
-        letter.setEnd(node, sides[i][1]);
+      // Vditor splits the text at the cursor a moment after the page is drawn, so the place can be in a later piece.
+      var next = node.nextSibling;
+      while (offset > node.length && next && next.nodeType === 3) { offset -= node.length; node = next; next = node.nextSibling; }
+      while (next && next.nodeType === 3 && !next.length) { next = next.nextSibling; }
+      var sides = [[node, offset - 1], [node, offset]];
+      if (offset === node.length && next && next.nodeType === 3) { sides.push([next, 0]); }
+      for (var i = 0; i < sides.length; i++) {
+        var text = sides[i][0], at = sides[i][1];
+        if (at < 0 || at >= text.length || text.data.charAt(at) === "\n") { continue; }
+        letter.setStart(text, at);
+        letter.setEnd(text, at + 1);
         var drawn = letter.getBoundingClientRect();
         if (drawn.height) { return drawn; }
       }
@@ -2144,12 +2167,19 @@
     return null;
   }
 
+  // The code block that scrolls by itself and has this line scrolled out of its view.
+  function codeHiding(node, offset, rect) {
+    var drawn = drawnSpot(node, offset).node, code = (drawn.nodeType === 1 ? drawn : drawn.parentElement).closest("pre > code");
+    if (!rect || !code || code.scrollHeight <= code.clientHeight + 1) { return null; }
+    var box = code.getBoundingClientRect();
+    return rect.top >= box.top && rect.bottom <= box.bottom ? null : code;
+  }
+
   // Vditor gives a code block taller than the window its own scrolling, so bring the line into view in there first.
   function scrollCodeTo(root, line, top) {
-    var node = drawnSpot(line.node, line.offset).node, code = (node.nodeType === 1 ? node : node.parentElement).closest("pre > code");
-    if (!code || code.scrollHeight <= code.clientHeight + 1) { return; }
-    var rect = lineRect(root, line.node, line.offset), box = code.getBoundingClientRect();
-    if (!rect || (rect.top >= box.top && rect.bottom <= box.bottom)) { return; }
+    var rect = lineRect(root, line.node, line.offset), code = codeHiding(line.node, line.offset, rect);
+    if (!code) { return; }
+    var box = code.getBoundingClientRect();
     var down = Math.min(top - shownBetween(root).top, code.clientHeight - 2 * rect.height);
     code.scrollTop += rect.top - box.top - Math.max(0, down);
   }
@@ -2171,7 +2201,7 @@
     if (selection.rangeCount && root.contains(selection.focusNode)) {
       var rect = lineRect(root, selection.focusNode, selection.focusOffset);
       place.cursor = offsetInPieces(all, selection.focusNode, selection.focusOffset);
-      if (isShown(root, rect)) { place.line = place.cursor; place.top = rect.top; }
+      if (isShown(root, rect) && !codeHiding(selection.focusNode, selection.focusOffset, rect)) { place.line = place.cursor; place.top = rect.top; }
     }
     var scroller = root.classList.contains("vditor-sv") ? root : document.scrollingElement;
     place.atTop = scroller.scrollTop < 2;
@@ -2212,11 +2242,12 @@
   function keepLineAt(root, line, place) {
     var scroller = pageScroller(), preview = document.querySelector("#editor .vditor-preview");
     var put = null, tall = 0, drawn = 0, until = Date.now() + 2000, stopped = false;
+    var moves = ["wheel", "keydown", "mousedown", "paste", "beforeinput"];
     var stop = function () {
       stopped = true;
-      ["wheel", "keydown", "mousedown"].forEach(function (type) { window.removeEventListener(type, stop, true); });
+      moves.forEach(function (type) { window.removeEventListener(type, stop, true); });
     };
-    ["wheel", "keydown", "mousedown"].forEach(function (type) { window.addEventListener(type, stop, true); });
+    moves.forEach(function (type) { window.addEventListener(type, stop, true); });
     var step = function () {
       if (stopped || root !== editingSurface() || !root.contains(line.node)) { stop(); return; }
       var now = scroller.scrollTop;
