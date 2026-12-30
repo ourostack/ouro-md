@@ -48,10 +48,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     private func paste(_ plain: String, html: String? = nil, in markdown: String,
-                       at target: String, after: Int = 0, selecting: Int = 0) async throws -> String {
-        model.bridge?.setMarkdown(markdown + "\n")
+                       at target: String, after: Int = 0, selecting: Int = 0,
+                       replacingDocument: Bool = true) async throws -> String {
+        if replacingDocument { model.bridge?.setMarkdown(markdown + "\n") }
         let result = try await web.callAsyncJavaScript("""
-        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const page = document.querySelector(window.__ouroEditor.vditor.currentMode === 'sv' ? '.vditor-sv' : '.vditor-ir .vditor-reset');
         const pause = ms => new Promise(done => setTimeout(done, ms));
         let node;
         for (let i = 0; i < 100 && !node; i++) {
@@ -74,6 +75,67 @@ final class PasteTableAndFormattingTests: XCTestCase {
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
     }
 
+    /// ourostack/ouro-md#409
+    func testAFileThatStartsWithARuleKeepsItsText() async throws {
+        let markdown = "---\n\nBoat harbour here\n\nAfter"
+        try (markdown + "\n").write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertTrue(model.loadInitialFile(file.path))
+        let edited = try await paste("x", in: markdown, at: "harbour", replacingDocument: false)
+        XCTAssertEqual(edited, "---\n\nBoat xharbour here\n\nAfter")
+
+        // Going to Source mode and back builds the editor again, from the text.
+        for mode in ["sv", "ir"] {
+            model.setMode(mode)
+            let drawn = try await web.callAsyncJavaScript("""
+            for (let i = 0; i < 200; i++) {
+              const page = document.querySelector(mode === 'sv' ? '.vditor-preview .vditor-reset' : '.vditor-ir .vditor-reset');
+              if (page && page.textContent.includes('Boat xharbour here')) {
+                return !!page.querySelector('hr') && !page.querySelector('.vditor-yml-front-matter,[data-type="yaml-front-matter"]');
+              }
+              await new Promise(done => setTimeout(done, 20));
+            }
+            return null;
+            """, arguments: ["mode": mode], contentWorld: .page) as? Bool
+            XCTAssertEqual(drawn, true, mode)
+            let kept = try await web.evaluateJavaScript("window.ouro.getValue()") as? String
+            XCTAssertEqual(kept?.trimmingCharacters(in: .newlines), edited, mode)
+        }
+    }
+
+    /// The editor draws the whole page again when a link's address is edited.
+    func testAnOpeningRuleStaysOneWhenALinksAddressIsEdited() async throws {
+        let markdown = "---\n\n````text\n---\n````\n\nBoat harbour here\n\n[id]: https://example.com/a"
+        _ = try await paste("x", in: markdown, at: "harbour")
+        let edited = try await web.callAsyncJavaScript("""
+        const walk = document.createTreeWalker(document.querySelector('.vditor-ir .vditor-reset'), NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) {
+          const at = walk.currentNode.data.indexOf('example.com/a');
+          if (at < 0) continue;
+          getSelection().collapse(walk.currentNode, at + 'example.com/a'.length);
+          document.execCommand('insertText', false, 'b');
+          await new Promise(done => setTimeout(done, 1200));
+          return window.ouro.getValue();
+        }
+        return null;
+        """, contentWorld: .page) as? String
+        let text = try XCTUnwrap(edited)
+        XCTAssertTrue(text.hasPrefix("---\n\n````text\n---\n````\n\nBoat xharbour here\n"), text)
+        XCTAssertTrue(text.contains("[id]: https://example.com/ab"), text)
+    }
+
+    func testTwoRulesDoNotBecomeProperties() async throws {
+        let edited = try await paste("x", in: "***\n\nBoat harbour here\n\n***\n\nAfter", at: "harbour")
+        XCTAssertEqual(edited, "***\n\nBoat xharbour here\n\n---\n\nAfter")
+    }
+
+    func testPropertiesAtTheTopStayProperties() async throws {
+        // Properties can hold a code block, or a name that starts like one.
+        for more in ["", "~~~notes: Calm\n", "steps: |\n  ```js\n  go\n  ```\n"] {
+            let edited = try await paste("x", in: "---\ntitle: Boat\n\(more)---\n\nHarbour here", at: "Harbour")
+            XCTAssertEqual(edited, "---\ntitle: Boat\n\(more)---\nxHarbour here")
+        }
+    }
+
     private let table = "| Boat | Colour |\n| --- | --- |\n| Swift | Green |"
 
     private func cells(_ markdown: String) -> [String] {
@@ -90,6 +152,53 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(end), ["Boat", "Colour", "Swiftone<br />two", "Green"])
         let copied = try await paste("one\ntwo\n", html: "<p>one</p><p>two</p>", in: table, at: "Green")
         XCTAssertEqual(cells(copied), ["Boat", "Colour", "Swift", "one<br />twoGreen"], "copied from a web page, with a line end after it")
+    }
+
+    func testLeadingTabsStayInBodyAndHeaderCells() async throws {
+        for (text, inserted) in [("\tone", "one"), ("\tone\n\ttwo", "one<br />two")] {
+            for (target, index) in [("Green", 3), ("Colour", 1)] {
+                for (after, selecting) in [(0, 0), (target.count, 0), (0, target.count)] {
+                    let pasted = try await paste(text, in: table, at: target, after: after, selecting: selecting)
+                    var expected = ["Boat", "Colour", "Swift", "Green"]
+                    expected[index] = selecting > 0 ? inserted : (after > 0 ? target + inserted : inserted + target)
+                    XCTAssertEqual(cells(pasted), expected, "\(text.debugDescription) at \(target), after \(after), selecting \(selecting)")
+                }
+            }
+        }
+    }
+
+    func testLeadingTabPasteCanBeUndoneAndRedone() async throws {
+        model.bridge?.setMarkdown(table + "\n")
+        try await Task.sleep(for: .milliseconds(300))
+        _ = try await web.evaluateJavaScript("""
+        const editor = window.__ouroEditor.vditor;
+        editor.undo.clearStack(editor); editor.undo.addToUndoStack(editor); 1
+        """)
+        let pasted = try await paste("\tone\n\ttwo", in: table, at: "Green", replacingDocument: false)
+        XCTAssertEqual(cells(pasted), ["Boat", "Colour", "Swift", "one<br />twoGreen"])
+        try await Task.sleep(for: .seconds(1.2))
+        _ = try await web.evaluateJavaScript("window.ouro.undo(); 1")
+        try await Task.sleep(for: .milliseconds(300))
+        let undone = try await web.evaluateJavaScript("window.ouro.getValue()") as? String
+        XCTAssertEqual(cells(undone ?? ""), ["Boat", "Colour", "Swift", "Green"])
+        _ = try await web.evaluateJavaScript("window.ouro.redo(); 1")
+        try await Task.sleep(for: .milliseconds(300))
+        let redone = try await web.evaluateJavaScript("window.ouro.getValue()") as? String
+        XCTAssertEqual(cells(redone ?? ""), cells(pasted))
+    }
+
+    func testLeadingTabsWithHTMLKeepTextButNotListsInTheCell() async throws {
+        let text = try await paste("\tone\n\ttwo", html: "<p><span>\t</span>one</p><p><span>\t</span>two</p>", in: table, at: "Green")
+        XCTAssertEqual(cells(text), ["Boat", "Colour", "Swift", "one<br />twoGreen"])
+        let list = try await paste("\tone\n\ttwo", html: "<ul><li>one</li><li>two</li></ul>", in: table, at: "Green")
+        XCTAssertEqual(cells(list), ["Boat", "Colour", "Swift", "Green", "* one", "* two"])
+    }
+
+    func testLeadingTabOutsideATableStillPastesAsABlock() async throws {
+        for text in ["\tone", "\tone\n\ttwo"] {
+            let pasted = try await paste(text, in: "Before", at: "Before", after: 6)
+            XCTAssertEqual(pasted, "Before\n\n" + text.replacingOccurrences(of: "\t", with: ""))
+        }
     }
 
     func testLinesInATableCellKeepTheirFormattingAndBars() async throws {
@@ -141,6 +250,35 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(code), kept + ["```", "let a = 1", "let b = 2", "```"])
         let list = try await paste("one\ntwo", html: "<ul><li>one</li><li><b>two</b></li></ul>", in: table, at: "Green")
         XCTAssertEqual(cells(list), kept + ["* one", "* **two**"])
+    }
+
+    /// ourostack/ouro-md#418
+    func testABarInATableCellKeepsItsSpaceAfterSwitchingModes() async throws {
+        let firstRow = #"| a \| b | c |"#
+        let markdown = "\(firstRow)\n| --- | --- |\n| d | e |"
+        model.bridge?.setMarkdown(markdown + "\n")
+
+        for _ in 0..<100 {
+            let value = try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+            if value.contains(firstRow) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let opened = try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+        XCTAssertTrue(opened.contains(firstRow), opened)
+
+        for mode in ["sv", "ir"] {
+            model.setMode(mode)
+            var value: String?
+            for _ in 0..<100 {
+                value = try await web.evaluateJavaScript("""
+                window.__ouroEditor && window.__ouroEditor.vditor.currentMode === "\(mode)" ? window.ouro.getValue() : null
+                """) as? String
+                if value != nil { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let switched = try XCTUnwrap(value, "never got to \(mode)")
+            XCTAssertTrue(switched.contains(firstRow), mode)
+        }
     }
 
     /// ourostack/ouro-md#371
@@ -211,12 +349,59 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertTrue(code.contains("```\nlet x = 1\nlet y = 2\n```"), code)
     }
 
-    func testSpreadsheetPastesKeepTheirExistingBehavior() async throws {
-        let tsv = try await paste("one\ttwo\nthree\tfour", in: table, at: "Green")
-        XCTAssertEqual(cells(tsv), ["Boat", "Colour", "Swift", "one\ttwo", "three\tfourGreen"])
+    /// This used to expect the split row that ourostack/ouro-md#359 reports.
+    func testLinesWithTabsStayInTheTableCell() async throws {
+        let kept = ["Boat", "Colour", "Swift", "one two<br />three fourGreen"]
+        let plain = try await paste("one\ttwo\nthree\tfour", in: table, at: "Green")
+        XCTAssertEqual(cells(plain), kept)
+        let tab = "<span class=\"Apple-tab-span\">\t</span>"
+        let web = try await paste("one\ttwo\nthree\tfour", html: "<p>one\(tab)two</p><p>three\(tab)four</p>", in: table, at: "Green")
+        XCTAssertEqual(cells(web), kept)
+        let textEdit = try await paste("one two\u{2028}three four", in: table, at: "Green")
+        XCTAssertEqual(cells(textEdit), kept)
+    }
+
+    func testSpreadsheetCellsPasteAsATable() async throws {
         let html = "<table><tr><td>one</td><td>two</td></tr><tr><td>three</td><td>four</td></tr></table>"
         let rich = try await paste("one\ttwo\nthree\tfour", html: html, in: table, at: "Green")
         XCTAssertEqual(cells(rich), ["Boat", "Colour", "Swift", "Green", "one", "two", "three", "four"])
+    }
+
+    /// ourostack/ouro-md#361: WebKit types a non-breaking space beside formatted text in a table cell.
+    func testASpaceBesideBoldTextInATableCellIsAPlainOne() async throws {
+        let pasted = try await paste("mine ", html: "<b>mine </b>", in: table, at: "Green")
+        XCTAssertEqual(cells(pasted), ["Boat", "Colour", "Swift", "**mine** Green"])
+        try await type("x")
+        let next = try await saved()
+        XCTAssertEqual(cells(next), ["Boat", "Colour", "Swift", "**mine** xGreen"])
+        _ = try await paste("mine ", html: "<b>mine </b>", in: table, at: "Swift", after: 5)
+        try await type("x")
+        let end = try await saved()
+        XCTAssertEqual(cells(end), ["Boat", "Colour", "Swift **mine** x", "Green"])
+    }
+
+    private func type(_ text: String) async throws {
+        _ = try await web.callAsyncJavaScript("document.execCommand('insertText', false, text)", arguments: ["text": text], contentWorld: .page)
+    }
+
+    private func saved() async throws -> String {
+        try await Task.sleep(for: .milliseconds(200))
+        return try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+    }
+
+    /// ourostack/ouro-md#361
+    func testPastedBoldTextInSourceModeKeepsSpacesOutsideItsMarkers() async throws {
+        model.setMode("sv")
+        for _ in 0..<200 {
+            let ready = try await web.evaluateJavaScript("window.__ouroEditor?.vditor?.currentMode === 'sv' && !!document.querySelector('.vditor-sv')?.textContent.includes('Ready.')") as? Bool
+            if ready == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        for (plain, html, line) in [("mine ", "<b>mine </b>", "The**mine** first line."), (" mine", "<i> mine</i>", "The *mine*first line."),
+                                    ("mine words", "<b>mine </b>words", "The**mine** wordsfirst line.")] {
+            let pasted = try await paste(plain, html: html, in: "Thefirst line.", at: "first")
+            XCTAssertEqual(pasted, line)
+        }
     }
 
     func testPastedEmphasisKeepsSpacesOutsideItsMarkers() async throws {
