@@ -471,10 +471,10 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         const root = () => document.querySelector("#editor .vditor-ir .vditor-reset");
         const item = (text) => [...root().querySelectorAll("li")].reverse().find((li) => li.textContent.includes(text));
         const beside = (text) => {
-          const li = item(text), bar = marks().length === 1 && marks()[0].getBoundingClientRect();
+          const li = [...item(text).children].find((child) => child.tagName === "P" && child.textContent.includes(text)) || item(text), bar = marks().length === 1 && marks()[0].getBoundingClientRect();
           if (!li || !bar) { return false; }
-          const row = li.getBoundingClientRect(), list = root().querySelector("ul").getBoundingClientRect();
-          return Math.abs(bar.top - row.top) < 2 && bar.height > 8 && bar.height < 60 && bar.right <= list.left + 1;
+          const row = li.getBoundingClientRect(), list = root().getBoundingClientRect(), left = parseFloat(getComputedStyle(root()).paddingLeft);
+          return Math.abs(bar.top - row.top) < 2 && bar.height > 8 && bar.height < 60 && bar.right <= list.left + left + 1;
         };
         const cleared = async (md) => { window.ouro.setValue(md); await sleep(300); scroller.scrollTop = 0; await until(() => marks().length === 0); };
         const list = "Before.\n\n- [ ] Fix the drip timer\n- [ ] Order seeds\n  - [ ] Basil\n  - [x] Mint\n- [ ] Rake\n\nAfter.\n";
@@ -491,6 +491,22 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         await change("unticked", list, list.replace("[x] Mint", "[ ] Mint"), "Mint");
         await change("parent", list, list.replace("[ ] Order", "[x] Order"), "Order seeds");
         await change("words", list, list.replace("[ ] Rake", "[x] Rake the beds"), "Rake the beds");
+        const quoted = "> [!NOTE]\n> Before.\n>\n> - [ ] Quoted one\n> - [ ] Quoted two\n\n- > - [ ] Inside an item\n\nWords[^1]\n\n[^1]: Note\n    - [ ] In a footnote\n";
+        for (const text of ["Quoted two", "Inside an item", "In a footnote"]) {
+          await change(text, quoted, quoted.replace("[ ] " + text, "[x] " + text), text);
+        }
+        const after = "- First\n  - Nested\n\n  Closing words\n";
+        await change("closing", after, after.replace("Closing words", "Closing new words"), "Closing new words");
+        const deep = "- a\n- b\n- c\n";
+        await change("indented", deep, "- a\n  - b\n- c\n", "b");
+        const oneBar = async (name, before, after) => {
+          await cleared(before); window.ouro.reloadValue(after); await until(() => marks().length > 0); await sleep(60);
+          result[name] = marks().length === 1 && marks()[0].getBoundingClientRect().height > 0;
+        };
+        await oneBar("deletedBeforeList", "- gone\n- - deep\n", "- - deep\n");
+        await oneBar("deletedBeforeItem", "- gone\n- stays\n", "- stays\n");
+        await oneBar("deletedLast", "- stays\n- gone\n", "- stays\n");
+
         await change("inserted", list, list.replace("- [ ] Rake", "- [ ] Water\n- [ ] Rake"), "Water");
 
         // The person's own tick is not an agent's change.
@@ -522,6 +538,14 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
             self.record("a nested task an agent unticks gets a cue beside it", (r["unticked"] as? Bool) == true, "\(r)")
             self.record("a ticked task's cue leaves out the tasks under it", (r["parent"] as? Bool) == true, "\(r)")
             self.record("a tick with new words on the line gets one cue", (r["words"] as? Bool) == true, "\(r)")
+            for text in ["Quoted two", "Inside an item", "In a footnote"] {
+                self.record("a ticked task gets a cue beside it, wherever its list is: \(text)", (r[text] as? Bool) == true, "\(r)")
+            }
+            self.record("words after a nested list get the cue beside them", (r["closing"] as? Bool) == true, "\(r)")
+            self.record("an item moved in a level gets a cue", (r["indented"] as? Bool) == true, "\(r)")
+            for name in ["deletedBeforeList", "deletedBeforeItem", "deletedLast"] {
+                self.record("a deleted list item leaves a cue: \(name)", (r[name] as? Bool) == true, "\(r)")
+            }
             self.record("a new list item gets a cue of its own", (r["inserted"] as? Bool) == true, "\(r)")
             self.record("the person's own tick gets no cue", (r["ownTickTook"] as? Bool) == true && (r["ownTickMarks"] as? Int) == 0, "\(r)")
             self.record("Next change stops at a ticked task far down a list", (r["offered"] as? Bool) == true && (r["stopped"] as? Bool) == true, "\(r)")

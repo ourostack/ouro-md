@@ -98,3 +98,44 @@ test("reached cues clear behind the header but remain while partially exposed", 
   assert.equal(passed({ seen: true }, { top: 40, bottom: 80 }, 600, 52), false);
   assert.equal(passed({ seen: true }, { top: 52, bottom: 100 }, 600, 52), false);
 });
+
+const agentChanges = (before, after) => reconcile(rows(before), after);
+
+test("a cue goes with the passage the person deletes, moves, joins or splits", () => {
+  for (const at of [1, 2]) {
+    const original = ["one", "two", "three"];
+    const next = original.map((value, index) => index === at ? value + " agent" : value);
+    const before = agentChanges(original, next);
+    assert.deepEqual(marked(before), [at]);
+    assert.deepEqual(marked(reconcile(before, next.filter((_, index) => index !== at), false)), []);
+    const moved = [next[at], ...next.filter((_, index) => index !== at)];
+    assert.deepEqual(marked(reconcile(before, moved, false)), [0]);
+  }
+  const before = agentChanges(["one", "two", "three"], ["one", "two agent words", "three"]);
+  assert.deepEqual(marked(reconcile(before, ["one", "two agent wordsthree"], false)), [1]);
+  assert.deepEqual(marked(reconcile(before, ["one", "two agent", "words", "three"], false)), [1]);
+});
+
+test("a cue for an agent's deletion stays through the person's typing", () => {
+  const before = agentChanges(["one", "two", "three"], ["one", "three"]);
+  const after = reconcile(before, ["one", "three typed"], false);
+  assert.deepEqual(marked(after), [1]);
+  assert.equal(after[1].deletion, true);
+});
+
+test("a deletion beside a changed passage leaves its full cue", () => {
+  const ticked = reconcile(rows(["A", "B", "C"]), ["A", "B ticked", "C"]);
+  const deleted = reconcile(ticked, ["B ticked", "C"]);
+  assert.deepEqual(marked(deleted), [0]);
+  assert.equal(deleted[0].deletion, false);
+  const reversed = reconcile(reconcile(rows(["A", "B", "C"]), ["B", "C"]), ["B ticked", "C"]);
+  assert.equal(reversed[0].marked, true);
+  assert.equal(reversed[0].deletion, false);
+});
+
+test("two changes far apart in a long list with repeated tasks mark only those two", () => {
+  const original = Array.from({ length: 600 }, (_, i) => [`Feature ${i}`, "Tests"]).flat();
+  const next = original.slice();
+  next[0] += " ticked"; next[1198] += " ticked";
+  assert.deepEqual(marked(reconcile(rows(original), next)), [0, 1198]);
+});
