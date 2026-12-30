@@ -585,6 +585,21 @@
         returnOverSelection();
         return;
       }
+      // At the start of a paragraph, Vditor takes selected words for a cursor there and joins the paragraph to the one above.
+      if (e.key === "Backspace" && !e.shiftKey && state.mode === "sv" && !window.getSelection().isCollapsed) {
+        e.stopImmediatePropagation();
+        // Across paragraphs, WebKit would leave a line end too many.
+        var side = vditor.vditor.sv.element, lines = window.getSelection().getRangeAt(0);
+        if (state.editable && /\n/.test(lines.toString()) && side.contains(lines.commonAncestorContainer)) {
+          var from = sourceOffset(lines.startContainer, lines.startOffset), all = side.textContent;
+          var rest = all.slice(0, from) + all.slice(from + lines.toString().length);
+          if (rest.trim()) {
+            e.preventDefault();
+            setSourceText(rest, from);
+          }
+        }
+        return;
+      }
       var selected = selectedText();
       if (selected) {
         var close = WRAP_PAIRS[e.key];
@@ -1689,8 +1704,14 @@
   // code block's first line. What it returns becomes the file, so put each line back as it was given.
   function keepSourceText(engine) {
     var colour = engine.SpinVditorSVDOM;
-    engine.SpinVditorSVDOM = function (text) { return withSourceText(text, colour.apply(this, arguments)); };
+    engine.SpinVditorSVDOM = function (text) {
+      if (drawWithoutCursor) { text = text.replace(SOURCE_CURSOR, ""); }
+      return withSourceText(text, colour.call(this, text));
+    };
   }
+
+  // In front of a list, quote or code block, the cursor's mark would stop Lute seeing what the line is.
+  var drawWithoutCursor = false;
 
   var SOURCE_CURSOR = "\u2038";   // Lute's mark for the cursor, which it returns as <wbr>
   var SOURCE_NEWLINE = '<span data-type="newline"><br /><span style="display: none">\n</span></span>';
@@ -2529,6 +2550,97 @@
     });
   }
 
+  // Words dragged within Source mode's text. WebKit would drop them as rich text, which splits the line's block and loses a line end.
+  function dropInSource(e, dt) {
+    var side = vditor.vditor.sv.element, sel = window.getSelection();
+    if (state.mode !== "sv" || !state.editable || !dt.getData("application/editor") || !sel.rangeCount) { return; }
+    var words = sel.getRangeAt(0), spot = document.caretRangeFromPoint(e.clientX, e.clientY);
+    if (!spot || !side.contains(spot.startContainer) || !side.contains(words.commonAncestorContainer)) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var was = side.textContent, all = was, text = words.toString(), from = sourceOffset(words.startContainer, words.startOffset), to = from + text.length;
+    var at = sourceOffset(spot.startContainer, spot.startOffset);
+    if (!text || (!e.altKey && at >= from && at <= to)) { return; }
+    // Whole words bring the space they need, as they do in any Mac app.
+    var whole = /^\S(?:.*\S)?$/.test(text) && !(WORD_END.test(was.slice(0, from)) && WORD_START.test(text)) &&
+      !(WORD_END.test(text) && WORD_START.test(was.slice(to)));
+    if (!e.altKey) {
+      var before = all.slice(0, from), after = all.slice(to), later = at >= to;
+      if (later) { at -= to; }
+      // A word takes the space beside it along, except one that belongs to a marker such as "- ".
+      if (whole && /(^|\s)$/.test(before) && /^ \S/.test(after)) {
+        after = after.slice(1);
+        if (later) { at = Math.max(0, at - 1); }
+      } else if (whole && /[^\s>*+\-#.)] $/.test(before) && /^([.,;:!?)\n]|$)/.test(after)) {
+        before = before.slice(0, -1);
+        if (!later) { at = Math.min(at, before.length); }
+      }
+      if (later) { at += before.length; }
+      all = before + after;
+    }
+    var left = all.slice(0, at), right = all.slice(at);
+    if (whole && /[\p{L}\p{N}.,;:!?)]$/u.test(left) && /^[\p{L}\p{N}(]/u.test(text) && !UNSPACED.test(left.slice(-1) + text.charAt(0))) { left += " "; }
+    var end = left.length + text.length;
+    if (whole && /[\p{L}\p{N}.,;:!?)]$/u.test(text) && /^[\p{L}\p{N}(]/u.test(right) && !UNSPACED.test(text.slice(-1) + right.charAt(0))) { right = " " + right; }
+    if (left + text + right !== was) { setSourceText(left + text + right, end); }
+    side.focus({ preventScroll: true });
+  }
+
+  var WORD_START = /^[\p{L}\p{N}]/u, WORD_END = /[\p{L}\p{N}]$/u;
+  // Scripts written without spaces between words.
+  var UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+  // Vditor draws the new text and adds it to undo.
+  function setSourceText(text, cursor) {
+    var side = vditor.vditor.sv.element, top = side.scrollTop;
+    side.textContent = text;
+    window.getSelection().collapse(side.firstChild, cursor);
+    drawWithoutCursor = true;
+    try {
+      side.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    } finally { drawWithoutCursor = false; }
+    side.scrollTop = top;
+    putSourceCursor(side, sameSpot(text.slice(0, cursor), side.textContent));
+  }
+
+  // Where the text that was in front of the cursor ends once Vditor has drawn it, which may add spaces to a blank line.
+  function sameSpot(before, now) {
+    var letters = before.replace(/\s/g, "").length, gap = /\s*$/.exec(before)[0].split("\n"), at = 0;
+    for (; letters && at < now.length; at++) { if (/\S/.test(now.charAt(at))) { letters--; } }
+    for (var breaks = gap.length - 1; breaks && at < now.length; at++) { if (now.charAt(at) === "\n") { breaks--; } }
+    return Math.min(now.length, at + gap[gap.length - 1].length);
+  }
+
+  function putSourceCursor(side, at) {
+    var walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT), range = document.createRange(), shown = null;
+    range.selectNodeContents(side.lastElementChild || side);
+    range.collapse(false);
+    while (walk.nextNode()) {
+      var node = walk.currentNode, line = node.parentElement.closest("[data-type='newline']");
+      if (at < node.length || (at === node.length && !line)) {
+        shown = line || node.parentElement;
+        // A line end's own newline is hidden, so the cursor goes in front of it.
+        if (line) { range.setStartBefore(line); } else { range.setStart(node, at); }
+        range.collapse(true);
+        break;
+      }
+      at -= node.length;
+    }
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    var box = range.getClientRects()[0] || (shown || side.lastElementChild || side).getBoundingClientRect(), view = side.getBoundingClientRect();
+    var header = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ouro-header-inset")) || 0;
+    if (box.top < view.top + header || box.bottom > view.bottom) { side.scrollTop += box.top - view.top - view.height / 3; }
+  }
+
+  function sourceOffset(node, at) {
+    var before = document.createRange();
+    before.selectNodeContents(vditor.vditor.sv.element);
+    before.setEnd(node, at);
+    return before.toString().length;
+  }
+
   // Capture-phase guard on the editor root: while Writing Tools is editing,
   // keep its input events from reaching Vditor, whose handler would re-render
   // the block under WebKit's tracked ranges.
@@ -3286,15 +3398,18 @@
   function linesForCell(text, html) {
     // TextEdit ends a line inside a paragraph with U+2028.
     var lute = vditor.vditor.lute, plain = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^\n+|\s+$/g, "");
-    if (!/\n/.test(plain)) { return null; }
+    // A leading tab is indentation in Markdown, but text pasted into a cell cannot be an indented code block.
+    var leadingTab = /^\t/.test(plain);
+    if (!leadingTab && !/\n/.test(plain)) { return null; }
     if (html) {
       var body = new DOMParser().parseFromString(html, "text/html").body;
       if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
           (/<p class="p1">/.test(html) && /^[^\S\n]/m.test(plain))) { return null; }
       // Lute drops a space or tab that has a tag to itself.
       plain = lute.HTML2Md(html.replace(/<span[^>]*>[ \t]+<\/span>/g, " ").replace(/[\u2028\u2029]/g, "<br>")).trim();
-      if (!/\n/.test(plain)) { return null; }
+      if (!leadingTab && !/\n/.test(plain)) { return null; }
     }
+    if (leadingTab) { plain = plain.replace(/^\t+/gm, ""); }
     if (!blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
     // Code ends at as many backticks as it began with, in the same paragraph. On one line, one that isn't code could pair with the next.
     var code = /(`+)(?!`)(?:(?!\n[^\S\n]*\n)[\s\S])*?[^`]\1(?!`)|`+/g;
@@ -3321,6 +3436,7 @@
       }
     }
     if (!dt.files || dt.files.length === 0) {
+      if (e.type === "drop") { dropInSource(e, dt); }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
