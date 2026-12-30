@@ -3660,18 +3660,18 @@
   function linesForCell(text, html) {
     // TextEdit ends a line inside a paragraph with U+2028.
     var lute = vditor.vditor.lute, plain = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^\n+|\s+$/g, "");
-    // A leading tab is indentation in Markdown, but text pasted into a cell cannot be an indented code block.
-    var leadingTab = /^\t/.test(plain);
-    if (!leadingTab && !/\n/.test(plain)) { return null; }
+    // A paragraph that starts with a tab or four spaces is code in Markdown, which a cell can't hold.
+    var indented = /^(?: {0,3}\t| {4})/.test(plain);
+    if (!indented && !/\n/.test(plain)) { return null; }
     if (html) {
       var body = new DOMParser().parseFromString(html, "text/html").body;
       if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
           (/<p class="p1">/.test(html) && /^[^\S\n]/m.test(plain))) { return null; }
       // Lute drops a space or tab that has a tag to itself.
       plain = lute.HTML2Md(html.replace(/<span[^>]*>[ \t]+<\/span>/g, " ").replace(/[\u2028\u2029]/g, "<br>")).trim();
-      if (!leadingTab && !/\n/.test(plain)) { return null; }
+      if (!indented && !/\n/.test(plain)) { return null; }
     }
-    if (leadingTab) { plain = plain.replace(/^\t+/gm, ""); }
+    plain = plain.replace(/(^|\n(?:[^\S\n]*\n)+)[ \t]+/g, "$1");
     if (!blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
     // Code ends at as many backticks as it began with, in the same paragraph. On one line, one that isn't code could pair with the next.
     var code = /(`+)(?!`)(?:(?!\n[^\S\n]*\n)[\s\S])*?[^`]\1(?!`)|`+/g;
