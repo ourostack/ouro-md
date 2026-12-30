@@ -1944,6 +1944,7 @@
         }
       },
       input: function (value) {
+        if (state.mode === "sv" && ready) { value = vditor.getValue(); }
         state.value = value;
         invalidateReferenceLinkCache();
         cancelAnchorRequests();
@@ -1958,7 +1959,10 @@
         keepPicturesOutOf(window.Lute);
         keepOpeningRules(vditor.vditor.lute);
         keepPastedBars(vditor.vditor.lute);
-        if (state.mode === "sv") { keepSourceText(vditor.vditor.lute); } else { keepBarsInCells(vditor.vditor.lute); }
+        if (state.mode === "sv") {
+          vditor.getValue = function () { return (this.vditor.sv.element.textContent + "\n").replace(/\n\n$/, "\n"); };
+          keepSourceText(vditor.vditor.lute);
+        } else { keepBarsInCells(vditor.vditor.lute); }
         keepPicturesOutOf(vditor.vditor.lute);
         if (state.mode === "sv" || /^[ >]*\|.*\\\|.*$/m.test(state.value)) {
           vditor.setValue(state.value, true);   // Vditor read the text before these guards were in place
@@ -2270,8 +2274,192 @@
     document.addEventListener("copy", copy, true);
     document.addEventListener("cut", function (e) {
       copy(e);
-      if (e.defaultPrevented) { document.execCommand("delete"); }
+      var selection = selectWholeMarkers();
+      if (selection === "cancel") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (e.defaultPrevented) {
+        if (!window.getSelection().isCollapsed) { document.execCommand("delete"); }
+      }
     }, true);
+    var replacing = false;
+    document.addEventListener("beforeinput", function (e) {
+      var typed = e.inputType === "insertText" && e.data;
+      if (replacing || !(typed || /^delete(?!By(Drag|Composition)|CompositionText)/.test(e.inputType))) { return; }
+      var selection = selectWholeMarkers(typed);
+      if (!selection) { return; }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (selection === "cancel") { return; }
+      replacing = true;
+      try {
+        if (typed) { document.execCommand("insertText", false, typed); }
+        else if (!window.getSelection().isCollapsed) { document.execCommand("delete"); }
+      } finally { replacing = false; }
+    }, true);
+    // Input methods and dead keys replace the selection without a beforeinput that can be held back.
+    document.addEventListener("compositionstart", function () { selectWholeMarkers("composed"); }, true);
+  }
+
+  // The rendered editor hides formatting markers, so a selection can remove only one side of them.
+  var PAIRED = '[data-type="strong"],[data-type="em"],[data-type="s"],[data-type="code"],[data-type="a"]';
+
+  // WebKit can send input without beforeinput for execCommand. Join only the two runs at the resulting caret.
+  function joinFormattingAtCaret(e) {
+    if (state.mode !== "ir" || !/^delete(?!ByComposition|CompositionText)/.test(e.inputType)) { return; }
+    var sel = window.getSelection(), page = vditor && vditor.vditor.ir.element;
+    if (!page || !sel.rangeCount || !sel.isCollapsed || !page.contains(sel.anchorNode)) { return; }
+    var element = sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement;
+    var block = element.closest("[data-block]");
+    if (!block || !page.contains(block)) { return; }
+    // Joining two runs can bring together two more inside them.
+    while (joinRuns(block, sel)) { }
+  }
+
+  function joinRuns(block, sel) {
+    var nodes = block.querySelectorAll('[data-type="strong"],[data-type="em"],[data-type="s"]');
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i], type = node.dataset.type, selector = type === "strong" ? "strong" : type === "em" ? "em" : "s";
+      var next = node.nextSibling;
+      while (next && next.nodeType === Node.TEXT_NODE && !next.data) { next = next.nextSibling; }
+      if (!next || next.nodeType !== Node.ELEMENT_NODE) { continue; }
+      // Merging two paragraphs, WebKit drops the element around the second run and leaves its markers loose.
+      var loose = next.matches(".vditor-ir__marker");
+      if (!loose && next.dataset.type !== type) { continue; }
+      var words = Array.from(node.children).find(function (child) { return child.matches(selector); });
+      var following = loose ? next.nextElementSibling : Array.from(next.children).find(function (child) { return child.matches(selector); });
+      if (!words || !following || !following.matches(selector)) { continue; }
+      var close = words.nextElementSibling, open = following.previousElementSibling, last = following.nextElementSibling;
+      if (!close || !open || !last || close.textContent !== open.textContent || close.textContent !== last.textContent) { continue; }
+      // The caret can be inside the words on either side, as well as between the runs.
+      var end = words, start = following, between = document.createRange();
+      while (end.lastChild) { end = end.lastChild; }
+      while (start.firstChild) { start = start.firstChild; }
+      between.setStart(end, end.nodeType === Node.TEXT_NODE ? end.length : 0);
+      between.setEnd(start, 0);
+      if (between.comparePoint(sel.anchorNode, sel.anchorOffset) !== 0) { continue; }
+      var at = words.childNodes.length;
+      while (following.firstChild) { words.appendChild(following.firstChild); }
+      (loose ? [open, following, last] : [next]).forEach(function (part) { part.remove(); });
+      sel.collapse(words, at);
+      return true;
+    }
+    return false;
+  }
+
+  // Two places with only a hidden marker's edge between them look like one, so there's nothing to delete.
+  function holdsNothing(range) {
+    var block = function (node) { return (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest("p,li,td,th,h1,h2,h3,h4,h5,h6,[data-block]"); };
+    return !/[^\u200b]/.test(range.toString()) && block(range.startContainer) === block(range.endContainer) &&
+      !range.cloneContents().querySelector("br,img,input,hr");
+  }
+
+  // An escaped character's hidden backslash goes with the character: left alone, it would escape whatever comes next.
+  function settleEscapes(range) {
+    var escapeBefore = function (node, offset) {
+      var escape = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest('[data-type="backslash"]');
+      if (!escape) { return null; }
+      var slash = document.createRange();
+      slash.setStart(escape, 0);
+      slash.setEnd(node, offset);
+      return /^\\?$/.test(slash.toString()) ? escape : null;
+    };
+    var last = escapeBefore(range.endContainer, range.endOffset), first = escapeBefore(range.startContainer, range.startOffset);
+    if (last && !last.closest(".vditor-ir__node--expand")) { range.setEndBefore(last); } else { last = null; }
+    if (first) { range.setStartBefore(first); }
+    return !!(first || last);
+  }
+
+  // A paste deletes the selection first. Words pasted over part of a phrase belong to it, as typed ones do.
+  var pasting = false;
+  function startPaste() {
+    pasting = true;
+    setTimeout(function () { pasting = false; }, 0);
+  }
+
+  function selectWholeMarkers(typed) {
+    var sel = window.getSelection(), changed = false;
+    var page = ready && vditor && state.mode === "ir" && vditor.vditor.ir.element;
+    if (!page || !sel.rangeCount || sel.isCollapsed || !page.contains(sel.getRangeAt(0).commonAncestorContainer)) { return false; }
+    var range = sel.getRangeAt(0).cloneRange();
+    if (holdsNothing(range)) { return false; }
+    changed = settleEscapes(range);
+    var typesWords = typed && !/^\s+$/.test(typed);
+    // Text inside other marked text comes later in the page, and has to be settled first.
+    Array.from(page.querySelectorAll(PAIRED)).reverse().forEach(function (node) {
+      var startsIn = node.contains(range.startContainer), endsIn = node.contains(range.endContainer);
+      if ((typesWords && range.collapsed) || (!startsIn && !endsIn)) { return; }
+      var pieces = Array.from(node.children).filter(function (child) { return child.matches("strong,em,s,code,.vditor-ir__link"); });
+      // A link with formatting in it is in several pieces, between its two brackets.
+      var brackets = node.dataset.type === "a" ? Array.from(node.children).filter(function (child) { return child.matches(".vditor-ir__marker--bracket"); }) : [];
+      var words = pieces[0];
+      if (brackets.length === 2 && (pieces.length !== 1 || words.previousSibling !== brackets[0] || words.nextSibling !== brackets[1])) { words = null; }
+      if (!words && brackets.length !== 2) { return; }
+      var whole = document.createRange(), picked = document.createRange(), ahead = document.createRange(), behind = document.createRange();
+      [whole, picked, ahead, behind].forEach(function (part) {
+        if (words) { part.selectNodeContents(words); } else { part.setStartAfter(brackets[0]); part.setEndBefore(brackets[1]); }
+      });
+      var from = ahead.comparePoint(range.startContainer, range.startOffset), to = behind.comparePoint(range.endContainer, range.endOffset);
+      if (from < 0) { ahead.collapse(true); } else if (from === 0) { ahead.setEnd(range.startContainer, range.startOffset); }
+      if (to > 0) { behind.collapse(false); } else if (to === 0) { behind.setStart(range.endContainer, range.endOffset); }
+      picked.setStart(ahead.endContainer, ahead.endOffset);
+      picked.setEnd(behind.startContainer, behind.startOffset);
+      var hasText = function (part) { return /[^\s\u200b]/.test(part.toString()); };
+      var atStart = !hasText(ahead), atEnd = !hasText(behind);
+      if (atStart === atEnd && !atStart) { return; }
+      if (!hasText(picked)) {
+        // Leave visible markers to the editor's normal deletion handling.
+        if (node.closest(".vditor-ir__node--expand")) { return; }
+        if (atStart === atEnd) { return; }
+        if (startsIn) { if (atStart) { range.setStartBefore(node); } else { range.setStartAfter(node); } }
+        if (endsIn) { if (atStart) { range.setEndBefore(node); } else { range.setEndAfter(node); } }
+        changed = changed || startsIn || endsIn;
+        return;
+      }
+      var stars = /^(strong|em|s)$/.test(node.dataset.type);
+      if (startsIn && endsIn && ((typed && (typesWords || !stars)) || (pasting && !(atStart && atEnd)))) {
+        if (atStart) { range.setStart(whole.startContainer, whole.startOffset); }
+        if (atEnd) { range.setEnd(whole.endContainer, whole.endOffset); }
+        changed = true;
+        return;
+      }
+      if (atStart && atEnd) {
+        if (startsIn) { range.setStartBefore(node); }
+        if (endsIn) { range.setEndAfter(node); }
+        changed = changed || startsIn || endsIn;
+        return;
+      }
+      var out = picked.extractContents(), space = "";
+      if (!words) {
+        out.querySelectorAll(".vditor-ir__link").forEach(function (piece) { piece.replaceWith.apply(piece, Array.from(piece.childNodes)); });
+        pieces.forEach(function (piece) { if (!piece.textContent) { piece.remove(); } });
+      }
+      var first = out.firstChild, last = out.lastChild;
+      if (stars) {
+        // Markdown doesn't read a star next to a space as formatting, so keep edge spaces outside the markers.
+        words.normalize();
+        var walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), edge = walk.nextNode();
+        while (atEnd && walk.nextNode()) { edge = walk.currentNode; }
+        if (edge) {
+          space = (atStart ? /^\s*/ : /\s*$/).exec(edge.data)[0];
+          edge.data = atStart ? edge.data.slice(space.length) : edge.data.slice(0, edge.data.length - space.length);
+        }
+      }
+      if (atStart) { node.before(out, space); } else { node.after(space, out); }
+      if (startsIn || atEnd) { range.setStartBefore(first); }
+      if (endsIn || atStart) { range.setEndAfter(last); }
+      changed = true;
+    });
+    if (changed) {
+      var nothing = holdsNothing(range);
+      if (nothing) { range.collapse(true); }
+      sel.removeAllRanges();
+      sel.addRange(range);
+      if (nothing && !typed) { return "cancel"; }
+    }
+    return changed;
   }
 
   var docBase = "";
@@ -2726,6 +2914,7 @@
     // After the guard, which stops the events it holds back from reaching these.
     el.addEventListener("input", keepLineEnds, true);
     el.addEventListener("input", noteTyping, true);
+    el.addEventListener("input", joinFormattingAtCaret, true);
   }
 
   // --- Change highlight -------------------------------------------------
@@ -3548,6 +3737,7 @@
   function onTransfer(e) {
     var dt = e.clipboardData || e.dataTransfer;
     if (!dt) { return; }
+    if (e.type === "paste") { startPaste(); }
     // Smart link: pasting a URL over a selection wraps it as a Markdown link.
     if (e.type === "paste" && dt.getData) {
       var text = dt.getData("text/plain");
@@ -3604,7 +3794,7 @@
       insertAtCursor(text);
       return;
     }
-    if (!sel.isCollapsed) { document.execCommand("delete"); }
+    if (!sel.isCollapsed) { startPaste(); document.execCommand("delete"); }
     if (state.mode !== "sv") { splitParagraph(root, text); }
     var at = window.getSelection().focusNode;
     var plain = new DataTransfer();
