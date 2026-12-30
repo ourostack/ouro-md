@@ -410,7 +410,9 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
     /// One block of raw HTML is one element, and a heading can be far down it.
     func testTheOutlineShowsAHeadingFarDownRawHTML() async throws {
         let filler = (1...60).map { "Line \($0)<br>" }.joined(separator: "\n")
-        model.bridge?.setMarkdown("<div>\n<h2>Boats</h2>\n\(filler)\n<h2>Tide</h2>\n\(filler)\n</div>\n")
+        // The comments take room on the typing side only, so keeping both sides at the same share of their length isn't enough.
+        let unseen = (1...30).map { "<!-- \($0) -->" }.joined(separator: "\n")
+        model.bridge?.setMarkdown("<div>\n<h2>Boats</h2>\n\(filler)\n\(unseen)\n<h2>Tide</h2>\n\(filler)\n</div>\n")
         var drawn = 0
         for _ in 0..<100 where drawn != 2 {
             try await Task.sleep(for: .milliseconds(50))
