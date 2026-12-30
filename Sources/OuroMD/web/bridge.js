@@ -3363,82 +3363,91 @@
     }
   }
 
+  var PASTED_BLOCKS = "address,article,aside,blockquote,dd,div,dl,dt,figcaption,figure,footer,h1,h2,h3,h4,h5,h6,header,hr,li,main,nav,ol,p,pre,section,table,tbody,td,tfoot,th,thead,tr,ul";
+
+  // Whether an element's own style makes its words bold or italic, or undefined if it doesn't say.
+  function styledAs(element, kind) {
+    var value = (element.style && element.style[kind === "b" ? "fontWeight" : "fontStyle"]) || "";
+    if (kind === "b" && /^docs-internal-guid/.test(element.id)) { return false; }
+    if (/^(bold|bolder|[6-9]\d\d|1000|italic|oblique.*)$/.test(value)) { return true; }
+    return /^(normal|lighter|[1-5]?\d?\d)$/.test(value) ? false : undefined;
+  }
+
+  // Google Docs, Safari and others put plain text in a <b>, put a <b> around whole paragraphs, and mark real bold and
+  // italic by style alone. Then the nearest element that says decides how each word looks, and the marks go around those
+  // words inside their own paragraph, cell or link: Markdown's can't go around more.
+  function markPastedWords(body) {
+    var odd = Array.from(body.querySelectorAll("b,strong,i,em")).some(function (element) {
+      return styledAs(element, /^[BS]/.test(element.tagName) ? "b" : "i") === false || element.querySelector(PASTED_BLOCKS) ||
+        Array.from(element.querySelectorAll("[style]")).some(function (part) { return styledAs(part, "b") === false && part.closest("b,strong"); });
+    });
+    if (!odd) { return false; }
+    var looks = function (node, kind) {
+      for (var element = node.parentElement; element && element !== body; element = element.parentElement) {
+        var heading = kind === "b" && element.closest("h1,h2,h3,h4,h5,h6"), tag = element.tagName;
+        if (element === heading) { return false; }
+        var styled = styledAs(element, kind), marks = kind === "b" ? /^(B|STRONG)$/.test(tag) : /^(I|EM)$/.test(tag);
+        if (styled !== undefined) { return styled && (!heading || marks); }
+        if (marks) { return true; }
+      }
+      return false;
+    };
+    var words = new Map(), walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      var text = walk.currentNode, holder = text.parentElement;
+      if (holder.closest("pre,style,script")) { continue; }
+      var leaf = holder.closest("code") || text;
+      if (!words.has(leaf)) { words.set(leaf, { b: looks(leaf, "b"), i: looks(leaf, "i"), blank: !/\S/.test(leaf.textContent) }); }
+    }
+    body.querySelectorAll("b,strong,i,em").forEach(function (element) {
+      if (!element.closest("pre,code")) { element.replaceWith.apply(element, Array.from(element.childNodes)); }
+    });
+    // Whether every word in a node looks like that; undefined if it has none, such as a picture.
+    var all = function (node, kind) {
+      var leaf = words.get(node);
+      if (leaf) { return !leaf[kind] ? false : leaf.blank ? undefined : true; }
+      if (node.nodeType !== 1) { return undefined; }
+      if (node.matches(PASTED_BLOCKS + ",br") || node.querySelector(PASTED_BLOCKS + ",br")) { return false; }
+      return Array.from(node.childNodes).reduce(function (sofar, child) {
+        var own = sofar === false ? false : all(child, kind);
+        return own === undefined ? sofar : own;
+      }, undefined);
+    };
+    var mark = function (nodes, kinds) {
+      for (var at = 0; at < nodes.length;) {
+        var node = nodes[at], end = at, kind = "";
+        kinds.forEach(function (each) {
+          if (!all(node, each)) { return; }
+          for (var next = at, last = at, look; next < nodes.length && (look = all(nodes[next], each)) !== false; next++) {
+            if (look) { last = next; }
+          }
+          if (last + 1 > end) { end = last + 1; kind = each; }   // the longer run goes outside the other
+        });
+        if (!kind || (end === at + 1 && node.tagName === "A")) {
+          if (node.nodeType === 1 && !words.has(node) && node.tagName !== "PRE") { mark(Array.from(node.childNodes), kinds); }
+          at++;
+          continue;
+        }
+        var run = nodes.slice(at, end), element = document.createElement(kind);
+        node.before(element);
+        element.append.apply(element, run);
+        mark(run, kinds.filter(function (each) { return each !== kind; }));
+        at = end;
+      }
+    };
+    mark(Array.from(body.childNodes), ["b", "i"]);
+    return true;
+  }
+
   // Rich text copied from chat, mail and web pages: emoji sent as pictures become
   // characters, a blob: picture (it exists only in the app it came from) becomes
-  // its description, a span's hover title goes, normal-weight bold wrappers go, and spaces at the edges of emphasis
-  // move outside it so Lute doesn't put them inside Markdown's emphasis markers.
+  // its description, a span's hover title goes, bold and italic go to the words that look it, and spaces at the edges
+  // of emphasis move outside it so Lute doesn't put them inside Markdown's emphasis markers.
   function pasteCleaned(e, dt) {
     if (e.ouroCleaned) { return; }
     var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
     var spaced = false;
-    // Google Docs and other pages can wrap plain text in <b> or <strong>, and mark real bold and italic by style alone.
-    var wrappers = Array.from(body.querySelectorAll("b,strong")).filter(function (element) {
-      return (element.tagName === "B" && /^docs-internal-guid/.test(element.id)) ||
-        /^(normal|400)$/.test(element.style.fontWeight);
-    });
-    wrappers.forEach(function (wrapper) {
-      // A normal-weight run inside bold text ends that bold run and starts another after it.
-      var bold = wrapper.parentElement;
-      while (bold) {
-        if (!/^(B|STRONG)$/.test(bold.tagName) &&
-            !(bold.tagName === "SPAN" && /^(bold|[6-9]00)$/.test(bold.style.fontWeight))) {
-          bold = bold.parentElement;
-          continue;
-        }
-        var before = bold.cloneNode(false), after = bold.cloneNode(false), range = document.createRange();
-        range.selectNodeContents(bold);
-        range.setEndBefore(wrapper);
-        before.append(range.extractContents());
-        range.selectNodeContents(bold);
-        range.setStartAfter(wrapper);
-        after.append(range.extractContents());
-        [before, after].forEach(function (part) {
-          Array.from(part.querySelectorAll("span,b,strong,i,em")).reverse().forEach(function (element) {
-            if (!element.hasChildNodes()) { element.remove(); }
-          });
-        });
-        var parents = [], parent = wrapper.parentElement;
-        while (parent !== bold) { parents.push(parent); parent = parent.parentElement; }
-        var middle = wrapper;
-        parents.forEach(function (element) {
-          var copy = element.cloneNode(false);
-          copy.append(middle);
-          middle = copy;
-        });
-        if (bold.tagName === "SPAN") {
-          var plain = bold.cloneNode(false), ancestor = bold.parentElement;
-          plain.style.fontWeight = "";
-          plain.append(middle);
-          middle = plain;
-          while (ancestor && !/^(B|STRONG)$/.test(ancestor.tagName) &&
-                 !(ancestor.tagName === "SPAN" && /^(bold|[6-9]00)$/.test(ancestor.style.fontWeight))) {
-            ancestor = ancestor.parentElement;
-          }
-          if (!ancestor) {
-            var beforeMark = document.createElement("b"), afterMark = document.createElement("b");
-            beforeMark.append(before);
-            afterMark.append(after);
-            before = beforeMark;
-            after = afterMark;
-          }
-        }
-        bold.replaceWith(before, middle, after);
-        bold = middle.parentElement;
-      }
-      // Spans side by side share their marks: Markdown doesn't read **one****two** as bold.
-      [["b", "b,strong", function (span) { return /^(bold|[6-9]00)$/.test(span.style.fontWeight) && !span.closest("h1,h2,h3,h4,h5,h6"); }],
-       ["i", "i,em", function (span) { return span.style.fontStyle === "italic"; }]].forEach(function (style) {
-        wrapper.querySelectorAll("span").forEach(function (span) {
-          var parent = span.closest(style[1]);
-          if ((parent && wrapper.contains(parent) && !wrappers.includes(parent)) || !style[2](span)) { return; }
-          var mark = document.createElement(style[0]);
-          span.before(mark);
-          while (span && span.nodeName === "SPAN" && style[2](span)) { mark.append(span); span = mark.nextSibling; }
-          if (!mark.textContent.trim()) { mark.replaceWith.apply(mark, mark.childNodes); }
-        });
-      });
-      wrapper.replaceWith.apply(wrapper, wrapper.childNodes);
-    });
+    var marked = markPastedWords(body);
     Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
       if (element.querySelector("table")) { return; }
       function edge(node, side) {
@@ -3469,7 +3478,7 @@
         /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
     });
     var titled = body.querySelectorAll("span[title]");
-    if (!pictures.length && !titled.length && !spaced && !wrappers.length) { return; }
+    if (!pictures.length && !titled.length && !spaced && !marked) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });

@@ -369,10 +369,10 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(separated, "First.**one** two **three** four **five**")
         let italic = "<b><i>one <strong style=\"font-weight:normal\">two</strong> three</i></b>"
         let keptItalic = try await paste("one two three", html: italic, in: "First.", at: "First.", after: 6)
-        XCTAssertEqual(keptItalic, "First.***one*** *two* ***three***")
+        XCTAssertEqual(keptItalic, "First.***one** two **three***")
         let link = "<p><b>go <a href=\"https://e.com\">to <b style=\"font-weight:normal\">the</b> place</a> now</b></p>"
         let splitLink = try await paste("go to the place now", html: link, in: "First.", at: "First.", after: 6)
-        XCTAssertEqual(splitLink, "First.**go [to](https://e.com)** [the](https://e.com) **[place](https://e.com) now**")
+        XCTAssertEqual(splitLink, "First.**go** [**to** the **place**](https://e.com) **now**")
         let styled = "<p><span style=\"font-weight:700\">before <strong style=\"font-weight:normal\">plain</strong> after</span></p><p>two</p>"
         let styledPage = try await paste("before plain after\ntwo", html: styled, in: "First.", at: "First.", after: 6)
         XCTAssertEqual(styledPage, "First.\n\n**before** plain **after**\n\ntwo")
@@ -381,6 +381,28 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let styledRuns = "<span style=\"font-weight:700\">one <b style=\"font-weight:normal\">two</b> three <strong style=\"font-weight:400\">four</strong> five</span>"
         let separatedStyled = try await paste("one two three four five", html: styledRuns, in: "First.", at: "First.", after: 6)
         XCTAssertEqual(separatedStyled, "First.**one** two **three** four **five**")
+    }
+
+    func testBoldStaysOnItsOwnWordsWithoutBreakingWhatHoldsThem() async throws {
+        let plain = { (words: String) in "<b style=\"font-weight:normal\">\(words)</b>" }
+        for (html, saved) in [
+            ("<b><table><tr><td>H</td><td>K</td></tr><tr><td>a \(plain("x")) z</td><td>c</td></tr></table></b>",
+             "First.\n\n\n| **H**         | **K** |\n| ------------- | ----- |\n| **a** x **z** | **c** |"),
+            ("<b><ol><li>one</li><li>\(plain("two"))</li><li>three</li></ol></b>", "First.\n\n1. **one**\n2. two\n3. **three**"),
+            ("<b><h2>a \(plain("x")) z</h2></b>", "First.\n\n## a x z"),
+            ("<b><p>one</p><p>two</p></b>", "First.\n\n**one**\n\n**two**"),
+            ("<span style=\"font-weight:700\"><p>one \(plain("two")) three</p><p>four</p></span>",
+             "First.\n\n**one** two **three**\n\n**four**"),
+            ("<p><b>go <del>\(plain("old"))</del> now</b></p>", "First.**go** ~~old~~ **now**"),
+            ("<p><b><span style=\"font-weight:400\">a \(plain("b")) c</span> d</b></p>", "First.a b c **d**"),
+            ("<p><b><i>one\(plain(", two"))</i></b></p>", "First.***one**, two*"),
+            ("<p>a <b style=\"font-weight:normal;font-style:italic\">b</b> c</p>", "First.a *b* c")
+        ] {
+            let page = try await paste("one two\nthree", html: html, in: "First.", at: "First.", after: 6)
+            XCTAssertEqual(page, saved, html)
+        }
+        let cell = try await paste("one\ntwo", html: "<b><p>one</p><p>two</p></b>", in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**one**<br />**two**"])
     }
 
     /// ourostack/ouro-md#373
