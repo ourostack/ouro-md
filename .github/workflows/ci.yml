@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A pull request that changes only documents, agent notes and the like runs its checks on Linux and holds no Mac. The
+  # A pull request that changes only documents, agent notes and the like runs its checks here on Linux and holds no Mac. The
   # full set runs for everything else, on every push to main, and whenever this job fails. scripts/needs-mac.py has the list.
   needs-mac:
     name: Does this change need a Mac?
@@ -103,7 +103,6 @@ jobs:
         run: ./scripts/check-shell-dependency.sh ${{ github.event_name == 'push' && '--allow-newer' || '' }}
       # After the pin check above: resolving would add a pin that is missing.
       - name: Fetch the Swift packages
-        if: env.MAC == 'true'
         run: ./scripts/fetch-packages.sh
       - name: Checkout Apple distribution kit
         uses: actions/checkout@v5
@@ -126,10 +125,8 @@ jobs:
       - name: Verify app control deck
         run: ./scripts/check-app-control-deck.py
       - name: Verify shared shell boundary selftest
-        if: env.MAC == 'true'
         run: ./scripts/check-shell-boundary.sh --selftest
       - name: Verify shared shell boundary
-        if: env.MAC == 'true'
         run: ./scripts/check-shell-boundary.sh
       - name: Check signing and notarization readiness
         if: env.MAC == 'true'

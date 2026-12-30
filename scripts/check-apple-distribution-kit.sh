@@ -59,8 +59,9 @@ if [[ -n "$secret_files" ]]; then
   fail "Apple signing credentials/profiles must not be committed or staged in this repo"
 fi
 
-private_key_pattern='-----BEGIN ''PRIVATE KEY-----'
-if git grep -n -- "$private_key_pattern" -- . ':!docs' ':!README.md' >/tmp/ouro-md-apple-secret-scan.txt; then
+# The kinds package-app-store.sh refuses to package, so a key is caught on a pull request that builds no package too.
+private_key_pattern='-----BEGIN (RSA |EC |OPENSSH )?''PRIVATE KEY-----'
+if git grep -nE -- "$private_key_pattern" -- . ':!docs' ':!README.md' >/tmp/ouro-md-apple-secret-scan.txt; then
   cat /tmp/ouro-md-apple-secret-scan.txt >&2
   fail "private key material must not be committed"
 fi
