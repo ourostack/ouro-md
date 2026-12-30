@@ -131,6 +131,20 @@ final class SourceModeKeepsTextTests: XCTestCase {
         try await check("one\n\n***\n\nTitle\n---\n\nend", after: "end", type: "z", gives: "one\n\n***\n\nTitle\n---\n\nendz")
     }
 
+    private func waitForEditorCondition(_ what: String, _ script: String) async throws {
+        let web = try XCTUnwrap(window.contentView.flatMap { view in
+            func find(_ view: NSView) -> WKWebView? {
+                (view as? WKWebView) ?? view.subviews.lazy.compactMap { find($0) }.first
+            }
+            return find(view)
+        })
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript(script) as? Bool == true { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("timed out waiting for \(what)")
+    }
+
     /// The normal view writes the text its own way, so Source mode has to get the file's own.
     func testSwitchingToSourceModeKeepsTheFilesOwnText() async throws {
         let web = try await sourceEditor()
@@ -141,6 +155,9 @@ final class SourceModeKeepsTextTests: XCTestCase {
                 if now == mode { break }
                 try await Task.sleep(for: .milliseconds(50))
             }
+            let actualMode = try? await web.evaluateJavaScript("window.__ouroEditor.vditor.currentMode") as? String
+            XCTAssertEqual(actualMode, mode, "timed out waiting for Vditor mode \(mode)")
+            // Keep the short settling interval after the mode predicate: Vditor's redraw can still be in flight.
             try await Task.sleep(for: .milliseconds(300))
         }
         func value() async throws -> String {
@@ -148,7 +165,8 @@ final class SourceModeKeepsTextTests: XCTestCase {
         }
         try await show("ir")
         model.bridge?.setMarkdown(text)
-        try await Task.sleep(for: .milliseconds(500))
+        // Allow the normal-mode redraw to settle before checking its serialization.
+        try await waitForEditorCondition("normal-mode document rendered", "document.querySelector('.vditor-ir .vditor-reset')?.textContent.includes('End.') === true")
         let normal = try await value()
         XCTAssertFalse(normal.contains("\n A line"), "the normal view no longer drops this space, so this test shows nothing")
         try await show("sv")
@@ -174,15 +192,17 @@ final class SourceModeKeepsTextTests: XCTestCase {
         // Each time Vditor draws a table it drops the space in front of bold text, and reports the text that way.
         try await show("ir")
         model.bridge?.setMarkdown("| A |\n| --- |\n| see the **bold** x |\n")
-        try await Task.sleep(for: .milliseconds(500))
+        // Allow the table redraw to settle before inserting and checking its reported Markdown.
+        try await waitForEditorCondition("table cell rendered", "document.querySelector('.vditor-ir td')?.textContent.includes('bold') === true")
         _ = try await web.callAsyncJavaScript("""
         const cell = document.querySelector('.vditor-ir td').lastChild;
         document.querySelector('.vditor-ir .vditor-reset').focus();
         getSelection().collapse(cell, cell.data.length);
         document.execCommand('insertText', false, 'y');
-        await new Promise(done => setTimeout(done, 1500));
         window.ouro.getValue();
         """, arguments: [:], contentWorld: .page)
+        // Wait for the inserted text to reach IR serialization; exact spacing recovery is asserted after switching to Source.
+        try await waitForEditorCondition("table edit serialized", "window.ouro.getValue().includes('xy')")
         try await show("sv")
         let cell = try await value()
         XCTAssertTrue(cell.contains("| see the **bold** xy |"), cell)
@@ -207,10 +227,17 @@ final class SourceModeKeepsTextTests: XCTestCase {
         let opened = try await value()
         XCTAssertEqual(written(opened), written(text), "opened")
 
-        // Changing the view makes the editor anew, with the text already in it.
+        // Changing the view makes the editor anew, with the text already in it. Mark the old object so
+        // the same-mode predicate cannot succeed against it before the replacement editor is installed.
+        _ = try await web.evaluateJavaScript("window.__ouroEditor.__ouroOldOutlineEditor = true")
         model.bridge?.setOutline(!model.showOutline)
-        try await Task.sleep(for: .milliseconds(500))
-        try await waitForMode("sv")
+        for _ in 0..<100 {
+            let isReplacementReady = try await web.evaluateJavaScript("window.__ouroEditor && !window.__ouroEditor.__ouroOldOutlineEditor && window.__ouroEditor.vditor.currentMode === 'sv' && window.__ouroEditor.getValue().includes('End.')") as? Bool
+            if isReplacementReady == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let isReplacementReady = try await web.evaluateJavaScript("window.__ouroEditor && !window.__ouroEditor.__ouroOldOutlineEditor && window.__ouroEditor.vditor.currentMode === 'sv' && window.__ouroEditor.getValue().includes('End.')") as? Bool
+        XCTAssertEqual(isReplacementReady, true, "timed out waiting for the rebuilt source editor")
         let again = try await value()
         XCTAssertEqual(written(again), written(text), "made anew")
 

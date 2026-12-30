@@ -54,8 +54,13 @@ final class NativeAccessibilityPreferenceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
         let editor = try XCTUnwrap(web)
-        try await Task.sleep(for: .seconds(1))
-        let reducedMotion = try await editor.evaluateJavaScript("matchMedia('(prefers-reduced-motion: reduce)').matches") as? Bool
+        var reducedMotion: Bool?
+        for _ in 0..<100 {
+            reducedMotion = try await editor.evaluateJavaScript("matchMedia('(prefers-reduced-motion: reduce)').matches") as? Bool
+            if reducedMotion == expectedMotion { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(reducedMotion, expectedMotion, "timed out waiting for WebKit's native reduced-motion preference")
         evidence["webReducedMotion"] = reducedMotion ?? false
         XCTAssertEqual(reducedMotion, expectedMotion, "the real WebKit media query must follow the native preference")
         let bodyText = try await editor.evaluateJavaScript("document.body.textContent.includes('A thoughtful first visit')") as? Bool

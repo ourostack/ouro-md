@@ -32,9 +32,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
         try await wait("the editor") { self.model.isReady }
         web = try XCTUnwrap(editor(in: host))
         model.loadInitialFile(file.path)
-        for _ in 0..<200 where try await text().contains("The first line") == false {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try await waitForPageText(containing: "The first line")
         XCTAssertFalse(model.isDirty)
     }
 
@@ -51,6 +49,14 @@ final class TypingCountsAtOnceTests: XCTestCase {
 
     private func text() async throws -> String {
         try await web.evaluateJavaScript("document.querySelector('.vditor-ir .vditor-reset')?.textContent ?? ''") as? String ?? ""
+    }
+
+    private func waitForPageText(containing expected: String) async throws {
+        for _ in 0..<200 {
+            if try await text().contains(expected) { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("timed out waiting for editor text: \(expected)")
     }
 
     /// Types, and comes back in the same moment, before Vditor's pause can pass.
@@ -81,16 +87,17 @@ final class TypingCountsAtOnceTests: XCTestCase {
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
 
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("New words."))
-        // Vditor reports the same words after its pause.
+        // Cross Vditor's debounce snapshot so its delayed report cannot re-dirty the saved buffer.
         try await Task.sleep(for: .seconds(1.2))
         XCTAssertFalse(model.isDirty, "the words are saved, so the document isn't edited")
         try await type(" More.")
         XCTAssertTrue(model.isDirty, "typing after a save is a new edit")
-        // Pause, type again and save before the next pause.
+        // Cross the prior edit's debounce snapshot before starting the next edit.
         try await Task.sleep(for: .seconds(1.2))
         try await type(" Last.")
         model.save()
         try await wait("the second save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        // Cross Vditor's debounce snapshot, then confirm it did not re-dirty the saved text.
         try await Task.sleep(for: .seconds(1.2))
         XCTAssertFalse(model.isDirty, "the last words are saved too")
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Last."))
@@ -128,6 +135,7 @@ final class TypingCountsAtOnceTests: XCTestCase {
         model.save()
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Pasted words."))
+        // Cross Vditor's debounce snapshot; a delayed paste report must not re-dirty the saved buffer.
         try await Task.sleep(for: .seconds(1.2))
         XCTAssertFalse(model.isDirty, "the paste is saved, so the document isn't edited")
     }
@@ -152,9 +160,8 @@ final class TypingCountsAtOnceTests: XCTestCase {
     func testLoadingAnotherVersionIsNotAnEdit() async throws {
         try "Another program's version.\n".write(to: file, atomically: true, encoding: .utf8)
         model.reconcileExternalChangeForTesting()
-        for _ in 0..<100 where try await text().contains("Another program") == false {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try await waitForPageText(containing: "Another program")
+        // Observe beyond Vditor's debounce snapshot to catch a delayed false edit on loaded text.
         try await Task.sleep(for: .seconds(1.2))
         XCTAssertFalse(model.isDirty)
     }
@@ -163,14 +170,24 @@ final class TypingCountsAtOnceTests: XCTestCase {
         try await type(" New words.")
         model.save()
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        // Let the save's debounce snapshot settle before replacing the file externally.
         try await Task.sleep(for: .seconds(1.2))
         try "The first line.\n".write(to: file, atomically: true, encoding: .utf8)
         model.reconcileExternalChangeForTesting()
-        for _ in 0..<100 where try await text().contains("New words") {
+        var externalVersionLoaded = false
+        for _ in 0..<100 {
+            let page = try await text()
+            if page.contains("The first line") && !page.contains("New words") {
+                externalVersionLoaded = true
+                break
+            }
             try await Task.sleep(for: .milliseconds(50))
         }
+        XCTAssertTrue(externalVersionLoaded, "timed out waiting for the external version")
         try await type(" New words.")
+        // Preserve the debounce interval, then poll for the expected new-edit state.
         try await Task.sleep(for: .seconds(1.2))
+        try await wait("the new edit") { self.model.isDirty }
         XCTAssertTrue(model.isDirty, "the file doesn't have these words now")
     }
 

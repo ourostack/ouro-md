@@ -71,6 +71,7 @@ final class UnsavedWorkQuestionTests: XCTestCase {
 
     private func expectTheFileUntouched() async throws {
         XCTAssertEqual(try text(), before, "written while the question was up")
+        // Observe beyond the answer for any delayed autosave write.
         try await Task.sleep(for: .seconds(2))
         XCTAssertEqual(try text(), before, "written after the answer")
     }
@@ -81,6 +82,7 @@ final class UnsavedWorkQuestionTests: XCTestCase {
         await withCheckedContinuation { done in
             RunLoop.main.perform {
                 MainActor.assumeIsolated {
+                    // Keep the question open across an autosave turn; this is the regression's observation window.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                         NSApp.stopModal(withCode: button)
                         NSApp.postEvent(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
