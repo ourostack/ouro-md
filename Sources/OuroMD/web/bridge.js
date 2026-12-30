@@ -2022,7 +2022,7 @@
   function create() {
     ready = false;
     document.body.classList.toggle("ouro-source-mode", state.mode === "sv");
-    vditor = new Vditor("editor", {
+    var editor = vditor = new Vditor("editor", {
       cdn: "vditor",
       lang: "en_US",
       mode: state.mode,
@@ -2052,6 +2052,8 @@
         }
       },
       input: function (value) {
+        // Vditor's timer outlives its editor, and `rebuild` has taken that editor's words already.
+        if (vditor !== editor) { return; }
         if (state.mode === "sv" && ready) { value = vditor.getValue(); }
         state.value = value;
         invalidateReferenceLinkCache();
@@ -2382,6 +2384,8 @@
     if (vditor) {
       if (ready) { try { placeToKeep = currentPlace(); } catch (e) { placeToKeep = null; } }
       try {
+        // Autosave waits for Vditor's report of the last words typed, and it won't come from an editor that is gone.
+        if (dirty) { vditor.vditor.options.input(vditor.getValue()); }
         var text = currentText();
         // Undone edits may have been saved in the normal view's version meanwhile, so have the file written again.
         var saved = text === state.given && text !== state.value;

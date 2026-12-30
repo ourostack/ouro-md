@@ -180,4 +180,63 @@ final class TypingCountsAtOnceTests: XCTestCase {
         try await wait("autosave") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("New words.") == true }
         try await wait("the edit to be settled") { !self.model.isDirty }
     }
+
+    /// Rebuilds the editor just after words are typed in it. The old one reports them three seconds after they were typed.
+    private func typeThenRebuild(_ rebuild: () -> Void) async throws {
+        _ = try await web.evaluateJavaScript("""
+        window.oldEditor = window.__ouroEditor;
+        const options = oldEditor.vditor.options, input = options.input;
+        options.undoDelay = 3000;
+        options.input = value => { input(value); window.lastReport = value; };
+        1
+        """)
+        try await type(" New words.")
+        rebuild()
+        try await waitInPage("the new editor", "window.__ouroEditor !== window.oldEditor")
+        _ = try await web.evaluateJavaScript("window.lastReport = null; 1")
+    }
+
+    private func waitInPage(_ what: String, _ condition: String) async throws {
+        for _ in 0..<200 {
+            if try await web.evaluateJavaScript(condition) as? Bool == true { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("timed out waiting for \(what)")
+    }
+
+    private func saveThenLetTheOldEditorReport(_ words: String) async throws {
+        model.save()
+        try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(words))
+        try await waitInPage("the old editor's report", "window.lastReport !== null")
+        try await Task.sleep(for: .seconds(1.2))
+        XCTAssertFalse(model.isDirty, "every word is saved, so the document isn't edited")
+    }
+
+    func testAnEditorThatIsGoneDoesNotMarkASavedDocumentEdited() async throws {
+        try await typeThenRebuild { model.toggleOutline() }
+        try await type(" More.")
+        try await saveThenLetTheOldEditorReport("New words. More.")
+    }
+
+    func testSwitchingToSourceModeWhileTypingDoesNotMarkASavedDocumentEdited() async throws {
+        try await typeThenRebuild { model.setMode("sv") }
+        _ = try await web.evaluateJavaScript("""
+        const side = document.querySelector('.vditor-sv'), walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT);
+        while (walk.nextNode() && !walk.currentNode.data.includes('New words.')) {}
+        const words = walk.currentNode, end = words.data.indexOf('New words.') + 10;
+        side.focus();
+        getSelection().collapse(words, end);
+        document.execCommand('insertText', false, ' More.');
+        1
+        """)
+        try await saveThenLetTheOldEditorReport("New words. More.")
+    }
+
+    func testWordsTypedJustBeforeTheEditorIsRebuiltAreAutosaved() async throws {
+        model.autoSaveEnabled = true
+        try await typeThenRebuild { model.toggleOutline() }
+        try await wait("autosave") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("New words.") == true }
+        try await wait("the edit to be settled") { !self.model.isDirty }
+    }
 }
