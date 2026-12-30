@@ -257,7 +257,7 @@ final class ExportedDrawingsTests: XCTestCase {
         try await open("One[^1].\n\n[^1]: A note\n\n    ```mermaid\n    flowchart LR\n      Inside --> Outside\n    ```\n")
         let pdf = try await exportedPDF()
         XCTAssertTrue(pdf.string?.contains("Outside") == true)
-        XCTAssertGreaterThan(try darkestPageLightness(pdf), 0.96, "without its own styles a diagram's boxes are black")
+        XCTAssertGreaterThan(try darkestPageLightness(pdf), 0.985, "without its own styles a diagram's boxes are black")
     }
 
     func testADrawingCarriesItsOwnPartsAndLeavesTheDocumentsLinksAlone() async throws {
