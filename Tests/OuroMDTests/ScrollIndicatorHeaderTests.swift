@@ -14,6 +14,14 @@ import XCTest
 /// capture shows the indicator on a real macOS 27 Mac (ourostack/ouro-md#159).
 /// So the styles that draw the indicator are checked on every host, and the
 /// pixels wherever the host can capture WebKit at all.
+@MainActor private var probeStart = ContinuousClock.now
+@MainActor private func step(_ what: String, _ web: WKWebView? = nil) {
+    let d = ContinuousClock.now - probeStart
+    let s = Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
+    print(String(format: "STEP %.2f %@ occlusion %d", s, what, web?.window?.occlusionState.rawValue ?? 0))
+}
+private let probe = ProcessInfo.processInfo.environment
+
 @MainActor
 final class ScrollIndicatorHeaderTests: XCTestCase {
     private let headerInset = 52.0
@@ -32,6 +40,7 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
 
     private func check(_ theme: String, _ mode: String) async throws {
         try XCTSkipUnless(SystemDesign.usesGlass)
+        probeStart = .now
         guard #available(macOS 26, *) else { return }
         let app = NSApplication.shared
         let previousPolicy = app.activationPolicy()
@@ -92,14 +101,30 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertTrue(model.isReady)
+        step("page ready")
         let web = try XCTUnwrap(editor(in: host))
         // A host can call even this window hidden. WebKit then slows the page's timers to one a second, so the test ran
         // for half a minute and its captures missed the one second the indicator shows (ourostack/ouro-md#483).
-        web.configuration.preferences.inactiveSchedulingPolicy = .none
+        if probe["PROBE_FIX"] != "0" { web.configuration.preferences.inactiveSchedulingPolicy = .none }
         // Occlusion detection would still call an off-screen window hidden and have WebKit
         // drop what it painted a few hundred milliseconds later; keep it painting.
         let keepPainting = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
         if web.responds(to: keepPainting) { web.setValue(false, forKey: "windowOcclusionDetectionEnabled") }
+        // WebKit reads the occlusion again when the window comes back, so this puts the page in the state asked for.
+        func show(_ visible: Bool) async throws {
+            web.setValue(!visible, forKey: "windowOcclusionDetectionEnabled")
+            window.orderOut(nil)
+            window.orderFrontRegardless()
+            cover?.orderFrontRegardless()
+            try await Task.sleep(for: .milliseconds(300))
+            step("asked for \(visible ? "visible" : "hidden"), \(try await pageState(web))", web)
+        }
+        let states = (probe["PROBE_STATE"] ?? "").split(separator: "-").map { $0 == "visible" }
+        if let first = states.first { try await show(first) } else { step("as it comes, \(try await pageState(web))", web) }
+        if let css = ["gone": "::-webkit-scrollbar-thumb { background-color: transparent !important; }",
+                      "under": "::-webkit-scrollbar-track { margin-top: 0 !important; }"][probe["PROBE_BREAK"] ?? ""] {
+            _ = try await web.callAsyncJavaScript("const s = document.createElement('style'); s.textContent = css.replace('::', 'html::') + css.replace('::', '.vditor-preview::'); document.head.append(s); return true;", arguments: ["css": css], contentWorld: .page)
+        }
         XCTAssertEqual(web.obscuredContentInsets.top, 0, "the native inset would make the header glass opaque")
         model.bridge?.setMarkdown((1...120).map { "Paragraph \($0) of the scroll indicator fixture." }.joined(separator: "\n\n"))
         // Source mode scrolls its preview pane; the page itself does not scroll.
@@ -110,7 +135,9 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
             if (height as? Double ?? 0) > 3000 { break }
             try await Task.sleep(for: .milliseconds(50))
         }
+        step("page long enough", web)
         for scrollTo in [0.0, 1200.0] {
+            if scrollTo > 0, states.count > 1 { try await show(states[1]) }
             // Nudge first so the page reports a scroll even when it is already at the target.
             // The nudge has to land before the move back, or WebKit sees no change and fires no scroll.
             func scroll() async throws {
@@ -123,7 +150,9 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
                 """, contentWorld: .page)
             }
             try await scroll()
+            step("scrolled to \(scrollTo)", web)
             try await verifyIndicatorStyles(in: web, mode: mode, label: "\(theme)-\(mode) at \(scrollTo)")
+            step("styles read", web)
             if mode == "sv" {
                 // Just below the header there is only the document: Vditor's row of preview buttons stayed there,
                 // over the text (ourostack/ouro-md#292).
@@ -138,6 +167,7 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
             }
             let bitmap = try await drawnSnapshot(of: web, scrolling: scroll)
             let scale = Double(bitmap.pixelsWide) / Double(web.bounds.width)
+            step("captured, \(try await pageState(web))", web)
             captureCount += 1
             guard try await captured(bitmap, of: web) else {
                 blankCaptures.append("\(theme)-\(mode) at \(scrollTo) [\(lastState)]")
