@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches:
@@ -34,7 +35,8 @@ jobs:
       - name: Verify release freshness policy
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/release-policy.sh freshness
+        # A commit on main that a newer release already contains passes; pull requests are unaffected.
+        run: ./scripts/release-policy.sh freshness --allow-overtaken
       - name: Verify release policy PR base handling
         run: ./scripts/release-policy.sh selftest-pr-base
       - name: Verify a change that merges during a release gets the next version
