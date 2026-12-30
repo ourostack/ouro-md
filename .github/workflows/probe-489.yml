@@ -1,0 +1,31 @@
+name: Probe 489
+on:
+  push:
+    branches: [probe/489-print-preview]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/fetch-packages.sh
+      - run: swift build --build-tests 2>&1 | tail -3
+      - name: Time each step of the print preview tests again and again
+        run: |
+          mkdir -p probe; end=$((SECONDS + 2700)); i=0; kept=0
+          while [ $SECONDS -lt $end ]; do
+            i=$((i + 1)); from=$(date '+%Y-%m-%d %H:%M:%S')
+            swift test --skip-build --filter 'PrintPreviewSessionTests/test(SettingsUpdateRetains|QueuedOutputDoes|ABAEdit|MidCapture)' > out.txt 2>&1 || true
+            grep -E "Test Case.*(passed|failed)" out.txt | sed "s/^/run$i /" | tee -a probe/times.txt
+            if grep -E "(passed|failed) \((1[0-9]|[2-9][0-9])\." out.txt; then
+              cp out.txt "probe/slow-$i.txt"; kept=$((kept + 1))
+              if [ $kept -le 3 ]; then log show --start "$from" --info --predicate 'subsystem BEGINSWITH "com.apple.WebKit" OR process == "runningboardd" OR process BEGINSWITH "com.apple.WebKit"' --style compact | gzip > "probe/slow-$i.log.gz" || true; fi
+            elif [ $i -le 2 ]; then cp out.txt "probe/fast-$i.txt"; fi
+            [ $kept -ge 6 ] && break
+          done
+          echo "runs $i, slow $kept"
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with: { name: probe, path: probe }

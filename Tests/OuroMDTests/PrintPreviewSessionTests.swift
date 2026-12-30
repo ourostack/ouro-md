@@ -22,6 +22,8 @@ private final class DelayedPrintHTMLWebView: WKWebView {
 
 @MainActor
 final class PrintPreviewSessionTests: XCTestCase {
+    override func setUp() async throws { PrintProbe.start(); print("BEGIN \(Date()) \(name)") }
+    override func tearDown() async throws { PrintProbe.say(name) }
     func testSheetAndBusyProgressExistBeforeDelayedDocumentLoaderReturns() async throws {
         let parent = makeParentWindow()
         defer { parent.close() }
@@ -940,7 +942,8 @@ final class PrintPreviewSessionTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
-        let deadline = Date().addingTimeInterval(45)
+        let deadline = Date().addingTimeInterval(45), began = PrintProbe.now
+        defer { PrintProbe.add("waitUntil", since: began) }
         while Date() < deadline {
             if condition() { return true }
             try await Task.sleep(nanoseconds: 10_000_000)

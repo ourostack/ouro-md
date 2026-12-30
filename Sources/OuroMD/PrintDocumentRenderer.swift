@@ -246,6 +246,7 @@ final class PreparedPrintDocument: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard navigation === currentNavigation else { return }
         let generation = loadGeneration
+        print("NAV \(Date()) finished")
         // Navigation completion already waits for image resources; fonts can settle afterward.
         webView.callAsyncJavaScript(
             "if (window.OuroPrintLayout && typeof window.OuroPrintLayout.prepareTypography === 'function') { window.OuroPrintLayout.prepareTypography(); } else if (window.__ouroPrintLayoutConfig.typography) { throw new Error('The print theme typography helper is unavailable.'); } await document.fonts.ready; return true;",
@@ -354,6 +355,8 @@ final class PreparedPrintDocument: NSObject, WKNavigationDelegate {
         onPhase?(.assemblingPDF)
         try Task.checkCancellation()
         guard generation == loadGeneration else { throw invalidationFailure ?? PrintDocumentRenderer.RenderError.superseded }
+        let assembling = PrintProbe.now
+        defer { PrintProbe.add("assemble", since: assembling) }
         return try PrintPDFPaginator.paginate(
             sourcePages: pagePDFs,
             paperSize: printInfo.paperSize,
@@ -375,6 +378,9 @@ final class PreparedPrintDocument: NSObject, WKNavigationDelegate {
     var isLoading: Bool { loadContinuation != nil || currentNavigation != nil }
 
     private func activatePage(_ index: Int) async throws -> PrintLayoutMetrics {
+        PrintProbe.start()
+        let began = PrintProbe.now
+        defer { PrintProbe.add("show page", since: began) }
         let metrics = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<PrintLayoutMetrics, Error>) in
             let operationID = UUID()
             pendingWebOperations[operationID] = { continuation.resume(throwing: $0) }
@@ -397,6 +403,8 @@ final class PreparedPrintDocument: NSObject, WKNavigationDelegate {
     private func snapshotVisiblePagePDF() async throws -> Data {
         let configuration = WKPDFConfiguration()
         configuration.rect = webView.bounds
+        let began = PrintProbe.now
+        defer { PrintProbe.add("createPDF", since: began) }
         return try await withCheckedThrowingContinuation { continuation in
             let operationID = UUID()
             pendingWebOperations[operationID] = { continuation.resume(throwing: $0) }
@@ -422,6 +430,9 @@ final class PreparedPrintDocument: NSObject, WKNavigationDelegate {
         loadingSignature = signature
         loadedSignature = nil
         let generation = loadGeneration
+        PrintProbe.start()
+        let began = PrintProbe.now
+        defer { PrintProbe.add("load", since: began) }
         loadPhaseObserver = onPhase
         onPhase?(.loadingHTML)
         guard generation == loadGeneration, !released else { throw CancellationError() }
@@ -498,5 +509,33 @@ enum PrintLayoutScriptLoader {
     static func load() -> String? {
         guard let url = OuroResources.web("print-layout", "js") else { return nil }
         return try? String(contentsOf: url, encoding: .utf8)
+    }
+}
+
+@MainActor
+enum PrintProbe {
+    static var totals: [String: (Int, Double, Double)] = [:]
+    static var beat: Timer?
+    static var last = 0.0
+    static var now: Double { ProcessInfo.processInfo.systemUptime }
+    static func start() {
+        guard beat == nil else { return }
+        last = now
+        let timer = Timer(timeInterval: 0.05, repeats: true) { _ in
+            MainActor.assumeIsolated { add("heartbeat gap", since: last); last = now }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        beat = timer
+    }
+    static func add(_ what: String, since start: Double) {
+        let took = now - start, old = totals[what] ?? (0, 0, 0)
+        totals[what] = (old.0 + 1, old.1 + took, max(old.2, took))
+        if took > 0.4 { print("SLOW \(Date()) \(what) \(String(format: "%.3f", took))") }
+    }
+    static func say(_ label: String) {
+        for (what, t) in totals.sorted(by: { $0.key < $1.key }) {
+            print("TOTAL \(label) \(what): n=\(t.0) sum=\(String(format: "%.2f", t.1)) max=\(String(format: "%.3f", t.2))")
+        }
+        totals = [:]
     }
 }
