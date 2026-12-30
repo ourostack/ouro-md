@@ -321,6 +321,23 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         XCTAssertEqual(after.preview.top, before.preview.top, accuracy: 2)
     }
 
+    /// Waits until both sides show the heading below the header, then checks that it stays there. The preview follows the typing side's
+    /// scroll event, which comes with the next drawn frame, and a busy Mac can take over 700 ms to draw one (ourostack/ouro-md#477).
+    private func waitForBothSidesToShowTheHeading(_ tops: () async throws -> [Double]) async throws {
+        func shown(_ now: [Double]) -> Bool { now.count == 2 && now.allSatisfy { (48...130).contains($0) } }
+        var now: [Double] = []
+        for _ in 0..<100 {
+            now = try await tops()
+            if shown(now) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(shown(now), "the typing side and the preview show the heading below the header: \(now)")
+        guard shown(now) else { return }
+        try await Task.sleep(for: .milliseconds(300))
+        now = try await tops()
+        XCTAssertTrue(shown(now), "and keep it there: \(now)")
+    }
+
     /// ourostack/ouro-md#331
     func testTheOutlineMovesBothSides() async throws {
         let filler = (1...30).map { "Paragraph \($0)." }.joined(separator: "\n\n")
@@ -339,12 +356,11 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         """
         func read() async throws -> [Double] { try await web.evaluateJavaScript(tops) as? [Double] ?? [] }
         for _ in 0..<100 where try await read().contains(-1e6) { try await Task.sleep(for: .milliseconds(50)) }
+        let drawn = try await read()
+        XCTAssertTrue(drawn.count == 4 && !drawn.contains(-1e6), "both sides have the headings: \(drawn)")
         for (index, at) in [(2, 2), (1, 0)] {
             model.selectHeading(index: index)
-            try await Task.sleep(for: .seconds(1))
-            let now = try await read()
-            XCTAssertTrue((48...130).contains(now[at]), "the typing side shows the heading below the header: \(now)")
-            XCTAssertTrue((48...130).contains(now[at + 1]), "so does the preview: \(now)")
+            try await waitForBothSidesToShowTheHeading { Array(try await read().dropFirst(at).prefix(2)) }
         }
     }
 
@@ -395,21 +411,23 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
     func testTheOutlineShowsAHeadingFarDownRawHTML() async throws {
         let filler = (1...60).map { "Line \($0)<br>" }.joined(separator: "\n")
         model.bridge?.setMarkdown("<div>\n<h2>Boats</h2>\n\(filler)\n<h2>Tide</h2>\n\(filler)\n</div>\n")
-        for _ in 0..<100 {
-            if try await web.evaluateJavaScript("document.querySelectorAll('.vditor-preview h2').length") as? Int == 2 { break }
+        var drawn = 0
+        for _ in 0..<100 where drawn != 2 {
             try await Task.sleep(for: .milliseconds(50))
+            drawn = try await web.evaluateJavaScript("document.querySelectorAll('.vditor-preview h2').length") as? Int ?? 0
         }
+        XCTAssertEqual(drawn, 2, "the preview has both headings")
         model.selectHeading(index: 1)
-        try await Task.sleep(for: .milliseconds(700))
-        let tops = try await web.evaluateJavaScript("""
-        (() => {
-          const caret = getSelection(), range = document.createRange();
-          range.setStart(caret.anchorNode, caret.anchorOffset - 1); range.setEnd(caret.anchorNode, caret.anchorOffset);
-          return [range, document.querySelectorAll('.vditor-preview h2')[1]].map(x => x.getBoundingClientRect().top);
-        })()
-        """) as? [Double] ?? []
-        XCTAssertEqual(tops.count, 2)
-        XCTAssertTrue(tops.allSatisfy { (48...130).contains($0) }, "both sides show the heading below the header: \(tops)")
+        try await waitForBothSidesToShowTheHeading {
+            try await web.evaluateJavaScript("""
+            (() => {
+              const caret = getSelection(), range = document.createRange();
+              if (!caret.anchorNode || !caret.anchorOffset) return [];
+              range.setStart(caret.anchorNode, caret.anchorOffset - 1); range.setEnd(caret.anchorNode, caret.anchorOffset);
+              return [range, document.querySelectorAll('.vditor-preview h2')[1]].map(x => x.getBoundingClientRect().top);
+            })()
+            """) as? [Double] ?? []
+        }
     }
 
     private var headings: [(String, Int, String)] {
