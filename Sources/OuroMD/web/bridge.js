@@ -1720,32 +1720,56 @@
   var HTML_BLOCK = /^<(?:!--|[?!]|\/?(?:address|article|aside|base|blockquote|body|center|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|iframe|li|link|main|menu|nav|ol|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul|video)\b)/i;
   var HTML_BLOCK_ENDS = [[/^<!--/, /-->/], [/^<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/i]];
 
-  // Whether the `$$` a line starts with opens a block, though a formula in the words above could end there: the next one
-  // ends its line, and pairing this one with the words would leave one over.
-  function opensBlock(line, after, above) {
-    var text = line.slice(2), gap = false;
-    after.some(function (row) {
-      row = row.replace(/^[ \t>]+/, "");
-      var closed = text.indexOf("$$") >= 0;
-      if (closed && (!row || STARTS_A_BLOCK.test(row))) { return true; }
-      gap = gap || !row;
-      text += "\n" + row;
+  // Whether every block in these lines ends when the first line is in a formula block (`inBlock`), or in words. A `$$`
+  // at the start of a line can also end a formula in the words above it, so both readings are followed. Each reading is
+  // at a "words", an "open" formula in them, or the pattern of the line that ends the block it's in.
+  function blocksEnd(rows, inBlock) {
+    var FORMULA_ENDS = "\\$\\$[ \\t]*$", readings = [inBlock ? FORMULA_ENDS : "words"];
+    rows.forEach(function (row) {
+      var next = [], go = function (to) { if (next.indexOf(to) < 0) { next.push(to); } };
+      var bare = row.replace(/^[ \t>]+/, ""), text = bare.replace(/^(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)+/, "");
+      var fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(text), signs = 0;
+      text.replace(new RegExp(PIECES.source, "gi"), function (piece) { signs += piece === "$$"; });
+      readings.forEach(function (at) {
+        if (at !== "words" && at !== "open") { go(new RegExp(at).test(row) ? "words" : at); return; }
+        if (!bare || STARTS_A_BLOCK.test(bare)) { at = "words"; }
+        if (fence) { go("^[ \\t>]*\\" + fence[0][0] + "{" + fence[0].length + ",}[ \\t]*$"); return; }
+        if (HTML_BLOCK.test(text)) { go("^[ \\t>]*$"); return; }
+        if (/^\$\$/.test(text) && signs % 2) {
+          go(FORMULA_ENDS);
+          if (at === "open") { go("words"); }
+        } else {
+          go((at === "open") === (signs % 2 > 0) ? "words" : "open");
+        }
+      });
+      readings = next;
     });
-    var signs = [];
-    text.replace(new RegExp(PIECES.source, "gi"), function (piece) {
-      if (piece === "$$") { signs.push(arguments[arguments.length - 2]); }
-    });
-    if (signs.length % 2 === 0 || !/\S/.test(text.slice(0, signs[0])) || !/^[ \t]*(?:\n|$)/.test(text.slice(signs[0] + 2))) { return false; }
-    return !gap || (/\n$/.test(text.slice(0, signs[0])) && !/\$\$[ \t]*\n/.test(above));
+    return readings.some(function (at) { return at === "words" || at === "open" || at === "^[ \\t>]*$"; });
+  }
+
+  // Whether the `$$` a line starts with opens a block, though a formula in the words above could end there. `rows` are
+  // the lines after it, as far as its list item or quote goes. When both can be, words are what no text is lost by.
+  function opensBlock(line, rows) {
+    var next = line.indexOf("$$", 2);
+    if (next >= 0) { return next > 2 && next === line.length - 2; }
+    var last = rows.findIndex(function (row) { return /\$\$[ \t]*$/.test(row); });
+    if (last < 0 || !/[^\s$]/.test(line + rows.slice(0, last + 1).join("")) || !blocksEnd(rows, true)) { return false; }
+    if (!blocksEnd(rows, false)) { return true; }
+    if (line === "$$" && /^[ \t]*\$\$[ \t]*$/.test(rows[last])) { return true; }
+    return !/^\$\$[\s.,;:!?)]/.test(line) && !/\$\$.*\$\$/.test(rows[last]) &&
+      !rows.slice(0, last + 1).some(function (row) { return !/\S/.test(row) || STARTS_A_BLOCK.test(row); });
   }
 
   // A Markdown file, a paragraph or a cell at a time. Code, HTML and formula blocks stay as they are.
   function holdSigns(text, oneLine) {
     if (!/\$\$/.test(text)) { return text; }
     var out = [], words = [], inside = null, holders = [];
+    var tableRule = function () {
+      return words.findIndex(function (row, i) { return i && /\|/.test(words[i - 1]) && /\|/.test(row) && TABLE_RULE.test(row); });
+    };
     var flush = function () {
       if (!words.length) { return; }
-      var rule = words.findIndex(function (row, i) { return i && /\|/.test(words[i - 1]) && /\|/.test(row) && TABLE_RULE.test(row); });
+      var rule = tableRule();
       if (rule > 0) {
         if (rule > 1) { out.push(holdSignsIn(words.slice(0, rule - 1).join("\n"), false, oneLine)); }
         words.slice(rule - 1).forEach(function (row) {
@@ -1756,24 +1780,29 @@
       }
       words = [];
     };
-    var properties = 0;
-    text.replace(/\r\n/g, "\n").split("\n").forEach(function (line, index, lines) {
-      if (!index && /^---[ \t]*$/.test(line)) { properties = lines.findIndex(function (row, i) { return i && /^---[ \t]*$/.test(row); }); }
-      if (index <= properties && properties > 1) { out.push(line); return; }
+    // How many of the open quotes, items and footnotes a line is still in, and what it has after their marks.
+    var within = function (line) {
       var rest = line.replace(/^(?:[ \t>]|[-+*][ \t]|\d{1,9}[.)][ \t]|\[\^[^\]\n]+\]:)*/, function (lead) {
         for (var tab; (tab = lead.indexOf("\t")) >= 0;) { lead = lead.slice(0, tab) + "    ".slice(tab % 4) + lead.slice(tab + 1); }
         return lead;
       });
-      var held = 0, opens = null, blank = function () { return !/\S/.test(rest); };
-      for (; held < holders.length; held++) {
+      for (var held = 0, opens; held < holders.length; held++) {
         if (holders[held]) {
-          if (!blank() && /^ */.exec(rest)[0].length < holders[held]) { break; }
+          if (/\S/.test(rest) && /^ */.exec(rest)[0].length < holders[held]) { break; }
           rest = rest.slice(holders[held]);
         } else {
           if (!(opens = /^ {0,3}> ?/.exec(rest))) { break; }
           rest = rest.slice(opens[0].length);
         }
       }
+      return { held: held, rest: rest };
+    };
+    var properties = 0;
+    text.replace(/\r\n/g, "\n").split("\n").forEach(function (line, index, lines) {
+      if (!index && /^---[ \t]*$/.test(line)) { properties = lines.findIndex(function (row, i) { return i && /^---[ \t]*$/.test(row); }); }
+      if (index <= properties && properties > 1) { out.push(line); return; }
+      var place = within(line), rest = place.rest, held = place.held, opens = null;
+      var blank = function () { return !/\S/.test(rest); };
       if (inside && held === holders.length) {
         out.push(line);
         if (inside.ends ? inside.ends.test(rest) : blank()) { inside = null; }
@@ -1798,8 +1827,11 @@
       } else if (/^\$\$/.test(rest)) {
         // It may be the end of a formula that starts further up.
         var above = words.join("\n") + "\n", close = rest.indexOf("$$", 2);
-        var ends = words.length && holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] === SIGN &&
-          !opensBlock(rest, lines.slice(index + 1), above);
+        var ends = words.length && tableRule() < 0 && holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] === SIGN;
+        if (ends) {
+          for (var rows = [], i = index + 1, row; i < lines.length && (row = within(lines[i])).held === holders.length; i++) { rows.push(row.rest); }
+          ends = !opensBlock(rest, rows);
+        }
         if (!ends && (close < 0 || !/\S/.test(rest.slice(close + 2)))) { block = { ends: /\$\$[ \t]*$/, done: close >= 0 }; }
       } else if (HTML_BLOCK.test(rest) || (!words.length && /^<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?>$/i.test(rest))) {
         block = {};
@@ -1888,7 +1920,7 @@
     var print = engine.VditorIRDOM2HTML;
     engine.VditorIRDOM2HTML = function (html) {
       return print.call(this, html.replace(/(<code[^>]* data-type="math-inline"[^>]*>)([^<]*)/g, function (all, tag, math) {
-        return tag + math.replace(/\\[\s\S]|%[^\n]*\n/g, function (piece) { return piece[0] === "%" ? "" : piece; }).replace(/\s*\n\s*/g, " ");
+        return tag + math.replace(/(\\[a-z]+)%[^\n]*\n|\\[\s\S]|%[^\n]*\n/gi, function (piece, command) { return command ? command + " " : piece[0] === "%" ? "" : piece; }).replace(/\s*\n\s*/g, " ");
       }));
     };
   }

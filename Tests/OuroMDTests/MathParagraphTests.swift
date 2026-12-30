@@ -307,13 +307,24 @@ final class MathParagraphTests: XCTestCase {
             ("The shell writes $$ for its number, and\nthe sum is", "$$\nx\n$$", []),
             ("The $$x$$ and $$ high:", "$$\ny\n$$", ["x"]),
             ("It is $$ high:", "$$\nx\n\ny\n$$", []),
-            ("The sum is $$\nx\n$$ and", "$$\ny\n$$", ["\nx\n"])
+            ("The sum is $$\nx\n$$ and", "$$\ny\n$$", ["\nx\n"]),
+            ("It is $$ high:", "$$\nx\n$$\n\nis $$ low.", []),
+            ("It is $$ high:", "$$\nx\n$$\n\nso it is $$ low:\n\n$$\ny\n$$", []),
+            ("It is $$ high:", "$$\nx\n$$\n\n<div>\n$$ a\n</div>", []),
+            ("The sum is $$x +\ny\n$$ here.", "$$\ny\n\nz\n$$", ["x +\ny\n"]),
+            ("The sum is $$x +\ny\n$$ here.", "$$\ny\n- z\n$$", ["x +\ny\n"])
         ] as [(String, String, [String])] {
             let typed = try await typing(["1"], after: "First", in: "First\n\n\(words)\n\(block)\n\nLast\n")
             XCTAssertEqual(typed.formulas, formulas, words)
             // Lute puts an empty line between words and the block under them.
             XCTAssertEqual(typed.saved, "First1\n\n\(words)\n\n\(block)\n\nLast\n")
         }
+    }
+
+    func testAFormulaBlockStraightAfterATableIsKept() async throws {
+        let typed = try await typing(["1"], after: "First", in: "First\n\n| A | B |\n| --- | --- |\n| $$ | $$x$$ |\n$$\na\n- b\n$$\n\nLast\n")
+        XCTAssertEqual(typed.formulas, ["x"])
+        XCTAssertTrue(typed.saved.hasSuffix("| $$ | $$x$$ |\n\n$$\na\n- b\n$$\n\nLast\n"), typed.saved)
     }
 
     func testSignsInAFilesPropertiesLeaveItsFormulasAlone() async throws {
@@ -333,6 +344,16 @@ final class MathParagraphTests: XCTestCase {
             let formula = try XCTUnwrap(html).range(of: #"The area is <span class="language-math">x \+\s+y</span> here\."#, options: .regularExpression)
             XCTAssertNotNil(formula, html ?? "")
         }
+    }
+
+    func testANoteAfterACommandLeavesASpaceInPrint() async throws {
+        let html = try await web.callAsyncJavaScript("""
+        window.ouro.setValue(markdown);
+        await new Promise(done => setTimeout(done, 300));
+        return window.ouro.getHTML();
+        """, arguments: ["markdown": "The area is $$\\alpha% note\nx$$ here.\n"], contentWorld: .page) as? String
+        let printed = try XCTUnwrap(html)
+        XCTAssertTrue(printed.contains(#"<span class="language-math">\alpha x</span>"#), printed)
     }
 
     private func checkSaving(after words: String) async throws {
