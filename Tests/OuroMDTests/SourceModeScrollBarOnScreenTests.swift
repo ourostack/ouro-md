@@ -91,7 +91,7 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
         const on = page.classList.contains("ouro-scrolling");
         if (on !== bar.on) { bar.on = on; bar.events.push([on ? "bar on" : "bar off", Date.now()]); }
       });
-      bar.on = page.classList.contains("ouro-scrolling");
+      bar.on = bar.first = page.classList.contains("ouro-scrolling");
       watch.observe(page, { attributes: true, attributeFilter: ["class"] });
       bar.stop = () => watch.disconnect();
       window.barWatch = bar;
@@ -103,7 +103,9 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
         """
         (() => {
           const at = (time) => ((time - \(start.timeIntervalSince1970 * 1000)) / 1000).toFixed(2), bar = window.barWatch;
-          return bar.events.map(([what, time]) => what + " at " + at(time)).join(", ") || "the bar was never asked for";
+          const changes = bar.events.map(([what, time]) => what + " at " + at(time));
+          if (bar.first) changes.unshift("bar already on when watching began");
+          return changes.join(", ") || "the bar was never asked for";
         })()
         """
     }
