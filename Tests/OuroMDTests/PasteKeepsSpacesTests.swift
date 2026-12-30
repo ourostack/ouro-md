@@ -458,6 +458,8 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(spaced, "The \n\none\n\ntwo\n\nfirst line.")
         let typed = try await paste("one\n\ntwo", after: "The\u{a0}", in: "The\u{a0}first line.", typing: "")
         XCTAssertEqual(typed, "The\u{a0}\n\none\n\ntwo\n\nfirst line.")
+        let besideBold = try await paste("one\n\ntwo", after: " ", in: "**Boat** harbour", at: " harbour", typing: "")
+        XCTAssertEqual(besideBold, "**Boat** \n\none\n\ntwo\n\nharbour")
     }
 
     func testParagraphsPastedBesideAPictureTagStayOnTheirSideOfIt() async throws {
@@ -465,6 +467,16 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(before, "left\n\none\n\ntwo\n\n<img src=\"a.png\">")
         let after = try await paste("one\n\ntwo", after: "", in: "<img src=\"a.png\">right", at: "right", typing: "")
         XCTAssertEqual(after, "<img src=\"a.png\">\n\none\n\ntwo\n\nright")
+    }
+
+    func testParagraphsPastedBetweenTwoTagsLeaveThePairWhole() async throws {
+        let line = "Press <kbd>Cmd</kbd> now"
+        let after = try await paste("one\n\ntwo", after: "Cmd", in: line, typing: "")
+        XCTAssertEqual(after, "Press <kbd>Cmd</kbd>\n\none\n\ntwo\n\n now")
+        let before = try await paste("one\n\ntwo", after: "", in: line, at: "Cmd", typing: "")
+        XCTAssertEqual(before, "Press \n\none\n\ntwo\n\n<kbd>Cmd</kbd> now")
+        let end = try await paste("one\n\ntwo", after: "Cmd", in: "Press <kbd>Cmd</kbd>", typing: "")
+        XCTAssertEqual(end, "Press <kbd>Cmd</kbd>\n\none\n\ntwo")
     }
 
     func testCopiedCodeStaysCodeAndLeavesTheWordsBehindItOut() async throws {

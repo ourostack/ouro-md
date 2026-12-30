@@ -3611,9 +3611,9 @@
   // Whether there are words or a picture in it, besides the marks that make them bold, a link and so on.
   function hasWordsIn(range) {
     var part = range.cloneContents();
-    // A tag written in the file, such as a picture's, is all marker.
+    // A tag written in the file is all marker. A picture's or a comment stands for something, <kbd> only for its words.
     part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) {
-      if (!mark.closest("[data-type='html-inline']")) { mark.remove(); }
+      if (!mark.closest("[data-type='html-inline']") || !/^<(!--|(img|input|embed|iframe|video|audio|picture|object|svg)\b)/i.test(mark.textContent)) { mark.remove(); }
     });
     return /[^\s\u200b]/.test(part.textContent) || !!part.querySelector("img");
   }
@@ -3827,9 +3827,20 @@
       if (ahead) { part.setEnd(sel.focusNode, sel.focusOffset); } else { part.setStart(sel.focusNode, sel.focusOffset); }
       return hasWordsIn(part);
     }
+    function putBeside(first, last, wordsAhead) {
+      var beside = document.createRange();
+      if (wordsAhead) { beside.setStartAfter(last); } else { beside.setStartBefore(first); }
+      sel.removeAllRanges();
+      sel.addRange(beside);
+    }
     function hasWords(ahead) {
       var line = splittableAt(root, sel.focusNode);
       return !!line && side(line, ahead);
+    }
+    function texts(within) {
+      var walk = document.createTreeWalker(within, NodeFilter.SHOW_TEXT), found = [];
+      while (walk.nextNode()) { if (/[^\u200b]/.test(walk.currentNode.data)) { found.push(walk.currentNode); } }
+      return found;
     }
     // WebKit makes a space at either side of the split non-breaking, which would stay in the file.
     function split() {
@@ -3840,8 +3851,8 @@
       behind.setStart(sel.focusNode, sel.focusOffset);
       var spaceAhead = / $/.test(ahead.toString()), spaceBehind = /^ /.test(behind.toString());
       document.execCommand("insertParagraph");
-      var below = splittableAt(root, sel.focusNode), first = below && textNodesUnder(below)[0];
-      var last = below && below.previousElementSibling && textNodesUnder(below.previousElementSibling).pop();
+      var below = splittableAt(root, sel.focusNode), first = below && texts(below)[0];
+      var last = below && below.previousElementSibling && texts(below.previousElementSibling).pop();
       if (spaceBehind && first) { first.data = first.data.replace(/^\u00a0/, " "); }
       if (spaceAhead && last) { last.data = last.data.replace(/\u00a0$/, " "); }
     }
@@ -3849,10 +3860,30 @@
     var line = splittableAt(root, sel.focusNode), at = sel.focusNode, marked = null;
     for (; line && at !== line; at = at.parentNode) { if (at.nodeType === 1 && at.classList.contains("vditor-ir__node")) { marked = at; } }
     if (marked) {
-      var beside = document.createRange();
-      if (side(marked, true)) { beside.setStartAfter(marked); } else { beside.setStartBefore(marked); }
-      sel.removeAllRanges();
-      sel.addRange(beside);
+      var ahead = document.createRange();
+      ahead.selectNodeContents(marked);
+      ahead.setEnd(sel.focusNode, sel.focusOffset);
+      putBeside(marked, marked, marked.getAttribute("data-type") === "html-inline" ? !!ahead.toString() : side(marked, true));
+    }
+    // So would the words between two tags, such as <kbd> and </kbd>. The outermost pair around the caret comes last.
+    var open = [], pair = null;
+    (line ? Array.from(line.querySelectorAll("[data-type='html-inline']")) : []).forEach(function (tag) {
+      var name = /^<(\/?)([a-z][\w-]*)/i.exec(tag.textContent.replace(/\u200b/g, ""));
+      if (!name) { return; }
+      if (!name[1]) { open.push({ tag: tag, name: name[2].toLowerCase() }); return; }
+      for (var i = open.length - 1; i >= 0 && open[i].name !== name[2].toLowerCase(); i -= 1) { /* a tag that isn't closed */ }
+      if (i < 0) { return; }
+      var around = document.createRange(), first = open[i].tag;
+      open.length = i;
+      around.setStartAfter(first);
+      around.setEndBefore(tag);
+      if (around.comparePoint(sel.focusNode, sel.focusOffset) === 0) { pair = [first, tag]; }
+    });
+    if (pair) {
+      var inside = document.createRange();
+      inside.setStartAfter(pair[0]);
+      inside.setEnd(sel.focusNode, sel.focusOffset);
+      putBeside(pair[0], pair[1], hasWordsIn(inside));
     }
     if (before && hasWords(true)) { split(); }
     if (!after || !hasWords(false)) { return; }
