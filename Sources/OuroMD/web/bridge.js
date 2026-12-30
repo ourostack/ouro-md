@@ -2133,7 +2133,7 @@
     var between = from.text.slice(end, at), restOfLine = from.text.slice(at).split("\n")[0];
     if (best < b.at.length && (a.at[before] === at || ((!before || /\n/.test(between)) && /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(restOfLine)))) {
       // A quote mark or an emoji's name can start the line. Marks that format it stay before the cursor.
-      for (var first = a.at[before]; first > at && from.text.charAt(first - 1) === to.text.charAt(next - 1) && !/[\s*_~`#>|=[\]!\\$^+-]/.test(to.text.charAt(next - 1)); first--) { next -= 1; }
+      for (var first = a.at[before]; first > at && from.text.charAt(first - 1) === to.text.charAt(next - 1) && !/[\s*_~`>|=[\]\\$^]/.test(to.text.charAt(next - 1)); first--) { next -= 1; }
       return { at: next, beforeWord: true };
     }
     var place = best ? b.at[best - 1] + b.letters[best - 1].length : 0;

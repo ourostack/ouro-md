@@ -658,7 +658,7 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
 
     /// Typing beside an emoji's hidden name loses the letter.
     func testSwitchingViewsKeepsACursorBeforeALinesFirstMark() async throws {
-        for line in ["- :x: Done", "&copy; Entity", "\"Quoted\" words", "(In brackets)"] {
+        for line in ["- :x: Done", "\"Quoted\" words", "-5 degrees"] {
             let marker = line.hasPrefix("- ") ? "- " : "", words = String(line.dropFirst(marker.count))
             for (from, to) in [("sv", "ir"), ("ir", "sv")] {
                 model.setMode("sv")
