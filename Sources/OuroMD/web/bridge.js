@@ -2027,6 +2027,8 @@
     el.__ouroImg = true;
     el.addEventListener("paste", onTransfer, true);
     el.addEventListener("drop", onTransfer, true);
+    el.addEventListener("dragstart", function () { draggingOwnWords = true; }, true);
+    window.addEventListener("dragend", function () { draggingOwnWords = false; }, true);
     el.addEventListener("input", plainSpaceBeforeWord, true);
     el.addEventListener("mousedown", caretMoved, true);
     el.addEventListener("keydown", caretMoved, true);
@@ -2810,21 +2812,29 @@
     });
   }
 
-  // Words dragged within Source mode's text. WebKit would drop them as rich text, which splits the line's block and loses a line end.
+  // The drag began in this window, so the words being dragged are the ones selected here.
+  var draggingOwnWords = false;
+
+  // Words dragged within Source mode's text, or into it from another window. WebKit would drop them as rich text, which splits the line's block and loses a line end.
   function dropInSource(e, dt) {
-    var side = vditor.vditor.sv.element, sel = window.getSelection();
-    if (state.mode !== "sv" || !state.editable || !dt.getData("application/editor") || !sel.rangeCount) { return; }
-    var words = sel.getRangeAt(0), spot = document.caretRangeFromPoint(e.clientX, e.clientY);
-    if (!spot || !side.contains(spot.startContainer) || !side.contains(words.commonAncestorContainer)) { return; }
+    var side = vditor.vditor.sv.element, sel = window.getSelection(), own = draggingOwnWords;
+    // Drawing the text again takes away what was dragged, so its dragend may not arrive.
+    draggingOwnWords = false;
+    if (state.mode !== "sv" || !state.editable || !dt.getData("application/editor") || (own && !sel.rangeCount)) { return; }
+    var words = own ? sel.getRangeAt(0) : null, spot = document.caretRangeFromPoint(e.clientX, e.clientY);
+    if (!spot || !side.contains(spot.startContainer) || (own && !side.contains(words.commonAncestorContainer))) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
-    var was = side.textContent, all = was, text = words.toString(), from = sourceOffset(words.startContainer, words.startOffset), to = from + text.length;
-    var at = sourceOffset(spot.startContainer, spot.startOffset);
-    if (!text || (!e.altKey && at >= from && at <= to)) { return; }
+    var was = side.textContent, all = was, text = own ? words.toString() : dt.getData("text/plain").replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ");
+    var at = sourceOffset(spot.startContainer, spot.startOffset), from = own ? sourceOffset(words.startContainer, words.startOffset) : at;
+    var to = own ? from + text.length : at;
+    // Option copies. The event's altKey is the last key press the page saw, which may be long over; this is the drag as it is now.
+    var copies = !own || dt.effectAllowed === "copy";
+    if (!text || (!copies && at >= from && at <= to)) { return; }
     // Whole words bring the space they need, as they do in any Mac app.
-    var whole = /^\S(?:.*\S)?$/.test(text) && !(WORD_END.test(was.slice(0, from)) && WORD_START.test(text)) &&
-      !(WORD_END.test(text) && WORD_START.test(was.slice(to)));
-    if (!e.altKey) {
+    var whole = /^\S(?:.*\S)?$/.test(text) && (!own || (!(WORD_END.test(was.slice(0, from)) && WORD_START.test(text)) &&
+      !(WORD_END.test(text) && WORD_START.test(was.slice(to)))));
+    if (!copies) {
       var before = all.slice(0, from), after = all.slice(to), later = at >= to;
       if (later) { at -= to; }
       // A word takes the space beside it along, except one that belongs to a marker such as "- ".

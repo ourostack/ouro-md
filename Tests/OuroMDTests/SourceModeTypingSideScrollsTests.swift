@@ -611,21 +611,49 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             ("First", "line.", 0, "Title.\n\nFirst line.\n\nMore below.\n\nLast wordsX")
         ] {
             try await loadAndEdit()
-            let now = try await inSource("""
-            const [node, at] = place(side.textContent.indexOf(onto) + after), spot = document.createRange();
-            spot.setStart(node, at); spot.setEnd(node, at);
-            const box = spot.getClientRects()[0] || spot.getBoundingClientRect(), data = new DataTransfer();
-            data.setData('application/editor', '1');
-            data.setData('text/plain', words);
-            select(words);
-            const drop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data,
-                                                 clientX: box.left, clientY: box.top + box.height / 2 });
-            node.parentElement.dispatchEvent(drop);
-            await settle();
-            return window.__ouroEditor.getValue().trimEnd();
-            """, ["words": words, "onto": onto, "after": after])
+            let now = try await drag(words, onto: onto, after: after)
             XCTAssertEqual(now, expected, "dragging \(words) into \(onto)")
         }
+    }
+
+    /// ourostack/ouro-md#502: a word selected with Option-Shift-Right was copied when dragged, because WebKit gives the drop the
+    /// modifiers of the last key press the page saw. Whether Option is down during the drag shows in what the drag allows.
+    func testDraggingCopiesOnlyWhileOptionIsHeld() async throws {
+        let moved = "Title.\n\nline.\n\nMore First below.\n\nLast wordsX"
+        let copied = "Title.\n\nFirst line.\n\nMore First below.\n\nLast wordsX"
+        for (lastKeyHadOption, allowed, expected) in [(true, "all", moved), (false, "copy", copied), (true, "copy", copied)] {
+            try await loadAndEdit()
+            let now = try await drag("First", onto: "More below.", after: 4, altKey: lastKeyHadOption, allowed: allowed)
+            XCTAssertEqual(now, expected, "altKey \(lastKeyHadOption), the drag allows \(allowed)")
+        }
+    }
+
+    func testWordsDraggedFromAnotherWindowLeaveTheSelectionHereAlone() async throws {
+        try await loadAndEdit()
+        let now = try await drag("First", onto: "More below.", after: 4, dropped: "Boats", fromHere: false)
+        XCTAssertEqual(now, "Title.\n\nFirst line.\n\nMore Boats below.\n\nLast wordsX")
+    }
+
+    /// Drops `dropped`, or the selected `words`, `after` letters into `onto`.
+    private func drag(_ words: String, onto: String, after: Int, altKey: Bool = false, allowed: String = "all",
+                      dropped: String? = nil, fromHere: Bool = true) async throws -> String? {
+        try await inSource("""
+        const [node, at] = place(side.textContent.indexOf(onto) + after), spot = document.createRange();
+        spot.setStart(node, at); spot.setEnd(node, at);
+        const box = spot.getClientRects()[0] || spot.getBoundingClientRect(), data = new DataTransfer();
+        data.setData('application/editor', '1');
+        data.setData('text/plain', dropped);
+        Object.defineProperty(data, 'effectAllowed', { value: allowed });
+        select(words);
+        const start = new DragEvent('dragstart', { bubbles: true, dataTransfer: data });
+        if (fromHere) { node.parentElement.dispatchEvent(start); }
+        const drop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data,
+                                             altKey, clientX: box.left, clientY: box.top + box.height / 2 });
+        node.parentElement.dispatchEvent(drop);
+        window.dispatchEvent(new DragEvent('dragend'));
+        await settle();
+        return window.__ouroEditor.getValue().trimEnd();
+        """, ["words": words, "onto": onto, "after": after, "altKey": altKey, "allowed": allowed, "dropped": dropped ?? words, "fromHere": fromHere])
     }
 
     private func loadAndEdit() async throws {
