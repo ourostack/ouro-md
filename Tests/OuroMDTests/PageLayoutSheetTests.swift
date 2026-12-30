@@ -39,11 +39,22 @@ final class PageLayoutSheetTests: XCTestCase {
         ((root as? View).map { [$0] } ?? []) + root.subviews.flatMap { views(type, in: $0) }
     }
 
+    /// Waits until macOS has stopped moving the windows, however busy the Mac is.
+    private func settle(_ windows: NSWindow...) async throws {
+        var still = 0, last: [NSRect] = []
+        for _ in 0..<100 where still < 6 {
+            try await Task.sleep(for: .milliseconds(50))
+            let now = windows.map(\.frame)
+            still = now == last ? still + 1 : 0
+            last = now
+        }
+    }
+
     func testTheWholeSheetIsOnTheScreenAndTheWindowGoesBackToItsPlace() async throws {
         let room = try XCTUnwrap(NSScreen.main).visibleFrame.height
         for drop in [0, 60, room - 420] {
             let (parent, sheet, before, screen) = try openSheet(drop: drop)
-            try await Task.sleep(for: .milliseconds(300))
+            try await settle(parent, sheet)
             XCTAssertGreaterThanOrEqual(sheet.frame.minY, screen.minY, "window \(drop) below the top of \(screen)")
             let root = try XCTUnwrap(sheet.contentView)
             for title in ["Cancel", "Export PDF", "Previous", "Fit page"] {
@@ -51,7 +62,7 @@ final class PageLayoutSheetTests: XCTestCase {
                 XCTAssertTrue(root.bounds.contains(button.convert(button.bounds, to: root)), "\(title) is out of the sheet")
             }
             try pressEscape(in: sheet)
-            try await Task.sleep(for: .milliseconds(300))
+            try await settle(parent, sheet)
             XCTAssertEqual(parent.frame, before, "window \(drop) below the top of \(screen)")
         }
     }
