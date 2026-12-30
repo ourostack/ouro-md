@@ -1,0 +1,20 @@
+name: Probe 489 full suite
+on:
+  push:
+    branches: [probe/489-full-suite]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      OURO_MD_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/fetch-packages.sh
+      - run: swift build --build-tests 2>&1 | tail -3
+      - run: python3 scripts/probe-suite.py 2
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with: { name: probe, path: probe }
