@@ -172,6 +172,84 @@ final class MathParagraphTests: XCTestCase {
         }
     }
 
+    /// The saved file after `letters` are typed one by one after `words`, with the formulas then drawn.
+    private func typing(_ letters: [String], after words: String, in markdown: String) async throws -> (saved: String, formulas: [String]) {
+        let found = try await web.callAsyncJavaScript("""
+        const pause = ms => new Promise(done => setTimeout(done, ms));
+        window.ouro.setValue(markdown);
+        await pause(300);
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+        let node;
+        while (!node && walk.nextNode()) { if (walk.currentNode.data.includes(words)) node = walk.currentNode; }
+        page.focus();
+        getSelection().collapse(node, node.data.indexOf(words) + words.length);
+        for (const letter of letters) { document.execCommand('insertText', false, letter); await pause(20); }
+        await pause(300);
+        return {
+          saved: window.ouro.getValue(),
+          formulas: Array.from(page.querySelectorAll('code[data-type="math-inline"]')).map(code => code.textContent)
+        };
+        """, arguments: ["markdown": markdown, "words": words, "letters": letters], contentWorld: .page) as? [String: Any]
+        let result = try XCTUnwrap(found)
+        return (try XCTUnwrap(result["saved"] as? String), try XCTUnwrap(result["formulas"] as? [String]))
+    }
+
+    func testTypingFormulasInASentenceKeepsItOnOneLine() async throws {
+        for (markdown, words) in [("Z\n", "Z"), ("- Z here.\n", "Z"), ("> Z\n", "Z")] {
+            let typed = try await typing(" $$x$$ and $$y$$ work".map(String.init), after: words, in: markdown)
+            XCTAssertEqual(typed.saved, markdown.replacingOccurrences(of: "Z", with: "Z $$x$$ and $$y$$ work"))
+            XCTAssertEqual(typed.formulas, ["x", "y"], markdown)
+        }
+    }
+
+    func testAFormulaWithSignsOrALineBreakInsideStaysInItsSentence() async throws {
+        for line in [
+            "The area is $$\\$5 + x^2$$ here.",
+            "The area is $$x^2 \\text{ if $x$ is}$$ here.",
+            "The area is $$x^2 +\ny$$ here.",
+            "> The area is $$x^2 +\n> y$$ here."
+        ] {
+            for words in ["First", "The", "x^2"] {
+                let original = "First\n\n" + line + "\n"
+                let typed = try await typing(["1"], after: words, in: original)
+                XCTAssertEqual(typed.saved, original.replacingOccurrences(of: words, with: words + "1"))
+                XCTAssertEqual(typed.formulas.count, 1, "\(line), \(words)")
+            }
+        }
+    }
+
+    func testATableWithFormulasStaysLinedUp() async throws {
+        let table = """
+        | A                       | B       |
+        | ----------------------- | ------- |
+        | The area is $$x$$ here. | $$y$$ d |
+        | b                       | c       |
+
+        """
+        let elsewhere = try await typing(["!"], after: "First", in: "First\n\n" + table)
+        XCTAssertTrue(elsewhere.saved.hasSuffix(table), elsewhere.saved)
+        let beside = try await typing(["!"], after: "The area", in: table)
+        XCTAssertEqual(Set(beside.saved.split(separator: "\n").map(\.count)).count, 1, beside.saved)
+    }
+
+    func testOtherDollarSignsOnTheLineStayOutOfTheFormula() async throws {
+        for (line, formulas) in [
+            ("The $5 and $$x$$ here.", ["x"]),
+            ("The `$$` around $$x$$ and $$y$$ here.", ["x", "y"]),
+            ("The https://e.com/$$a$$b and $$x$$ here.", ["x"]),
+            ("The $a$ and $$x$$ here.", ["a", "x"]),
+            ("The $$ here.", [])
+        ] {
+            for words in ["First", "The"] {
+                let original = "First\n\n" + line + "\n"
+                let typed = try await typing(["!"], after: words, in: original)
+                XCTAssertEqual(typed.saved, original.replacingOccurrences(of: words, with: words + "!"))
+                XCTAssertEqual(typed.formulas, formulas, "\(line), \(words)")
+            }
+        }
+    }
+
     private func checkSaving(after words: String) async throws {
         // The same formula with one sign, one straight under other words, one in a list and one in code.
         let original = "First\n\n$x$ is one\n\nabove\n$$x$$ is two\n\n- $$y$$ is three\n\nThe area is $$x^2$$ here.\n\n```\n$$x$$ is code\n```\n\nend\n"
