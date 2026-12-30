@@ -296,9 +296,9 @@ final class ExportedDrawingsTests: XCTestCase {
             try await open("One[^1].\n\n$$\nQ^2\n$$\n\n[^1]: \(note)\n")
             let pdf = try await exportedPDF(settings)
             let page = try XCTUnwrap(pdf.page(at: 0))
-            let at = ((page.string ?? "") as NSString).range(of: "Q").location
-            guard at != NSNotFound else { return XCTFail("no formula in: \(page.string ?? "")") }
-            widths.append(page.characterBounds(at: at).width)
+            // A place in the page's text isn't always the same place in characterBounds, so ask for the letter itself.
+            let letter = try XCTUnwrap(pdf.findString("Q", withOptions: .literal).first, "no formula in: \(page.string ?? "")")
+            widths.append(letter.bounds(for: page).width)
         }
         XCTAssertGreaterThan(widths[0], 5)
         XCTAssertEqual(widths[1], widths[0], accuracy: 0.5)
