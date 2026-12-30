@@ -51,14 +51,25 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
 
         for target in [800, 1600] {
             guard try await becomesVisible(web, in: window) else { return }
+            _ = try await web.evaluateJavaScript(Self.recordTheBar)
+            let scrolled = Date()
             _ = try await web.evaluateJavaScript("\(pane).scrollTo(0, \(target)); 1")
             var shown = false
+            var pictures: [String] = []
             for _ in 0..<4 where !shown {
                 await settle(0.15)
+                let started = Date()
                 shown = try barIsOnScreen(window)
+                pictures.append(Self.seconds(started, since: scrolled))
             }
             if !shown, try await !isStillVisible(web, in: window) { return }
-            XCTAssertTrue(shown, "the text is drawn, but no scroll bar while scrolling to \(target)")
+            if !shown {
+                let page = try await web.evaluateJavaScript(Self.whatTheBarDid(since: scrolled)) as? String ?? "nothing"
+                XCTFail("""
+                the text is drawn, but no scroll bar while scrolling to \(target). Seconds after the scroll: \
+                pictures at \(pictures.joined(separator: ", ")); in the page, \(page).
+                """)
+            }
             var gone = false
             for _ in 0..<8 where !gone {
                 await settle(0.5)
@@ -67,6 +78,40 @@ final class SourceModeScrollBarOnScreenTests: XCTestCase {
             if !gone, try await !isStillVisible(web, in: window) { return }
             XCTAssertTrue(gone, "the scroll bar is still there 4 seconds after scrolling to \(target)")
         }
+    }
+
+    /// Notes when the page asks for the bar, stops asking, and draws, so a failure can tell a bar that was never drawn
+    /// from one that came and went between two pictures (ourostack/ouro-md#468).
+    private static let recordTheBar = """
+    (() => {
+      const page = document.documentElement, bar = { events: [], frames: [] };
+      window.barWatch?.stop();
+      const watch = new MutationObserver(() => {
+        const on = page.classList.contains("ouro-scrolling");
+        if (on !== bar.on) { bar.on = on; bar.events.push([on ? "bar on" : "bar off", Date.now()]); }
+      });
+      bar.on = page.classList.contains("ouro-scrolling");
+      watch.observe(page, { attributes: true, attributeFilter: ["class"] });
+      let running = true;
+      const frame = () => { if (running) { bar.frames.push(Date.now()); requestAnimationFrame(frame); } };
+      requestAnimationFrame(frame);
+      bar.stop = () => { running = false; watch.disconnect(); };
+      window.barWatch = bar;
+      return 1;
+    })()
+    """
+
+    private static func whatTheBarDid(since start: Date) -> String {
+        """
+        (() => {
+          const at = (time) => ((time - \(start.timeIntervalSince1970 * 1000)) / 1000).toFixed(2), bar = window.barWatch;
+          return [...bar.events.map(([what, time]) => what + " at " + at(time)), "frames at " + bar.frames.map(at).join(" ")].join(", ");
+        })()
+        """
+    }
+
+    private static func seconds(_ time: Date, since start: Date) -> String {
+        String(format: "%.2f", time.timeIntervalSince(start))
     }
 
     /// A window that something covers has a hidden page, so this brings the window back to the front, above other apps'
