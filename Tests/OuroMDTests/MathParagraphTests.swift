@@ -281,8 +281,27 @@ final class MathParagraphTests: XCTestCase {
         }
     }
 
+    func testAFormulaIsKeptInAndAfterNestedBlocks() async throws {
+        for (text, formulas) in [
+            ("The sum is $$x +\n$$ here.\n", ["x +\n"]),
+            ("1. a\n    - b\n\n    The $$x$$ and $$y$$ here.\n", ["x", "y"]),
+            ("> - a\n>   - b\n>\n>     The $$x$$ and $$y$$ here.\n", ["x", "y"]),
+            ("A[^1]\n\n[^1]: One.\n\n    The $$x$$ and $$y$$ here.\n", ["x", "y"]),
+            ("~~~\n> ~~~\n~~~\n\nThe $$x$$ and $$y$$ here.\n", ["x", "y"]),
+            ("~~~\n    ~~~\n~~~\n\nThe $$x$$ and $$y$$ here.\n", ["x", "y"]),
+            ("> <my-box>\n> a $$x\n> y$$ b\n> </my-box>\n\nThe $$p$$ here.\n", ["p"]),
+            ("Words\n| A | B |\n| --- | --- |\n| $$ | $$x$$ d |\n", ["x"])
+        ] {
+            let typed = try await typing(["1"], after: "First", in: "First\n\n" + text)
+            XCTAssertEqual(typed.formulas, formulas, text)
+            // Lute puts an empty line between words and the table under them, and lines the table up.
+            if text.hasPrefix("Words") { XCTAssertTrue(typed.saved.contains("$$x$$ d |"), typed.saved); continue }
+            XCTAssertEqual(typed.saved, "First1\n\n" + text)
+        }
+    }
+
     func testAFormulaOverTwoLinesPrintsAsAFormula() async throws {
-        for text in ["The area is $$x +\ny$$ here.\n", "- The area is $$x + % note\n  y$$ here.\n"] {
+        for text in ["The area is $$x + % note\n% more\ny$$ here.\n", "The area is $$x +\ny$$ here.\n", "- The area is $$x + % note\n  y$$ here.\n"] {
             let html = try await web.callAsyncJavaScript("""
             window.ouro.setValue(markdown);
             await new Promise(done => setTimeout(done, 300));

@@ -1713,7 +1713,8 @@
     return out + part.slice(done);
   }
 
-  var LEAD = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)))*[ \t]*/;
+  // What a list item, a quote or a footnote starts with. Its other lines are indented as far, but for a quote's.
+  var OPENS = /^ {0,3}(?:>( ?)|(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?=[^ ])| (?= {4})|$)|\[\^[^\]\n]+\]: *)/;
   var TABLE_RULE = /^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
   var HTML_BLOCK = /^<(?:!--|[?!]|\/?(?:address|article|aside|base|blockquote|body|center|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|iframe|li|link|main|menu|nav|ol|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul|video)\b)/i;
   var HTML_BLOCK_ENDS = [[/^<!--/, /-->/], [/^<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/i]];
@@ -1721,11 +1722,13 @@
   // A Markdown file, a paragraph or a cell at a time. Code, HTML and formula blocks stay as they are.
   function holdSigns(text, oneLine) {
     if (!/\$\$/.test(text)) { return text; }
-    var out = [], words = [], inside = null, item = 0, quotes = 0;
+    var out = [], words = [], inside = null, holders = [];
     var flush = function () {
       if (!words.length) { return; }
-      if (words.length > 1 && /\|/.test(words[0]) && /\|/.test(words[1]) && TABLE_RULE.test(words[1])) {
-        words.forEach(function (row) {
+      var rule = words.findIndex(function (row, i) { return i && /\|/.test(words[i - 1]) && /\|/.test(row) && TABLE_RULE.test(row); });
+      if (rule > 0) {
+        if (rule > 1) { out.push(holdSignsIn(words.slice(0, rule - 1).join("\n"), false, oneLine)); }
+        words.slice(rule - 1).forEach(function (row) {
           out.push(row.split(/((?:\\[\s\S]|[^\\|])*\|)/).map(function (cell) { return holdSignsIn(cell, true, oneLine); }).join(""));
         });
       } else {
@@ -1734,38 +1737,51 @@
       words = [];
     };
     text.replace(/\r\n/g, "\n").split("\n").forEach(function (line) {
-      var lead = LEAD.exec(line)[0], rest = line.slice(lead.length), marks = lead.replace(/[ \t]*$/, "");
-      var depth = lead.split(">").length - 1, listed = /[^>\s]/.test(lead);
-      var indent = lead.slice(lead.lastIndexOf(">") + 1).replace(/\t/g, "    ").length - (depth && !listed ? 1 : 0);
-      if (inside && (inside.quotes > depth || (rest && !listed && indent < inside.indent))) { inside = null; }
-      if (inside) {
+      var rest = line.replace(/^(?:[ \t>]|[-+*][ \t]|\d{1,9}[.)][ \t]|\[\^[^\]\n]+\]:)*/, function (lead) {
+        for (var tab; (tab = lead.indexOf("\t")) >= 0;) { lead = lead.slice(0, tab) + "    ".slice(tab % 4) + lead.slice(tab + 1); }
+        return lead;
+      });
+      var held = 0, opens = null, blank = function () { return !/\S/.test(rest); };
+      for (; held < holders.length; held++) {
+        if (holders[held]) {
+          if (!blank() && /^ */.exec(rest)[0].length < holders[held]) { break; }
+          rest = rest.slice(holders[held]);
+        } else {
+          if (!(opens = /^ {0,3}> ?/.exec(rest))) { break; }
+          rest = rest.slice(opens[0].length);
+        }
+      }
+      if (inside && held === holders.length) {
         out.push(line);
-        if (inside.ends ? inside.ends.test(inside.whole ? line : rest) : !rest) { inside = null; }
+        if (inside.ends ? inside.ends.test(rest) : blank()) { inside = null; }
         return;
       }
-      if (listed || depth !== quotes || !rest) { flush(); }
-      quotes = depth;
-      if (listed) { item = marks.slice(marks.lastIndexOf(">") + 1).length + 1; }
-      else if (rest && !words.length && indent < item) { item = 0; }
-      var gap = listed ? lead.length - marks.length : indent - item;
-      if (!rest || (!words.length && gap >= (listed ? 5 : 4))) { out.push(line); return; }
-      var fence = /^(`{3,})[^`]*$|^(~{3,})/.exec(rest), own = Math.min(item, indent + (listed ? 1 : 0));
-      var block = { quotes: depth, indent: listed ? item : own };
+      inside = null;
+      // A paragraph's next line may leave its quote's or its item's marks out.
+      var goesOn = words.length && !blank() && !OPENS.test(rest) && !STARTS_A_BLOCK.test(rest) && !/^ *\$\$/.test(rest) && !HTML_BLOCK.test(rest.trim());
+      if (!goesOn && held < holders.length) { flush(); holders.length = held; }
+      while (!goesOn && !/^ {0,3}([-*_])(?: *\1){2,} *$/.test(rest) && !(words.length && /^ {4}/.test(rest)) && (opens = OPENS.exec(rest))) {
+        flush();
+        holders.push(opens[1] !== undefined ? 0 : /\[/.test(opens[0]) ? 4 : opens[0].length + (/ $/.test(opens[0]) ? 0 : 1));
+        rest = rest.slice(opens[0].length);
+      }
+      if (blank()) { flush(); out.push(line); return; }
+      if (!words.length && /^ {4}/.test(rest)) { out.push(line); return; }
+      rest = rest.trim();
+      var fence = /^(`{3,})[^`]*$|^(~{3,})/.exec(rest), block = null;
       if (fence) {
         fence = fence[1] || fence[2];
-        block.ends = new RegExp("^\\" + fence[0] + "{" + fence.length + ",}[ \\t]*$");
+        block = { ends: new RegExp("^ {0,3}\\" + fence[0] + "{" + fence.length + ",}[ \\t]*$") };
       } else if (/^\$\$/.test(rest)) {
-        var close = rest.indexOf("$$", 2);
-        if (close >= 0 && /\S/.test(rest.slice(close + 2))) { block = null; }
-        else { block.ends = /\$\$[ \t]*$/; }
-        if (close >= 0 && block) { flush(); out.push(line); return; }
-      } else if (HTML_BLOCK.test(rest)) {
-        HTML_BLOCK_ENDS.forEach(function (kind) { if (kind[0].test(rest)) { block.ends = kind[1]; block.whole = true; } });
-        if (block.ends && block.ends.test(rest)) { flush(); out.push(line); return; }
-      } else {
-        block = null;
+        // It may be the end of a formula that starts further up.
+        var above = words.join("\n") + "\n", close = rest.indexOf("$$", 2);
+        var ends = words.length && holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] === SIGN;
+        if (!ends && (close < 0 || !/\S/.test(rest.slice(close + 2)))) { block = { ends: /\$\$[ \t]*$/, done: close >= 0 }; }
+      } else if (HTML_BLOCK.test(rest) || (!words.length && /^<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?>$/i.test(rest))) {
+        block = {};
+        HTML_BLOCK_ENDS.forEach(function (kind) { if (kind[0].test(rest)) { block = { ends: kind[1], done: kind[1].test(rest) }; } });
       }
-      if (block) { flush(); inside = block; out.push(line); return; }
+      if (block) { flush(); inside = block.done ? null : block; out.push(line); return; }
       if (/^#{1,6}[ \t]/.test(rest)) { flush(); out.push(holdSignsIn(line, true, oneLine)); return; }
       words.push(line);
     });
@@ -1848,7 +1864,7 @@
     var print = engine.VditorIRDOM2HTML;
     engine.VditorIRDOM2HTML = function (html) {
       return print.call(this, html.replace(/(<code[^>]* data-type="math-inline"[^>]*>)([^<]*)/g, function (all, tag, math) {
-        return tag + math.replace(/((?:^|[^\\])(?:\\\\)*)%[^\n]*\n/g, "$1").replace(/\s*\n\s*/g, " ");
+        return tag + math.replace(/((?:^|[^\\])(?:\\\\)*)%[^\n]*(?:\n[ \t]*%[^\n]*)*\n/g, "$1").replace(/\s*\n\s*/g, " ");
       }));
     };
   }
