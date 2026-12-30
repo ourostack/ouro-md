@@ -22,6 +22,14 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
     private var drewOnce = false
     private var neverVisible = false
     private var lastState = ""
+    private let began = Date()
+    private var cover: NSWindow?
+    private func note(_ what: String, _ web: WKWebView? = nil) async {
+        let asked = Date()
+        let page = try? await web?.evaluateJavaScript("document.visibilityState + ' ' + (document.documentElement.classList.contains('ouro-scrolling') ? 'bar-on' : 'bar-off')")
+        print(String(format: "TRACE %6.2f +%.2f", asked.timeIntervalSince(began), Date().timeIntervalSince(asked)), what,
+              page as? String ?? "-", "occ", web?.window?.occlusionState.rawValue ?? 0)
+    }
 
     // One case per theme and mode: each has its own time budget, and a loaded runner
     // that slows the five checks together no longer fails one test over its limit.
@@ -81,18 +89,36 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
         }
         defer { window.close() }
         window.orderFront(nil)
+        let env = ProcessInfo.processInfo.environment
+        print("TRACE start", theme, mode, "fix", env["PROBE_FIX"] ?? "-", "cover", env["PROBE_COVER"] ?? "-")
+        if env["PROBE_COVER"] == "1", let screen = NSScreen.main {
+            let over = NSWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            over.isReleasedWhenClosed = false
+            over.backgroundColor = .black
+            over.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+            over.orderFrontRegardless()
+            cover = over
+        }
+        defer { cover?.close() }
         func editor(in view: NSView) -> WKWebView? {
             if let web = view as? WKWebView { return web }
             return view.subviews.lazy.compactMap { editor(in: $0) }.first
         }
         host.layoutSubtreeIfNeeded()
+        if env["PROBE_FIX"] == "1" {
+            for _ in 0..<40 where editor(in: host) == nil { try await Task.sleep(for: .milliseconds(25)) }
+            editor(in: host)?.configuration.preferences.inactiveSchedulingPolicy = .none
+        }
+        await note("hosted", editor(in: host))
         for _ in 0..<200 {
             if model.isReady { break }
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertTrue(model.isReady)
         let web = try XCTUnwrap(editor(in: host))
+        await note("ready", web)
         try await waitUntilVisible(web, in: window)
+        await note("waited neverVisible=\(neverVisible)", web)
         // Occlusion detection would still call an off-screen window hidden and have WebKit
         // drop what it painted a few hundred milliseconds later; keep it painting.
         let keepPainting = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
@@ -107,6 +133,7 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
             if (height as? Double ?? 0) > 3000 { break }
             try await Task.sleep(for: .milliseconds(50))
         }
+        await note("laid out", web)
         for scrollTo in [0.0, 1200.0] {
             // Nudge first so the page reports a scroll even when it is already at the target.
             // The nudge has to land before the move back, or WebKit sees no change and fires no scroll.
@@ -133,7 +160,9 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
                 """)
                 XCTAssertEqual(top as? String, "document", "\(theme)-\(mode) at \(scrollTo): something covers the text")
             }
+            await note("styles read at \(scrollTo)", web)
             let bitmap = try await drawnSnapshot(of: web, scrolling: scroll)
+            await note("captured at \(scrollTo) top=\(String(describing: indicatorTop(in: bitmap, scale: Double(bitmap.pixelsWide) / Double(web.bounds.width))))", web)
             let scale = Double(bitmap.pixelsWide) / Double(web.bounds.width)
             captureCount += 1
             guard try await captured(bitmap, of: web) else {
@@ -218,9 +247,13 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
         let budget: Duration = neverVisible ? .milliseconds(300) : drewOnce || captureCount == 0 ? .seconds(5) : .milliseconds(500)
         let deadline = ContinuousClock.now + budget
         while true {
+            let asked = Date()
             try await scroll()
+            let scrolled = Date()
             try await Task.sleep(for: .milliseconds(150))
+            let slept = Date()
             let bitmap = try await snapshot(of: web)
+            await note(String(format: "try: scroll %.2f sleep %.2f picture %.2f", scrolled.timeIntervalSince(asked), slept.timeIntervalSince(scrolled), Date().timeIntervalSince(slept)), web)
             let scale = Double(bitmap.pixelsWide) / Double(web.bounds.width)
             let hasContent = contentSamples(in: bitmap) > 0
             if hasContent { drewOnce = true }

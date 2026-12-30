@@ -1,0 +1,25 @@
+name: Probe 483
+on:
+  push:
+    branches: [probe/483-scroll-indicator]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/fetch-packages.sh
+      - run: swift build --build-tests 2>&1 | tail -3
+      - name: Time each step, plain and covered, with and without throttling
+        run: |
+          run() {
+            PROBE_FIX=$1 PROBE_COVER=$2 swift test --skip-build --filter ScrollIndicatorHeaderTests > out.txt 2>&1 || true
+            grep -E "TRACE|error: -|skipped|Test Case.*(passed|failed)" out.txt | cut -c1-500 | sed "s/^/fix$1 cover$2 run$3 /" | tee -a probe.log | grep -E "error: -|Test Case|skipped - " || true
+          }
+          for i in 1 2; do run 0 1 $i; run 1 1 $i; done
+          for i in $(seq 1 20); do run 0 0 $i; run 1 0 $i; done
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with: { name: probe, path: probe.log }
