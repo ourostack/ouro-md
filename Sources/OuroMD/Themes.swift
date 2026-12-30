@@ -210,8 +210,8 @@ private func readerCSS(_ p: Palette) -> String {
     hr{border:0;height:2px;background:\(p.hrColor);margin:16px 0;padding:0;}
     ul,ol{padding-left:30px;}
     li{margin:0.25em 0;}
-    .task-list-item{list-style:none;}
-    .task-list-item input{margin:0 .5em 0 -1.3em;vertical-align:middle;}
+    .task-list-item,.vditor-task{list-style:none;}
+    .task-list-item input,.vditor-task input{margin:0 .5em 0 -1.3em;vertical-align:middle;}
     table{border-collapse:collapse;display:block;overflow-x:auto;width:max-content;max-width:100%;margin:0.8em 0;table-layout:auto;text-align:left;-webkit-overflow-scrolling:touch;box-sizing:border-box;}
     table tr{border:1px solid \(p.cellBorder);}
     table tr:nth-child(2n),thead{background:\(p.tableFill);}
