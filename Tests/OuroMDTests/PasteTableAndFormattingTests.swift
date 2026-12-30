@@ -358,6 +358,20 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "one **bold**<br />two"])
     }
 
+    func testNormalWeightWrapperInsideBoldTextStaysPlain() async throws {
+        let html = "<p><b>before <strong style=\"font-weight:normal\">plain</strong> after</b></p><p>two</p>"
+        let page = try await paste("before plain after\ntwo", html: html, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(page, "First.\n\n**before** plain **after**\n\ntwo")
+        let cell = try await paste("before plain after\ntwo", html: html, in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**before** plain **after**<br />two"])
+        let multiple = "<b>one <b style=\"font-weight:normal\">two</b> three <strong style=\"font-weight:400\">four</strong> five</b>"
+        let separated = try await paste("one two three four five", html: multiple, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(separated, "First.**one** two **three** four **five**")
+        let italic = "<b><i>one <strong style=\"font-weight:normal\">two</strong> three</i></b>"
+        let keptItalic = try await paste("one two three", html: italic, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(keptItalic, "First.***one*** *two* ***three***")
+    }
+
     /// ourostack/ouro-md#373
     func testAnUnderlinedHeadingIsPastedOnce() async throws {
         for (plain, heading) in [("Title\n===", "# Title"), ("Two\n**Title**\n---", "## Two **Title**"), ("C #\n===", "# C \\#")] {

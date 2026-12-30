@@ -3187,6 +3187,26 @@
         /^(normal|400)$/.test(element.style.fontWeight);
     });
     wrappers.forEach(function (wrapper) {
+      // A normal-weight run inside bold text ends that bold run and starts another after it.
+      var bold;
+      while (wrapper.parentElement && (bold = wrapper.parentElement.closest("b,strong"))) {
+        var before = bold.cloneNode(false), after = bold.cloneNode(false), range = document.createRange();
+        range.selectNodeContents(bold);
+        range.setEndBefore(wrapper);
+        before.append(range.extractContents());
+        range.selectNodeContents(bold);
+        range.setStartAfter(wrapper);
+        after.append(range.extractContents());
+        var parents = [], parent = wrapper.parentElement;
+        while (parent !== bold) { parents.push(parent); parent = parent.parentElement; }
+        var middle = wrapper;
+        parents.forEach(function (element) {
+          var copy = element.cloneNode(false);
+          copy.append(middle);
+          middle = copy;
+        });
+        bold.replaceWith(before, middle, after);
+      }
       // Spans side by side share their marks: Markdown doesn't read **one****two** as bold.
       [["b", "b,strong", function (span) { return /^(bold|[6-9]00)$/.test(span.style.fontWeight) && !span.closest("h1,h2,h3,h4,h5,h6"); }],
        ["i", "i,em", function (span) { return span.style.fontStyle === "italic"; }]].forEach(function (style) {
