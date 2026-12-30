@@ -313,6 +313,26 @@
     });
   }
 
+  // Every page gives up as much room as the tallest notes need, so drawings and formulas in notes are made smaller until
+  // the notes fill no more than half the page. Notes with many words of their own keep a quarter page for them.
+  function fitNote(footer, pageHeight) {
+    var parts = Array.prototype.map.call(footer.querySelectorAll(".ouro-drawing svg, .ouro-drawing img, .katex-display > .katex"), function (node) {
+      return { node: node, height: node.ownerSVGElement ? 0 : node.getBoundingClientRect().height };
+    }).filter(function (part) { return part.height > 0; });
+    var tall = parts.reduce(function (sum, part) { return sum + part.height; }, 0);
+    var words = footer.getBoundingClientRect().height - tall;
+    var room = Math.min(pageHeight - 110, Math.max(pageHeight / 2, words + pageHeight / 4)) - words;
+    if (room <= 0 || tall <= room) { return; }
+    parts.forEach(function (part) {
+      var scale = 0.98 * room / tall;
+      if (part.node.classList.contains("katex")) {
+        part.node.style.fontSize = (scale * parseFloat(getComputedStyle(part.node).fontSize)) + "px";
+      } else {
+        part.node.style.maxHeight = (scale * part.height) + "px";
+      }
+    });
+  }
+
   function buildPageFootnotes() {
     var root = article();
     var fullHeight = Number(config.pageContentHeight);
@@ -396,7 +416,7 @@
         });
         footers.push(footer);
       });
-      footers.forEach(function (footer) { noteLayer.appendChild(footer); });
+      footers.forEach(function (footer) { noteLayer.appendChild(footer); fitNote(footer, fullHeight); });
       var heights = footers.map(function (footer) { return Math.ceil(footer.getBoundingClientRect().height); });
       var required = heights.reduce(function (max, height) { return Math.max(max, height + 12); }, 0);
       if (required > fullHeight - 96) {
@@ -602,8 +622,9 @@
     });
     formulas.forEach(function (formula) {
       var scale = formula.room > 0 && formula.needs > formula.room ? 0.98 * formula.room / formula.needs : 1;
-      // An inline formula's lines can go on different pages.
-      var height = pageHeight - 4 * formula.size;
+      // An inline formula's lines can go on different pages. Tall notes leave little of a page, and large text would
+      // then take all of it for the space around a formula.
+      var height = Math.max(pageHeight - 4 * formula.size, pageHeight / 2);
       if (formula.node.closest(".katex-display") && formula.tall * scale > height) { scale = 0.98 * height / formula.tall; }
       if (scale < 1) { formula.node.style.fontSize = (scale * formula.size) + "px"; }
     });
