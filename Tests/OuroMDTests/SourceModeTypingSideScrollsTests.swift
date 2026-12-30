@@ -400,14 +400,18 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         model.selectHeading(index: 1)
-        try await Task.sleep(for: .milliseconds(700))
-        let tops = try await web.evaluateJavaScript("""
-        (() => {
-          const caret = getSelection(), range = document.createRange();
-          range.setStart(caret.anchorNode, caret.anchorOffset - 1); range.setEnd(caret.anchorNode, caret.anchorOffset);
-          return [range, document.querySelectorAll('.vditor-preview h2')[1]].map(x => x.getBoundingClientRect().top);
-        })()
-        """) as? [Double] ?? []
+        var tops: [Double] = []
+        // A busy Mac can take a while to scroll the preview.
+        for _ in 0..<100 where tops.count != 2 || !tops.allSatisfy({ (48...130).contains($0) }) {
+            try await Task.sleep(for: .milliseconds(100))
+            tops = (try? await web.evaluateJavaScript("""
+            (() => {
+              const caret = getSelection(), range = document.createRange();
+              range.setStart(caret.anchorNode, caret.anchorOffset - 1); range.setEnd(caret.anchorNode, caret.anchorOffset);
+              return [range, document.querySelectorAll('.vditor-preview h2')[1]].map(x => x.getBoundingClientRect().top);
+            })()
+            """)) as? [Double] ?? []
+        }
         XCTAssertEqual(tops.count, 2)
         XCTAssertTrue(tops.allSatisfy { (48...130).contains($0) }, "both sides show the heading below the header: \(tops)")
     }
