@@ -331,6 +331,33 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertTrue(spaced.contains("**Note:** text"), spaced)
     }
 
+    /// ourostack/ouro-md#372
+    func testNormalWeightBoldWrappersPasteAsPlainText() async throws {
+        for tag in ["b", "strong"] {
+            for weight in ["normal", "400"] {
+                for marker in ["", " id=\"docs-internal-guid-1\""] {
+                    let html = "<\(tag)\(marker) style=\"font-weight:\(weight)\"><p>one <b>bold</b></p><p>two</p></\(tag)>"
+                    let label = "\(tag) \(weight) \(marker)"
+                    let page = try await paste("one bold\ntwo", html: html, in: "First.", at: "First.", after: 6)
+                    XCTAssertEqual(page, "First.\n\none **bold**\n\ntwo", label)
+                    let cell = try await paste("one bold\ntwo", html: html, in: table, at: "Green", selecting: 5)
+                    XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "one **bold**<br />two"], label)
+                }
+            }
+        }
+    }
+
+    func testSafariStyleNormalWeightWrapperPastesAsPlainText() async throws {
+        let html = """
+        <html><body><b style="font-weight: normal;"><p>one <span style="font-weight: bold;">bold</span></p>\
+        <p>two</p></b></body></html>
+        """
+        let page = try await paste("one bold\ntwo", html: html, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(page, "First.\n\none **bold**\n\ntwo")
+        let cell = try await paste("one bold\ntwo", html: html, in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "one **bold**<br />two"])
+    }
+
     /// ourostack/ouro-md#373
     func testAnUnderlinedHeadingIsPastedOnce() async throws {
         for (plain, heading) in [("Title\n===", "# Title"), ("Two\n**Title**\n---", "## Two **Title**"), ("C #\n===", "# C \\#")] {
