@@ -1634,11 +1634,10 @@
     };
   }
 
-  // Lute takes a line that starts with `$$x$$` and goes on with words for the start of a formula block, and draws all that
-  // follows as formula. So such a line goes to Lute as `$x$`, with a letter in place of each of its other two signs. A
-  // letter that isn't in a formula afterwards, as in code, is a sign again.
+  // Lute takes `$$x$$` with words on the same line for a formula block. Give it `$x$` instead, with a letter in
+  // place of each of the other two signs. A letter that isn't in a formula afterwards, as in code, is a sign again.
   var SECOND_SIGN = "\ufdd4";
-  var MATH_THEN_WORDS = /^((?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t])*)\$\$([^$\r\n]+)\$\$(?=[ \t]*[^ \t\r\n])/gm;
+  var DOUBLE_MATH = /\$\$([^$\r\n]+)\$\$/g;
 
   function keepLeadingMath(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
@@ -1653,7 +1652,14 @@
         '<span data-two-signs="1"$1$2$3$4'));
     };
     engine.Md2VditorIRDOM = function (text) {
-      return drawn(read.call(this, text.replace(MATH_THEN_WORDS, function (all, before, math) { return before + "$" + SECOND_SIGN + math + SECOND_SIGN + "$"; })));
+      return drawn(read.call(this, text.replace(DOUBLE_MATH, function (all, math, offset) {
+        var start = text.lastIndexOf("\n", offset - 1) + 1, end = text.indexOf("\n", offset + all.length);
+        var before = text.slice(start, offset), after = text.slice(offset + all.length, end < 0 ? text.length : end);
+        if (/\\+$/.test(before) && /\\+$/.exec(before)[0].length % 2) { return all; }
+        if (/\$$/.test(before) || /^\$/.test(after)) { return all; }
+        if (/^(?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t])*$/.test(before) && !/[^ \t\r]/.test(after)) { return all; }
+        return "$" + SECOND_SIGN + math + SECOND_SIGN + "$";
+      })));
     };
     engine.SpinVditorIRDOM = function (html) { return drawn(redraw.call(this, hold(html))); };
     engine.VditorIRDOM2Md = function (html) { return signs(write.call(this, hold(html))); };

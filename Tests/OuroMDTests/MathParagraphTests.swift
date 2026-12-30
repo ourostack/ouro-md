@@ -96,41 +96,75 @@ final class MathParagraphTests: XCTestCase {
             """, arguments: ["markdown": markdown], contentWorld: .page) as? [String: String]
             let parsed = try XCTUnwrap(result)
             XCTAssertFalse(try XCTUnwrap(parsed["html"]).contains("math-block"), markdown)
-            XCTAssertEqual(parsed["saved"], markdown, markdown)
+            if markdown.hasPrefix("|") {
+                // The editor restores Lute's dropped cell-boundary space before saving.
+                XCTAssertTrue(try XCTUnwrap(parsed["saved"]).contains("The area is$$x^2$$ here."), markdown)
+            } else {
+                XCTAssertEqual(parsed["saved"], markdown, markdown)
+            }
+        }
+    }
+
+    func testOtherMathAndCodeStillRoundTrip() async throws {
+        for markdown in [
+            "The area is $x^2$ here.\n",
+            "$$x$$ is one\n",
+            "See `the $$x$$ example` here.\n",
+            "```\nThe area is $$x$$ here.\n```\n"
+        ] {
+            let result = try await web.callAsyncJavaScript("""
+            const lute = window.__ouroEditor.vditor.lute;
+            return lute.VditorIRDOM2Md(lute.Md2VditorIRDOM(markdown));
+            """, arguments: ["markdown": markdown], contentWorld: .page) as? String
+            XCTAssertEqual(result, markdown)
         }
     }
 
     func testEditingInlineDoubleDollarMathKeepsTheSentence() async throws {
-        for (find, insertion) in [("First", "!"), ("The area is ", "large: "), ("x^2", "+1"), (" here.", "!")] {
-            let original = "First\n\nThe area is $$x^2$$ here.\n"
-            let saved = try await web.callAsyncJavaScript("""
-            window.ouro.setValue(markdown);
-            await new Promise(done => setTimeout(done, 300));
-            const page = document.querySelector('.vditor-ir .vditor-reset');
-            const formula = page.querySelector('p [data-type="inline-node"] .vditor-ir__preview .katex');
-            const paragraph = formula?.closest('p');
-            if (!paragraph || !paragraph.textContent.includes('The area is ') || !paragraph.textContent.includes(' here.')) return null;
-            const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
-            let node;
-            while (walk.nextNode()) {
-              if (walk.currentNode.data.includes(find) && !walk.currentNode.parentElement.closest('.vditor-ir__preview')) {
-                node = walk.currentNode; break;
-              }
+        for line in [
+            "The area is $$x^2$$ here.",
+            "- The area is $$x^2$$ here.",
+            "> The area is $$x^2$$ here.",
+            "| Value |\n| --- |\n| The area is $$x^2$$ here. |",
+            "The area is $$x^2$$ and $$y$$ here."
+        ] {
+            for (find, insertion) in [("First", "!"), ("The", " large"), ("x^2", "+1"), (" here.", "!")] {
+                let original = "First\n\n" + line + "\n"
+                let saved = try await web.callAsyncJavaScript("""
+                window.ouro.setValue(markdown);
+                await new Promise(done => setTimeout(done, 300));
+                const page = document.querySelector('.vditor-ir .vditor-reset');
+                const formula = page.querySelector('[data-type="inline-node"] .vditor-ir__preview .katex');
+                const paragraph = formula?.closest('p, li, td');
+                if (!paragraph || !paragraph.textContent.includes('The area is ') || !paragraph.textContent.includes(' here.')) return null;
+                const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+                let node;
+                while (walk.nextNode()) {
+                  if (walk.currentNode.data.includes(find) && !walk.currentNode.parentElement.closest('.vditor-ir__preview')) {
+                    node = walk.currentNode; break;
+                  }
+                }
+                if (!node) return null;
+                page.focus();
+                getSelection().collapse(node, node.data.indexOf(find) + find.length);
+                document.execCommand('insertText', false, insertion);
+                await new Promise(done => setTimeout(done, 300));
+                return window.ouro.getValue();
+                """, arguments: ["markdown": original, "find": find, "insertion": insertion], contentWorld: .page) as? String
+                let expected = line.replacingOccurrences(of: find, with: find + insertion)
+                if line.hasPrefix("|") {
+                    let row = try XCTUnwrap(expected.components(separatedBy: "\n").last)
+                    XCTAssertTrue(try XCTUnwrap(saved).contains(row), "\(line), \(find)")
+                } else {
+                    XCTAssertEqual(saved, original.replacingOccurrences(of: find, with: find + insertion), "\(line), \(find)")
+                }
             }
-            if (!node) return null;
-            page.focus();
-            getSelection().collapse(node, node.data.indexOf(find) + find.length);
-            document.execCommand('insertText', false, insertion);
-            await new Promise(done => setTimeout(done, 300));
-            return window.ouro.getValue();
-            """, arguments: ["markdown": original, "find": find, "insertion": insertion], contentWorld: .page) as? String
-            XCTAssertEqual(saved, original.replacingOccurrences(of: find, with: find + insertion), find)
         }
     }
 
     private func checkSaving(after words: String) async throws {
         // The same formula with one sign, one straight under other words, one in a list and one in code.
-        let original = "First\n\n$x$ is one\n\nabove\n$$x$$ is two\n\n- $$y$$ is three\n\n```\n$$x$$ is code\n```\n\nend\n"
+        let original = "First\n\n$x$ is one\n\nabove\n$$x$$ is two\n\n- $$y$$ is three\n\nThe area is $$x^2$$ here.\n\n```\n$$x$$ is code\n```\n\nend\n"
         try original.write(to: file, atomically: true, encoding: .utf8)
         XCTAssertTrue(model.loadInitialFile(file.path))
         let typed = try await web.callAsyncJavaScript("""
@@ -170,6 +204,14 @@ final class MathParagraphTests: XCTestCase {
 
     func testSavingAnEditOnAnotherParagraph() async throws {
         try await checkSaving(after: "First")
+    }
+
+    func testSavingAnEditBesideInlineMath() async throws {
+        try await checkSaving(after: "The area is ")
+    }
+
+    func testSavingAnEditInsideInlineMath() async throws {
+        try await checkSaving(after: "x^2")
     }
 
     func testTypingInFrontOfTheMathKeepsAllItsSigns() async throws {
