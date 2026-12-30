@@ -289,4 +289,46 @@ final class TypingCountsAtOnceTests: XCTestCase {
         try await wait("the second save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
         XCTAssertEqual(try saved(), original)
     }
+
+    /// Vditor's own 0.8 seconds, as in the app.
+    func testProbeRealTiming() async throws {
+        for turn in 1...3 {
+            _ = try await web.evaluateJavaScript("window.oldEditor = window.__ouroEditor; 1")
+            try await type(" New\(turn).")
+            model.toggleOutline()
+            try await waitForTheNewEditor()
+            try await type(" More\(turn).")
+            model.save()
+            try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+            try await Task.sleep(for: .seconds(2))
+            print("PROBE real timing \(turn): edited after save =", model.isDirty)
+            model.save()
+            try await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    func testProbeTwoRebuildsAtOnce() async throws {
+        try await type(" New words.")
+        model.toggleOutline(); model.toggleOutline()
+        try await Task.sleep(for: .seconds(3))
+        let value = await model.currentMarkdown()
+        print("PROBE two rebuilds:", (value ?? "nil").debugDescription, "dirty", model.isDirty)
+    }
+
+    func testProbeSwitchThereAndBackAtOnce() async throws {
+        try await type(" New words.")
+        model.setMode("sv"); model.setMode("ir")
+        try await Task.sleep(for: .seconds(3))
+        let value = await model.currentMarkdown()
+        print("PROBE there and back:", (value ?? "nil").debugDescription, "dirty", model.isDirty)
+    }
+
+    func testProbeThemeRightAfterTyping() async throws {
+        model.bridge?.setMarkdown("The first line.\n\n```mermaid\ngraph TD; A-->B;\n```\n")
+        try await Task.sleep(for: .seconds(2))
+        try await type(" New words.")
+        _ = try await web.evaluateJavaScript("window.ouro.setTheme(document.body.dataset.x || 'dark', '', 'github-dark', '#000000'); 1")
+        let value = await model.currentMarkdown()
+        print("PROBE theme right after typing:", (value ?? "nil").debugDescription)
+    }
 }

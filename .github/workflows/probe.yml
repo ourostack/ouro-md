@@ -1,0 +1,19 @@
+name: "Probe #505"
+on: { push: { branches: ['probe/505-old-report'] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - run: ./scripts/fetch-packages.sh
+      - name: Old and new code
+        run: |
+          show() { grep -E "error:|Test Case.*(passed|failed)|Executed|PROBE" || true; }
+          cp Sources/OuroMD/web/bridge.js /tmp/new.js
+          git show da2d182:Sources/OuroMD/web/bridge.js > Sources/OuroMD/web/bridge.js
+          for i in 1 2; do echo "== OLD $i"; swift test --filter "TypingCountsAtOnceTests" 2>&1 | show; done
+          cp /tmp/new.js Sources/OuroMD/web/bridge.js
+          for i in 1 2 3; do echo "== NEW $i"; swift test --filter "TypingCountsAtOnceTests|SourceMode|ChangeHighlight|OpeningRule" 2>&1 | show; done
