@@ -3365,12 +3365,13 @@
 
   var PASTED_BLOCKS = "address,article,aside,blockquote,dd,div,dl,dt,figcaption,figure,footer,h1,h2,h3,h4,h5,h6,header,hr,li,main,nav,ol,p,pre,section,table,tbody,td,tfoot,th,thead,tr,ul";
 
-  // Whether an element's own style makes its words bold or italic, or undefined if it doesn't say.
+  // Whether an element's own style makes its words bold or italic, or undefined if it doesn't say. Some pages show
+  // their bold at 500, so from there to 599 the tags decide.
   function styledAs(element, kind) {
     var value = (element.style && element.style[kind === "b" ? "fontWeight" : "fontStyle"]) || "";
     if (kind === "b" && /^docs-internal-guid/.test(element.id)) { return false; }
     if (/^(bold|bolder|[6-9]\d\d|1000|italic|oblique.*)$/.test(value)) { return true; }
-    return /^(normal|lighter|[1-5]?\d?\d)$/.test(value) ? false : undefined;
+    return /^(normal|lighter|[1-4]?\d?\d)$/.test(value) ? false : undefined;
   }
 
   // Google Docs, Safari and others put plain text in a <b>, put a <b> around whole paragraphs, and mark real bold and
@@ -3378,8 +3379,9 @@
   // words inside their own paragraph, cell or link: Markdown's can't go around more.
   function markPastedWords(body) {
     var odd = Array.from(body.querySelectorAll("b,strong,i,em")).some(function (element) {
-      return styledAs(element, /^[BS]/.test(element.tagName) ? "b" : "i") === false || element.querySelector(PASTED_BLOCKS) ||
-        Array.from(element.querySelectorAll("[style]")).some(function (part) { return styledAs(part, "b") === false && part.closest("b,strong"); });
+      var kind = /^[BS]/.test(element.tagName) ? "b" : "i";
+      return styledAs(element, kind) === false || element.querySelector(PASTED_BLOCKS) ||
+        Array.from(element.querySelectorAll("[style]")).some(function (part) { return styledAs(part, kind) === false; });
     });
     if (!odd) { return false; }
     var looks = function (node, kind) {
@@ -3387,11 +3389,12 @@
         var heading = kind === "b" && element.closest("h1,h2,h3,h4,h5,h6"), tag = element.tagName;
         if (element === heading) { return false; }
         var styled = styledAs(element, kind), marks = kind === "b" ? /^(B|STRONG)$/.test(tag) : /^(I|EM)$/.test(tag);
-        if (styled !== undefined) { return styled && (!heading || marks); }
+        if (styled === false || (styled && !heading)) { return styled; }
         if (marks) { return true; }
       }
       return false;
     };
+    var open = function (element) { element.replaceWith.apply(element, Array.from(element.childNodes)); };
     var words = new Map(), walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
       var text = walk.currentNode, holder = text.parentElement;
@@ -3400,7 +3403,39 @@
       if (!words.has(leaf)) { words.set(leaf, { b: looks(leaf, "b"), i: looks(leaf, "i"), blank: !/\S/.test(leaf.textContent) }); }
     }
     body.querySelectorAll("b,strong,i,em").forEach(function (element) {
-      if (!element.closest("pre,code")) { element.replaceWith.apply(element, Array.from(element.childNodes)); }
+      if (!element.closest("pre")) { open(element); }
+    });
+    // A link's words are one line, and Lute runs a description list's together.
+    body.querySelectorAll("a").forEach(function (link) {
+      if (link.querySelector("table,ul,ol,pre")) { return; }
+      link.querySelectorAll(PASTED_BLOCKS).forEach(function (block) {
+        if (block.previousSibling && !/\s$/.test(block.previousSibling.textContent)) { block.before(" "); }
+        if (block.nextSibling) { block.after(" "); }
+        open(block);
+      });
+    });
+    body.querySelectorAll("dt,dd").forEach(function (part) {
+      var line = document.createElement("p");
+      line.append.apply(line, Array.from(part.childNodes));
+      part.replaceWith(line);
+    });
+    body.querySelectorAll("span,font").forEach(function (span) {
+      if (!span.closest("pre,code,[class*='math' i],[class*='katex' i],[data-tex]")) { open(span); }
+    });
+    // Marks between a letter and a punctuation mark show as stars, so that punctuation stays outside them.
+    Array.from(words.keys()).forEach(function (text) {
+      if (text.nodeType !== 3) { return; }
+      [["previousSibling", /^[\p{P}\p{S}]+/u, /[^\s\p{P}\p{S}]$/u], ["nextSibling", /[\p{P}\p{S}]+$/u, /^[^\s\p{P}\p{S}]/u]].forEach(function (edge) {
+        var beside = text[edge[0]], look = words.get(text), other = words.get(beside), signs = edge[1].exec(text.data);
+        if (!signs || !other || beside.nodeType !== 3 || !edge[2].test(beside.data)) { return; }
+        var own = { b: look.b && other.b, i: look.i && other.i, blank: false };
+        if (own.b === look.b && own.i === look.i) { return; }
+        if (signs[0] === text.data) { words.set(text, own); return; }
+        var rest = text.splitText(signs.index || signs[0].length);
+        words.set(rest, signs.index ? own : look);
+        words.set(text, signs.index ? look : own);
+        if (!signs.index) { text = rest; }
+      });
     });
     // Whether every word in a node looks like that; undefined if it has none, such as a picture.
     var all = function (node, kind) {
@@ -3413,6 +3448,13 @@
         return own === undefined ? sofar : own;
       }, undefined);
     };
+    var reads = function (nodes) { return nodes.map(function (node) { return node.textContent; }).join(""); };
+    // Whether a link or the like has a letter right beside it. Marks between the two would show as stars.
+    var touches = function (node, side) {
+      var beside = node[side];
+      return node.nodeType === 1 && beside && (beside.nodeType === 3 || /^[BI]$/.test(beside.tagName)) &&
+        (side === "nextSibling" ? /^[^\s\p{P}\p{S}]/u : /[^\s\p{P}\p{S}]$/u).test(beside.textContent);
+    };
     var mark = function (nodes, kinds) {
       for (var at = 0; at < nodes.length;) {
         var node = nodes[at], end = at, kind = "";
@@ -3423,7 +3465,23 @@
           }
           if (last + 1 > end) { end = last + 1; kind = each; }   // the longer run goes outside the other
         });
-        if (!kind || (end === at + 1 && node.tagName === "A")) {
+        kinds.forEach(function (other) {
+          if (!kind || other === kind || end === nodes.length || !all(nodes[end], other)) { return; }
+          var from = end;
+          while (from > at && all(nodes[from - 1], other) !== false) { from--; }
+          if (from === at || from === end) { return; }
+          // The other look starts in this run and goes on after it. Marks can't cross, so one of them stops at a space;
+          // without one, the words that are both are only bold.
+          if (/\s$/.test(reads(nodes.slice(at, from))) || /^\s/.test(reads(nodes.slice(from, end)))) { end = from; return; }
+          if (/\s$/.test(reads(nodes.slice(from, end))) || /^\s/.test(reads(nodes.slice(end)))) { return; }
+          words.forEach(function (look, leaf) {
+            if (nodes.slice(from, end).some(function (part) { return part.contains(leaf); })) { look.i = false; }
+          });
+          if (kind === "i") { end = from; }
+        });
+        while (end > at + 1 && touches(nodes[end - 1], "nextSibling")) { end--; }
+        if (!kind || (end === at + 1 && node.tagName === "A") || touches(node, "previousSibling") ||
+            (end === at + 1 && touches(node, "nextSibling"))) {
           if (node.nodeType === 1 && !words.has(node) && node.tagName !== "PRE") { mark(Array.from(node.childNodes), kinds); }
           at++;
           continue;

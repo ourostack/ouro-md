@@ -405,6 +405,26 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**one**<br />**two**"])
     }
 
+    func testMarksSitWhereBoldMeetsOtherFormatting() async throws {
+        let plain = { (words: String) in "<b style=\"font-weight:normal\">\(words)</b>" }
+        for (html, saved) in [
+            ("<p>Press <strong style=\"font-weight:500\">Save</strong> now</p>", "First.Press **Save** now"),
+            ("<p><b><span>one \(plain("two")) three</span>, four</b></p>", "First.**one** two **three, four**"),
+            ("<p><b><i>one \(plain("two")) three</i>, four</b></p>", "First.***one** two* ***three*, four**"),
+            ("<p><b>Note:\(plain("text"))</b></p>", "First.**Note**:text"),
+            ("<strong><a href=\"https://e.com\"><div>Title</div><div>Sub</div></a></strong>", "First.[**Title Sub**](https://e.com)"),
+            ("<h2>a <strong><span style=\"font-weight:700\">x</span></strong></h2><p>\(plain("q"))</p>", "First.\n\n## a **x**\n\nq"),
+            ("<p>run <code>\(plain("ls -l"))</code> now</p>", "First.run `ls -l` now"),
+            ("<p><i><span style=\"font-style:normal\">plain</span> it</i></p>", "First.plain *it*")
+        ] {
+            let page = try await paste("one two\nthree", html: html, in: "First.", at: "First.", after: 6)
+            XCTAssertEqual(page, saved, html)
+        }
+        let cell = try await paste("one two three, four", html: "<p><b><span>one \(plain("two")) three</span>, four</b></p>",
+                                   in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**one** two **three, four**"])
+    }
+
     /// ourostack/ouro-md#373
     func testAnUnderlinedHeadingIsPastedOnce() async throws {
         for (plain, heading) in [("Title\n===", "# Title"), ("Two\n**Title**\n---", "## Two **Title**"), ("C #\n===", "# C \\#")] {
