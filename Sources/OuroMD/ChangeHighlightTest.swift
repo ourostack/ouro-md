@@ -33,6 +33,8 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         controller.add(self, name: "ouro")
         configuration.userContentController = controller
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        // WebKit slows the timers of a page nobody can see, and every wait here is one.
+        configuration.preferences.inactiveSchedulingPolicy = .none
         let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         webView = WKWebView(frame: frame, configuration: configuration)
         webView.navigationDelegate = self
@@ -44,7 +46,10 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         // Under the scenario runner's 90 s limit, with room for a slow free
         // runner to report which check failed rather than only "timed out".
         DispatchQueue.main.asyncAfter(deadline: .now() + 75) {
-            FileHandle.standardError.write(Data("changehighlighttest: timed out\n".utf8)); exit(1)
+            self.webView.evaluateJavaScript("JSON.stringify(window.__ouroListCases || null)") { value, _ in
+                self.fail("timed out; list cases so far: \(value ?? "no answer")")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.fail("timed out; the page doesn't answer") }
         }
         app.run()
         exit(0)
@@ -478,7 +483,7 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
         };
         const cleared = async (md) => { window.ouro.setValue(md); await sleep(300); scroller.scrollTop = 0; await until(() => marks().length === 0); };
         const list = "Before.\n\n- [ ] Fix the drip timer\n- [ ] Order seeds\n  - [ ] Basil\n  - [x] Mint\n- [ ] Rake\n\nAfter.\n";
-        const result = {};
+        const result = window.__ouroListCases = {};
         const change = async (name, before, after, text) => {
           await cleared(before);
           window.ouro.reloadValue(after);
@@ -636,13 +641,19 @@ final class ChangeHighlightTester: NSObject, WKScriptMessageHandler, WKNavigatio
     }
 
     private func finish() -> Never {
-        for (name, ok, detail) in results {
-            print("\(name): \(ok ? "✓" : "✗ \(detail)")")
-        }
+        printResults()
         exit(results.allSatisfy { $0.1 } ? 0 : 1)
     }
 
+    private func printResults() {
+        for (name, ok, detail) in results {
+            print("\(name): \(ok ? "✓" : "✗ \(detail)")")
+        }
+        fflush(stdout)
+    }
+
     private func fail(_ message: String) -> Never {
+        printResults()
         FileHandle.standardError.write(Data("changehighlighttest: \(message)\n".utf8))
         exit(1)
     }
