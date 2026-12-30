@@ -1,0 +1,26 @@
+name: Report a failed App Store upload
+
+# Keeps one issue here on the steps an App Store upload fails at, one that ran out of time included, and closes it once a
+# later upload gets past them. https://github.com/ourostack/.github/blob/main/tools/red-main/README.md
+on:
+  workflow_run:
+    workflows: [App Store upload]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  issues: write
+
+jobs:
+  report:
+    # Cancelled ones too: an upload that ran out of time ends as cancelled.
+    if: github.event.workflow_run.conclusion != 'skipped'
+    uses: ourostack/.github/.github/workflows/release-report-reusable.yml@main
+    with:
+      run-id: ${{ github.event.workflow_run.id }}
+      workflow: app-store-upload.yml
+      run-name-prefix: "App Store upload "
+      publish-step: Package, validate and upload

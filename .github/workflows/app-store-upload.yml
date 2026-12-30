@@ -1,14 +1,17 @@
 name: App Store upload
+# The commit it uploads: app-store-upload-report.yml and app-store-upload-due.py read it from here.
+run-name: App Store upload ${{ github.event.workflow_run.head_sha || github.sha }}
 
 # Builds the sandboxed Mac App Store package from main, signs it with the Mac App Distribution and
 # Mac Installer Distribution identities, and validates it with App Store Connect. Each version is uploaded
-# once Release has published it and CI passed on the same commit; app-store.yml then sends it to App Review.
+# once Release has published it and CI passed on the same commit, whichever ends last; app-store.yml then sends it to App
+# Review. CI can take two hours, so this starts when each of them ends and no machine waits (#469).
 # By hand it validates only, or uploads with upload=true, which is how to retry an upload that failed.
 #
 # The run creates a temporary keychain, profile and API key file under RUNNER_TEMP and deletes the
 # keychain at the end, pass or fail. No signing material is printed or kept in the artifacts.
 on:
-  workflow_run: { workflows: [Release], types: [completed], branches: [main] }
+  workflow_run: { workflows: [CI, Release], types: [completed], branches: [main] }
   workflow_dispatch:
     inputs:
       upload:
@@ -20,8 +23,9 @@ permissions:
   contents: read
   actions: read
 
+# One group for each commit, so the second start sees what the first uploaded, and a later push never replaces a waiting upload.
 concurrency:
-  group: app-store-upload
+  group: app-store-upload-${{ github.event.workflow_run.head_sha || (inputs.upload && github.sha) || github.run_id }}
   cancel-in-progress: false
 
 env:
@@ -36,30 +40,23 @@ jobs:
       github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     outputs:
-      go: ${{ steps.decide.outputs.go }}
+      go: ${{ steps.by-hand.outputs.go || steps.decide.outputs.go }}
     steps:
+      - id: by-hand
+        if: github.event_name == 'workflow_dispatch'
+        run: echo "go=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
+        if: github.event_name == 'workflow_run'
         with:
-          ref: ${{ env.COMMIT }}
-          fetch-depth: 0
+          sparse-checkout: scripts
       - id: decide
+        if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then echo "go=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          version="$(./scripts/verify-release-version.sh --print)"
-          if [[ "$(git rev-parse -q --verify "v$version^{commit}")" != "$COMMIT" ]]; then
-            echo "$version was published from an earlier commit, so there is nothing new to upload."
-            exit 0
-          fi
-          ci="$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --event push --commit "$COMMIT" --limit 1 --json databaseId -q '.[0].databaseId')"
-          [[ -n "$ci" ]] || { echo "::error::CI never ran on $COMMIT, so $version was not uploaded."; exit 1; }
-          gh run watch "$ci" -R "$GITHUB_REPOSITORY" --interval 60 --exit-status > /dev/null \
-            || { echo "::error::CI failed on $COMMIT, so $version was not uploaded. Once it passes, run this workflow with upload=true."; exit 1; }
-          echo "go=true" >> "$GITHUB_OUTPUT"
+          TRIGGER: ${{ github.event.workflow_run.name }}
+        run: python3 -I scripts/app-store-upload-due.py
 
   package:
     name: Package for the Mac App Store

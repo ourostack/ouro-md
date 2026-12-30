@@ -78,9 +78,12 @@ Apple-side assets needed before the first upload:
 Nobody uploads or submits by hand. When a change with a new version merges:
 
 1. **Release** publishes the direct download and tags the commit `v<version>`.
-2. **App Store upload** builds and uploads the same version, once CI has passed on that commit.
+2. **App Store upload** builds and uploads the same version, once CI has passed on that commit, however long that takes.
 3. **App Store** sends it to App Review, hourly and after each upload, and it goes live on approval. A version
    already with App Review keeps its place, and the newest one goes after it is live.
+
+An upload that fails or runs out of time opens an issue here, which closes when a later one gets through. If CI fails, the
+version isn't uploaded until CI passes on that commit.
 
 A rejection, or anything else Apple refuses, opens an `app-review` issue here that says what to do. How it works:
 [the kit's manual](https://github.com/ourostack/apple-distribution-kit/blob/main/docs/manual.md#every-green-build-reaches-the-app-store).
