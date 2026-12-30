@@ -250,6 +250,49 @@ final class MathParagraphTests: XCTestCase {
         }
     }
 
+    func testBlocksWithTwoSignsAreKeptAsTheyAre() async throws {
+        for block in [
+            "- run:\n\n  ```sh\n  echo one\n\n  kill $$\n  echo $$\n  ```",
+            "> ~~~\n> a $$x\n> y$$ b\n> ~~~",
+            "    kill $$\n    echo $$",
+            "> <div>\n> a $$x\n> y$$ b\n> </div>",
+            "$$\na $$x$$ b\n$$"
+        ] {
+            let original = "First\n\n" + block + "\n\nThe area is $$x$$ here.\n"
+            let once = try await typing(["1"], after: "First", in: original)
+            XCTAssertEqual(once.saved, original.replacingOccurrences(of: "First", with: "First1"))
+            let twice = try await typing(["2"], after: "First1", in: once.saved)
+            XCTAssertEqual(twice.saved, original.replacingOccurrences(of: "First", with: "First12"))
+            XCTAssertEqual(twice.formulas, ["x"], block)
+        }
+    }
+
+    func testAFormulaIsDrawnWhateverComesBeforeIt() async throws {
+        for (text, formulas) in [
+            ("~~~\n$$\n~~~\n\nThe $$x$$ and $$y$$ here.\n", ["x", "y"]),
+            ("When a <b, $$x$$ holds for c> d.\n", ["x"]),
+            ("- a ` b\n- The $$x$$ and ` c\n", ["x"]),
+            ("\n| A  | B       |\n| -- | ------- |\n| $$ | $$x$$ d |\n", ["x"]),
+            ("The area is $$x +\r\ny$$ here.\n", ["x +\ny"])
+        ] {
+            let typed = try await typing(["1"], after: "First", in: "First\n\n" + text)
+            XCTAssertEqual(typed.saved, "First1\n\n" + text.replacingOccurrences(of: "\r\n", with: "\n"))
+            XCTAssertEqual(typed.formulas, formulas, text)
+        }
+    }
+
+    func testAFormulaOverTwoLinesPrintsAsAFormula() async throws {
+        for text in ["The area is $$x +\ny$$ here.\n", "- The area is $$x + % note\n  y$$ here.\n"] {
+            let html = try await web.callAsyncJavaScript("""
+            window.ouro.setValue(markdown);
+            await new Promise(done => setTimeout(done, 300));
+            return window.ouro.getHTML();
+            """, arguments: ["markdown": text], contentWorld: .page) as? String
+            let formula = try XCTUnwrap(html).range(of: #"The area is <span class="language-math">x \+\s+y</span> here\."#, options: .regularExpression)
+            XCTAssertNotNil(formula, html ?? "")
+        }
+    }
+
     private func checkSaving(after words: String) async throws {
         // The same formula with one sign, one straight under other words, one in a list and one in code.
         let original = "First\n\n$x$ is one\n\nabove\n$$x$$ is two\n\n- $$y$$ is three\n\nThe area is $$x^2$$ here.\n\n```\n$$x$$ is code\n```\n\nend\n"

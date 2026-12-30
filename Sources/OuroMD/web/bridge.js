@@ -1661,62 +1661,120 @@
     return -1;
   }
 
-  // `inSentence`: a formula alone on its line belongs there too, as in a table cell or a heading.
-  function holdSigns(text, inSentence) {
-    if (!/\$\$|\x11/.test(text)) { return text; }
-    var insideBlock = false;
-    return text.split(/(\n[ \t>]*(?=\r?\n))/).map(function (part, index) {
-      if (index % 2) { return part; }
-      // An escaped character, code, a tag or address, a link's address, a bare address, signs, a held formula, a new line.
-      var next = /\\[\s\S]|(`+)(?!`)[\s\S]*?[^`]\1(?!`)|`+|<\/?[a-z!][^<>]*>|\]\((?:<[^<>\n]*>|\([^\s()]*\)|[^\s()])*|\b(?:https?:\/\/|ftp:\/\/|www\.)[^\s<|]*|\$+|\x11|\n/gi;
-      var letters = [], open = -1, found;
-      var put = function (from, to, letter) {
-        for (var i = from; i < to; i++) { if (part[i] === "$") { letters.push([i, letter]); } }
-      };
-      if (insideBlock) {
-        var closed = part.indexOf("$$");
-        if (closed < 0) { return part; }
-        insideBlock = false;
-        next.lastIndex = closed + 2;
+  // An escaped character, code, a tag, an address in brackets, a link's address, a bare address, signs, a held formula, a new line.
+  var PIECES = new RegExp([
+    /\\[\s\S]/, /(`+)(?!`)[\s\S]*?[^`]\1(?!`)|`+/, /<!--[\s\S]*?-->/,
+    /<\/?[a-z][a-z0-9-]*(?:\s+[a-z_:][\w:.-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/, /<[a-z][a-z0-9+.-]+:[^\s<>]*>/,
+    /\]\((?:<[^<>\n]*>|\([^\s()]*\)|[^\s()])*/, /\b(?:https?:\/\/|ftp:\/\/|www\.)[^\s<|]*/, /\$+/, /\x11/, /\n/
+  ].map(function (piece) { return piece.source; }).join("|"), "gi");
+
+  // `part` is the text of one paragraph or cell. `inSentence`: a formula alone on its line belongs there too, as in a
+  // cell or a heading. `oneLine`: leave a formula with a line break in it alone.
+  function holdSignsIn(part, inSentence, oneLine) {
+    if (!/\$\$|\x11/.test(part)) { return part; }
+    var next = new RegExp(PIECES.source, "gi");
+    var letters = [], open = -1, found;
+    var put = function (from, to, letter) {
+      for (var i = from; i < to; i++) { if (part[i] === "$") { letters.push([i, letter]); } }
+    };
+    while ((found = next.exec(part))) {
+      var token = found[0], at = found.index;
+      if (token === "\n") { open = -1; continue; }
+      if (token === SIGN) { if (open >= 0) { put(open, open + 1, SIGN); } open = -1; continue; }
+      if (token[0] !== "$") {
+        if (token[0] !== "\\" && token.indexOf("$$") >= 0) { put(at, next.lastIndex, token[0] === "`" ? SIGN : ADDRESS_SIGN); }
+        continue;
       }
-      while ((found = next.exec(part))) {
-        var token = found[0], at = found.index;
-        if (token === "\n") { open = -1; continue; }
-        if (token === SIGN) { if (open >= 0) { put(open, open + 1, SIGN); } open = -1; continue; }
-        if (token[0] !== "$") {
-          if (token[0] !== "\\" && token.indexOf("$$") >= 0) { put(at, next.lastIndex, token[0] === "`" ? SIGN : ADDRESS_SIGN); }
-          continue;
-        }
-        if (token.length === 1) { open = open < 0 ? at : -1; continue; }
-        if (token.length > 2) { put(at, next.lastIndex, SIGN); open = -1; continue; }
-        var before = part.slice(part.lastIndexOf("\n", at) + 1, at);
-        var end = formulaEnd(part, at + 2, /^[ \t]*>/.test(before)), close = part.indexOf("$$", at + 2);
-        var line = part.indexOf("\n", at), rest = close < 0 ? "" : /^[^\n]*/.exec(part.slice(close + 2))[0];
-        if (line < 0) { line = part.length; }
-        if (!inSentence && STARTS_A_LINE.test(before) && (close < 0 || close > line || !/\S/.test(rest))) {
-          if (close < 0) { insideBlock = true; break; }
-          next.lastIndex = close + 2;
-        } else if (end >= 0) {
-          if (open >= 0) { put(open, open + 1, SIGN); }
-          put(at + 1, end + 1, SIGN);
-          for (var i = at; i < end; i++) { if (part[i] === "\n") { letters.push([i, BREAK]); } }
-          next.lastIndex = end + 2;
-          open = -1;
-        } else if (open >= 0) {
-          open = at + 1;   // `$a$$b$` is two formulas
-        } else {
-          put(at, at + 2, SIGN);
-        }
+      if (token.length === 1) { open = open < 0 ? at : -1; continue; }
+      if (token.length > 2) { put(at, next.lastIndex, SIGN); open = -1; continue; }
+      var before = part.slice(part.lastIndexOf("\n", at) + 1, at);
+      var end = formulaEnd(part, at + 2, /^[ \t]*>/.test(before)), close = part.indexOf("$$", at + 2);
+      var line = part.indexOf("\n", at), rest = close < 0 ? "" : /^[^\n]*/.exec(part.slice(close + 2))[0];
+      if (line < 0) { line = part.length; }
+      if (oneLine && end > line) { end = -1; }
+      if (!inSentence && STARTS_A_LINE.test(before) && (close < 0 || close > line || !/\S/.test(rest))) {
+        if (close < 0) { break; }
+        next.lastIndex = close + 2;
+      } else if (end >= 0) {
+        if (open >= 0) { put(open, open + 1, SIGN); }
+        put(at + 1, end + 1, SIGN);
+        for (var i = at; i < end; i++) { if (part[i] === "\n") { letters.push([i, BREAK]); } }
+        next.lastIndex = end + 2;
+        open = -1;
+      } else if (open >= 0) {
+        open = at + 1;   // `$a$$b$` is two formulas
+      } else {
+        put(at, at + 2, SIGN);
       }
-      letters.sort(function (a, b) { return a[0] - b[0]; });
-      var out = "", done = 0;
-      letters.forEach(function (letter) { out += part.slice(done, letter[0]) + letter[1]; done = letter[0] + 1; });
-      return out + part.slice(done);
-    }).join("");
+    }
+    letters.sort(function (a, b) { return a[0] - b[0]; });
+    var out = "", done = 0;
+    letters.forEach(function (letter) { out += part.slice(done, letter[0]) + letter[1]; done = letter[0] + 1; });
+    return out + part.slice(done);
+  }
+
+  var LEAD = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)))*[ \t]*/;
+  var TABLE_RULE = /^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+  var HTML_BLOCK = /^<(?:!--|[?!]|\/?(?:address|article|aside|base|blockquote|body|center|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|iframe|li|link|main|menu|nav|ol|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul|video)\b)/i;
+  var HTML_BLOCK_ENDS = [[/^<!--/, /-->/], [/^<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/i]];
+
+  // A Markdown file, a paragraph or a cell at a time. Code, HTML and formula blocks stay as they are.
+  function holdSigns(text, oneLine) {
+    if (!/\$\$/.test(text)) { return text; }
+    var out = [], words = [], inside = null, item = 0, quotes = 0;
+    var flush = function () {
+      if (!words.length) { return; }
+      if (words.length > 1 && /\|/.test(words[0]) && /\|/.test(words[1]) && TABLE_RULE.test(words[1])) {
+        words.forEach(function (row) {
+          out.push(row.split(/((?:\\[\s\S]|[^\\|])*\|)/).map(function (cell) { return holdSignsIn(cell, true, oneLine); }).join(""));
+        });
+      } else {
+        out.push(holdSignsIn(words.join("\n"), false, oneLine));
+      }
+      words = [];
+    };
+    text.replace(/\r\n/g, "\n").split("\n").forEach(function (line) {
+      var lead = LEAD.exec(line)[0], rest = line.slice(lead.length), marks = lead.replace(/[ \t]*$/, "");
+      var depth = lead.split(">").length - 1, listed = /[^>\s]/.test(lead);
+      var indent = lead.slice(lead.lastIndexOf(">") + 1).replace(/\t/g, "    ").length - (depth && !listed ? 1 : 0);
+      if (inside && (inside.quotes > depth || (rest && !listed && indent < inside.indent))) { inside = null; }
+      if (inside) {
+        out.push(line);
+        if (inside.ends ? inside.ends.test(inside.whole ? line : rest) : !rest) { inside = null; }
+        return;
+      }
+      if (listed || depth !== quotes || !rest) { flush(); }
+      quotes = depth;
+      if (listed) { item = marks.slice(marks.lastIndexOf(">") + 1).length + 1; }
+      else if (rest && !words.length && indent < item) { item = 0; }
+      var gap = listed ? lead.length - marks.length : indent - item;
+      if (!rest || (!words.length && gap >= (listed ? 5 : 4))) { out.push(line); return; }
+      var fence = /^(`{3,})[^`]*$|^(~{3,})/.exec(rest), own = Math.min(item, indent + (listed ? 1 : 0));
+      var block = { quotes: depth, indent: listed ? item : own };
+      if (fence) {
+        fence = fence[1] || fence[2];
+        block.ends = new RegExp("^\\" + fence[0] + "{" + fence.length + ",}[ \\t]*$");
+      } else if (/^\$\$/.test(rest)) {
+        var close = rest.indexOf("$$", 2);
+        if (close >= 0 && /\S/.test(rest.slice(close + 2))) { block = null; }
+        else { block.ends = /\$\$[ \t]*$/; }
+        if (close >= 0 && block) { flush(); out.push(line); return; }
+      } else if (HTML_BLOCK.test(rest)) {
+        HTML_BLOCK_ENDS.forEach(function (kind) { if (kind[0].test(rest)) { block.ends = kind[1]; block.whole = true; } });
+        if (block.ends && block.ends.test(rest)) { flush(); out.push(line); return; }
+      } else {
+        block = null;
+      }
+      if (block) { flush(); inside = block; out.push(line); return; }
+      if (/^#{1,6}[ \t]/.test(rest)) { flush(); out.push(holdSignsIn(line, true, oneLine)); return; }
+      words.push(line);
+    });
+    flush();
+    return out.join("\n");
   }
 
   // The same for a page: each paragraph's own text, with the formulas already drawn in it.
-  function holdSignsOnPage(html) {
+  function holdSignsOnPage(html, oneLine) {
     // Two signs can be on either side of a tag: the caret, or a formula with one sign.
     if (!/data-two-signs|\$(?:<[^>]*>)*\$/.test(html)) { return html; }
     var page = document.createElement("template"), groups = new Map();
@@ -1725,7 +1783,7 @@
       var node = code.parentElement;
       if (node.hasAttribute("data-two-signs")) {
         var walk = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
-        while (walk.nextNode()) { walk.currentNode.data = walk.currentNode.data.replace(/\$/g, SIGN).replace(/\n/g, BREAK); }
+        while (walk.nextNode()) { walk.currentNode.data = walk.currentNode.data.replace(/\$/g, SIGN).replace(/\n/g, oneLine ? "\n" : BREAK); }
         code.prepend(SIGN);
         code.append(SIGN);
         return;
@@ -1752,7 +1810,7 @@
       var held = function (node) { return node.parentElement && node.parentElement.closest("[data-two-signs]"); };
       var text = nodes.map(function (node) { return held(node) ? SIGN.repeat(node.data.length) : node.data; }).join("");
       var within = /^(?:TD|TH|H\d)$/.test(block.nodeName) || nodes.some(held) || (block.querySelector && !!block.querySelector(":scope > input"));
-      var out = holdSigns(text, within), at = 0;
+      var out = holdSignsIn(text, within, oneLine), at = 0;
       nodes.forEach(function (node) {
         if (!held(node) && out !== text) { node.data = out.slice(at, at + node.data.length); }
         at += node.data.length;
@@ -1768,17 +1826,29 @@
     var signs = function (text) { return text.replace(/\x11|\ufdd4|%EF%B7%94/g, "$$").replace(/\x12/g, "\n"); };
     var unquoted = function (math) { return math.replace(/\x12(?:[ \t]|&gt;)*/g, "\n"); };
     var drawn = function (html) {
-      return signs(html.replace(/<span( data-type="inline-node"[^>]*><span class="vditor-ir__marker">\$<\/span><code[^>]*>(?:<wbr>)?)\x11((?:[^<]|<wbr>)*)\x11((?:<wbr>)?<\/code><span[^>]*><span class="language-math">)\x11([^<]*)\x11/g,
-        function (all, start, source, between, math) { return '<span data-two-signs="1"' + start + unquoted(source) + between + unquoted(math); }));
+      return html.replace(/<span( data-type="inline-node"[^>]*><span class="vditor-ir__marker">\$<\/span><code[^>]*>(?:<wbr>)?)\x11((?:[^<]|<wbr>)*)\x11((?:<wbr>)?<\/code><span[^>]*><span class="language-math">)\x11([^<]*)\x11/g,
+        function (all, start, source, between, math) { return '<span data-two-signs="1"' + start + unquoted(source) + between + unquoted(math); });
     };
-    engine.Md2VditorIRDOM = function (text) { return taken.test(text) ? read.call(this, text) : drawn(read.call(this, holdSigns(text))); };
-    engine.SpinVditorIRDOM = function (html) { return taken.test(html) ? redraw.call(this, html) : drawn(redraw.call(this, holdSignsOnPage(html))); };
+    // A line break held outside a formula would come back changed, so then the text is read again without holding any.
+    var safely = function (engine, call, hold, text) {
+      var html = drawn(call.call(engine, hold(text)));
+      return signs(html.indexOf(BREAK) < 0 ? html : drawn(call.call(engine, hold(text, true))));
+    };
+    engine.Md2VditorIRDOM = function (text) { return taken.test(text) ? read.call(this, text) : safely(this, read, holdSigns, text); };
+    engine.SpinVditorIRDOM = function (html) { return taken.test(html) ? redraw.call(this, html) : safely(this, redraw, holdSignsOnPage, html); };
     engine.VditorIRDOM2Md = function (html) {
       if (taken.test(html)) { return write.call(this, html); }
       return signs(write.call(this, holdSignsOnPage(html)).replace(/^.*\x12.*$/gm, function (line) {
         // A formula's next line stays in the quote or list its first line is in.
         var lead = /^(?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t])*/.exec(line)[0].replace(/[^>\s]/g, " ");
         return line.replace(/\x12/g, "\n" + lead);
+      }));
+    };
+    // Print and export read a formula only when it is on one line.
+    var print = engine.VditorIRDOM2HTML;
+    engine.VditorIRDOM2HTML = function (html) {
+      return print.call(this, html.replace(/(<code[^>]* data-type="math-inline"[^>]*>)([^<]*)/g, function (all, tag, math) {
+        return tag + math.replace(/((?:^|[^\\])(?:\\\\)*)%[^\n]*\n/g, "$1").replace(/\s*\n\s*/g, " ");
       }));
     };
   }
