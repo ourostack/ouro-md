@@ -173,8 +173,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
             model.bridge?.setMarkdown(table + "\n")
             try await Task.sleep(for: .milliseconds(300))
             _ = try await web.evaluateJavaScript("""
-            const editor = window.__ouroEditor.vditor;
-            editor.undo.clearStack(editor); editor.undo.addToUndoStack(editor); 1
+            window.__ouroEditor.vditor.undo.clearStack(window.__ouroEditor.vditor);
+            window.__ouroEditor.vditor.undo.addToUndoStack(window.__ouroEditor.vditor); 1
             """)
             let pasted = try await paste("\tone\n\ttwo", html: html, in: table, at: "Green", replacingDocument: false)
             XCTAssertEqual(cells(pasted), expected)
@@ -244,6 +244,40 @@ final class PasteTableAndFormattingTests: XCTestCase {
             return window.ouro.getValue();
             """, arguments: ["event": event, "last": last], contentWorld: .page) as? String
             XCTAssertEqual(cells(pasted ?? ""), expected + ["```", "one", "two", "```"], event)
+        }
+    }
+
+    /// ourostack/ouro-md#493
+    func testCodePastedOrDroppedAroundInlineCodeInATableGoesBelowIt() async throws {
+        for (event, start, end, at, row) in [
+            ("paste", "Green", "Last", "Green", "`?Gr[^|\\n]*\\|[^\\n]*st *\\|"),
+            ("drop", "Swift", "Swift", "Green", "`Green` *\\| Last *\\|"),
+            ("drop", "Green", "Green", "Swift", "`Green` *\\| Last *\\|"),
+        ] {
+            model.bridge?.setMarkdown("| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n")
+            try await Task.sleep(for: .milliseconds(300))
+            let result = try await web.callAsyncJavaScript("""
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            const text = word => {
+              const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+              while (walk.nextNode()) if (walk.currentNode.data.includes(word)) return walk.currentNode;
+            };
+            const from = text(start), to = text(end), over = text(at).parentElement;
+            page.focus();
+            getSelection().setBaseAndExtent(from, from.data.indexOf(start) + 2, to, to.data.indexOf(end) + 2);
+            const data = new DataTransfer();
+            data.setData('text/plain', 'one\\ntwo');
+            data.setData('text/html', '<pre>one\\ntwo</pre>');
+            over.dispatchEvent(event === 'drop'
+              ? new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })
+              : new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+            await new Promise(done => setTimeout(done, 300));
+            return window.ouro.getValue();
+            """, arguments: ["event": event, "start": start, "end": end, "at": at], contentWorld: .page) as? String
+            let saved = result ?? ""
+            XCTAssertNotNil(saved.range(of: "(?m)^\\| Swift *\\| " + row + "$", options: .regularExpression), "\(event) at \(at): \(saved)")
+            XCTAssertTrue(saved.contains("\n```\none\ntwo\n```\n"), "\(event) at \(at): \(saved)")
+            XCTAssertEqual(saved.components(separatedBy: "one").count, 2, saved)
         }
     }
 

@@ -3564,7 +3564,10 @@
     var fence = "`".repeat((code.match(/`+/g) || []).reduce(function (most, run) { return Math.max(most, run.length + 1); }, 3));
     var clean = new DataTransfer();
     clean.setData("text/plain", fence + "\n" + code.replace(/\n+$/, "") + "\n" + fence);
-    e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean }));
+    var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
+    paste.ouroBelowTable = true;
+    // Sent to inline code, Vditor would write it in there.
+    vditor.vditor.ir.element.dispatchEvent(paste);
     return true;
   }
 
@@ -3730,7 +3733,7 @@
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
-        if (!e.defaultPrevented) { pasteTyped(e, dt); }
+        if (!e.defaultPrevented && !e.ouroBelowTable) { pasteTyped(e, dt); }
         if (!e.defaultPrevented && state.mode !== "sv") { keepAfterList(dt); countPaste(); }
       }
       return;
