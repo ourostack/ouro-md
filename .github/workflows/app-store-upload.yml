@@ -5,7 +5,7 @@ name: App Store upload
 # the same commit, whichever ends last; app-store.yml then sends it to App Review. CI can take two hours, so this looks when
 # each of them ends, and no machine waits (#469). The hourly look opens an issue here if a version didn't get there, and
 # closes it once that one or a newer one has. scripts/app-store-upload-due.py decides.
-# By hand it only validates main, or with upload=true uploads the newest published version, which is how to retry one that failed.
+# By hand it only validates main, or with upload=true tries the newest version that passed again.
 #
 # The run creates a temporary keychain, profile and API key file under RUNNER_TEMP and deletes the
 # keychain at the end, pass or fail. No signing material is printed or kept in the artifacts.
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       upload:
-        description: Upload the newest published version to App Store Connect
+        description: Upload the newest version that is published and passed CI, even if an upload of it failed
         type: boolean
         default: false
 
@@ -65,8 +65,8 @@ jobs:
       - uses: actions/checkout@v5
         with: { path: .ci/decision, sparse-checkout: scripts }
 
-      # "Re-run failed jobs" starts here without asking the job above again, and a newer version can be uploaded while this waits.
-      - name: Stop if this version or a newer one is uploaded
+      # "Re-run failed jobs" starts here without asking the job above again, and a newer version can be on its way by the time this has a machine.
+      - name: Stop if this version is uploaded or a newer one is on its way
         if: env.VERSION
         env: { GH_TOKEN: "${{ github.token }}" }
         run: python3 -I .ci/decision/scripts/app-store-upload-due.py --still-due
