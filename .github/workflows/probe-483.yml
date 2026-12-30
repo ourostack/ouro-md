@@ -1,0 +1,25 @@
+name: Proof 483
+on:
+  push:
+    branches: [probe/483-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/fetch-packages.sh
+      - run: swift build --build-tests 2>&1 | tail -3
+      - name: The fixed tests, plain and with a window over them
+        run: |
+          for i in $(seq 1 20); do for cover in 0 1; do
+            PROBE_COVER=$cover swift test --skip-build --filter ScrollIndicatorHeaderTests > out.txt 2>&1 || true
+            grep -E "error: -|skipped - |Test Case.*(passed|failed|skipped)" out.txt | cut -c1-500 | sed "s/^/cover$cover run$i /" | tee -a proof.log
+          done; done
+          echo "passed $(grep -c "' passed (" proof.log), failed $(grep -c "' failed (" proof.log), skipped $(grep -c "' skipped (" proof.log), over 15 s $(grep -cE "\((1[5-9]|[2-9][0-9])\." proof.log)" | tee -a proof.log
+          test "$(grep -c "' passed (" proof.log)" = 200
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with: { name: proof, path: proof.log }

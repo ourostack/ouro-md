@@ -72,6 +72,16 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
         }
         defer { window.close() }
         window.orderFront(nil)
+        var cover: NSWindow?
+        defer { cover?.close() }
+        if ProcessInfo.processInfo.environment["PROBE_COVER"] == "1", let screen = NSScreen.main {
+            let over = NSWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            over.isReleasedWhenClosed = false
+            over.backgroundColor = .black
+            over.level = .screenSaver
+            over.orderFrontRegardless()
+            cover = over
+        }
         func editor(in view: NSView) -> WKWebView? {
             if let web = view as? WKWebView { return web }
             return view.subviews.lazy.compactMap { editor(in: $0) }.first
