@@ -102,7 +102,9 @@ final class TypingCountsAtOnceTests: XCTestCase {
             let original = "Top line\n\n\(tag)\n\nMiddle words\n\nLast\n"
             try original.write(to: file, atomically: true, encoding: .utf8)
             XCTAssertTrue(model.loadInitialFile(file.path))
-            for _ in 0..<200 where try await text().contains("Top line") == false || text().contains(tag) == false {
+            for _ in 0..<200 {
+                let page = try await text()
+                if page.contains("Top line"), page.contains(tag) { break }
                 try await Task.sleep(for: .milliseconds(50))
             }
             let shown = try await web.callAsyncJavaScript(
@@ -162,11 +164,44 @@ final class TypingCountsAtOnceTests: XCTestCase {
         }
     }
 
+    func testTypingInATagInAListKeepsTheRestOfTheListOnThePage() async throws {
+        for tag in ["textarea", "script", "style"] {
+            _ = try await edit("- First\n\n  <\(tag) data-example />\n\n  Middle words\n\nLast\n", after: "data-example")
+            let paragraphs = try await web.callAsyncJavaScript(
+                "return [...document.querySelectorAll('.vditor-ir .vditor-reset p')].map(p => p.innerText.trim())",
+                arguments: [:], contentWorld: .page) as? [String]
+            XCTAssertEqual(paragraphs, ["First", "Middle words", "Last"], tag)
+        }
+    }
+
+    func testATagOverSeveralLinesKeepsItsSpaces() async throws {
+        for tag in ["textarea", "script", "style"] {
+            for lines in ["<\(tag)\n  rows=\"3\"\n    cols=\"2\"\n/>", "<\(tag) /> <b>x</b>  \n   y"] {
+                let original = "Top line\n\n\(lines)\n\nMiddle words\n\nLast\n"
+                let result = try await edit(original, after: "Middle words")
+                XCTAssertEqual(result.markdown, original.replacingOccurrences(of: "Middle words", with: "Middle words edited"))
+            }
+        }
+    }
+
+    func testBracesInAHeadingLeaveTheTextBelowItAlone() async throws {
+        for heading in ["## The {name} option", "## The {#if} block", "The {name} option\n===", "## The {#<title>} option"] {
+            for below in ["See [docs](y).", "```js\ncode\n```", "## Next {#next} heading"] {
+                let original = "\(heading)\n\nMiddle words\n\n\(below)\n\nLast\n"
+                let result = try await edit(original, after: "Middle words")
+                XCTAssertEqual(result.markdown, original.replacingOccurrences(of: "Middle words", with: "Middle words edited"))
+                XCTAssertFalse(result.shown.contains("data-block"), result.shown)
+            }
+        }
+    }
+
     func testOtherPlacesATagIsWrittenKeepTheTextBelowIt() async throws {
         let examples = [
             "[a](b \"<title>\")\n\nMiddle words\n\nLast\n",
             "```<iframe>\ncode\n```\n\nMiddle words\n\nLast\n",
             "# Heading {#<iframe>}\n\nMiddle words\n\nLast\n",
+            "```{title=\"<iframe>\"}\ncode\n```\n\nMiddle words\n\nLast\n",
+            "[a](b \"</span> <title>\")\n\nMiddle words\n\nLast\n",
             "```html\n<iframe />\n<textarea />\n```\n\nMiddle words `<textarea />`\n\nLast\n",
             "> <!-- never closed\n\nMiddle words\n\nLast\n",
             "<table>\n<tr><td>\n\nMiddle words\n\n</td></tr>\n</table>\n\nLast\n",
