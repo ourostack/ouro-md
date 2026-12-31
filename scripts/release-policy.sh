@@ -1365,6 +1365,8 @@ SH
     removed='{"autoMergeRequest":null,"mergeable":"MERGEABLE","headRefOid":"abc","comments":{"nodes":[{"author":{"login":"github-actions","__typename":"Bot"},"body":"Why.\n<!-- ouro-merge-queue: abc -->"}]}}'
     judged='{"autoMergeRequest":null,"mergeable":"MERGEABLE","timelineItems":{"nodes":[{"reason":"failed_checks"}]}}'
     current "dropped, and not judged yet" "$judged" true
+    current "taken out, and not judged yet" "$(sed 's/"failed_checks"/"manual","actor":{"login":"github-actions"}/' <<<"$judged")" true
+    current "taken out by a person" "$(sed 's/"failed_checks"/"manual","actor":{"login":"someone"}/' <<<"$judged")" false
     current "a stranger wrote the queue's mark" "${removed/github-actions/stranger}" false
     current "a check failed on it" "$failed" true
     current "taken out of the merge queue" "$removed" true

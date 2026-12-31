@@ -11,9 +11,9 @@ one Mac run, and usually this has nothing to do (#433).
 
 When a build fails, one of the changes in it may be at fault, or it was chance, or something outside the queue broke. This
 tries the failed jobs once more. If they fail again it tests the build halfway to the failure, and so on, until the first build
-that fails has nothing untested ahead of it. That pull request leaves the queue once its own builds have failed and CI passed
-without it in between, so it wasn't an outage or a broken main (it runs CI on main to find out, if nothing else has). GitHub
-drops a failed build from the front by itself, often before that's known, so this also puts those back to be tried again.
+that fails has nothing untested ahead of it. If that one fails twice it leaves the queue, so nothing waits for it, and is judged
+outside: it's told to fix it only if the same job failed again while CI passed without it (this runs CI on main to find out, if
+nothing else has). Otherwise it goes back in. GitHub drops a failed build from the front by itself, and those are judged alike.
 
 It only ever starts CI's own runs, so every result is a real one, and it keeps no notes: it reads the runs, the queue and each
 pull request's history afresh every time.
@@ -31,35 +31,42 @@ TRIES = 2
 TOGETHER = 6 * 60 * 60
 # A run this new can belong to a build the queue doesn't list yet.
 SETTLED = 5 * 60
-# How long after CI failed on main itself to try main again: it has to be fixed, or an outage has to end.
+# How long after CI failed on main itself to try the same commit again, twice as long each time. An outage has to end.
 BROKEN = 60 * 60
+# A build that has had no run for this long won't get one: GitHub starts it within seconds.
+LOST = 15 * 60
+# GitHub refuses to put a pull request back for passing reasons too, so its author only hears of it after this long.
+REFUSED = 2 * 60 * 60
 
 
 def seconds(stamp):
     return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
 
 
-def verdict(failures, on_main, now):
-    """What a build with nothing untested ahead of it needs: retry, control (run CI on main), blame, or None to wait.
+def verdict(failed, on_main, now):
+    """What a pull request that failed in the queue needs: retry, control (run CI on main), blame, or None to wait.
 
-    failures: when each try that failed began and ended, oldest first. on_main: CI's runs without it, each with a state, when it
-    began and ended, and whether it was asked for (and so runs nothing but the required checks)."""
-    near = [f for f in failures if f[1] > failures[-1][1] - TOGETHER]
+    failed: its tries that failed, oldest first. on_main: CI's runs without it, each with a state, when it began and ended,
+    whether it was asked for (and so runs nothing but the required checks), and whether it's of main as it is now."""
+    last = failed[-1]
+    near = [t for t in failed if t["ended"] > last["ended"] - TOGETHER and set(t["jobs"]) & set(last["jobs"])]
     if len(near) < TRIES:
         return "retry"
-    since = [r for r in on_main if r["began"] >= near[0][0]]
-    passed = [r["began"] for r in since if r["state"] == "passed"]
-    if passed:
-        return "blame" if min(passed) <= near[-1][1] else "retry"
+    since = sorted((r for r in on_main if r["began"] >= near[0]["began"]), key=lambda r: r["began"])
     if any(r["state"] == "going" for r in on_main):
         return None
-    broken = max((r["ended"] for r in since if r["state"] == "failed" and r["asked"]), default=0)
-    return "control" if now - broken > BROKEN else None
+    if since and since[-1]["state"] == "passed":
+        # One that passed only after the last failure doesn't tell it from an outage that has ended.
+        return "blame" if since[-1]["began"] <= last["ended"] else "retry"
+    broken = [r for r in since if r["state"] == "failed" and r["asked"]]
+    if broken and broken[-1]["now"] and now - broken[-1]["ended"] <= BROKEN * 2 ** (len(broken) - 1):
+        return None
+    return "control"
 
 
-def decide(builds, judge):
+def decide(builds):
     """What to do next, as (action, place) or None. builds, front first: `state` is passed, failed, going or none (its run
-    was replaced before it started), and `failures` lists the tries that failed. judge(build) is its verdict.
+    was replaced before it started), and `failures` is how often it failed.
 
     The newest one waiting is replaced when a run is started again, which is what makes room for the one that's asked for."""
     good = max((i for i, b in enumerate(builds) if b["state"] == "passed"), default=-1)
@@ -71,14 +78,13 @@ def decide(builds, judge):
     ahead, behind = range(good + 1, bad), builds[bad + 1:]
     if any(builds[i]["state"] == "going" for i in ahead):
         return None
-    elsewhere = sum(len(b["failures"]) for b in behind)
+    elsewhere = sum(b["failures"] for b in behind)
     if not elsewhere and any(b["state"] == "going" for b in behind):
         # It holds the same change, so it's a second try, and if it passes they all land.
         return None
-    if ahead:
-        return ("test", ahead[(len(ahead) - 1) // 2]) if len(builds[bad]["failures"]) + elsewhere >= TRIES else ("retry", bad)
-    said = judge(builds[bad])
-    return said and ({"blame": "remove"}.get(said, said), bad)
+    if builds[bad]["failures"] + (elsewhere if ahead else 0) < TRIES:
+        return "retry", bad
+    return ("test", ahead[(len(ahead) - 1) // 2]) if ahead else ("remove", bad)
 
 
 def gh(*args):
@@ -95,7 +101,7 @@ def api(path, *more):
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
 QUEUE = """query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
   defaultBranchRef{target{... on Commit{history(first:50){nodes{oid}}}}}
-  mergeQueue{entries(first:50){nodes{position headCommit{oid} pullRequest{id number}}}}
+  mergeQueue{entries(first:50){nodes{position headCommit{oid committedDate} pullRequest{id number}}}}
   pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{id number isDraft isInMergeQueue headRefOid
     comments(last:30){nodes{createdAt body author{login __typename}}}
     timelineItems(last:30,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{
@@ -123,7 +129,7 @@ def tries(run, jobs):
         failed = [j for j in jobs if j["run_attempt"] == attempt and j["status"] == "completed" and broke(j)]
         if failed:
             found.append({"began": seconds(min(j["started_at"] for j in failed)), "ended": seconds(max(j["completed_at"] for j in failed)),
-                          "jobs": ", ".join(j["name"] for j in failed), "url": f"{run['html_url']}/attempts/{attempt}", "attempt": attempt})
+                          "jobs": [j["name"] for j in failed], "url": f"{run['html_url']}/attempts/{attempt}", "attempt": attempt})
     return found
 
 
@@ -176,9 +182,12 @@ Bring the branch up to date with `main` and make it one commit: `git fetch origi
     "branch_protection_failure": """This left the merge queue because one of `main`'s rules refused it. The usual reason is a commit message that credits an AI (`Co-authored-by: Copilot`): the queue lands each commit with its own message.
 
 Take that line out of the branch's commit messages and push it with `--force-with-lease`. """ + AGAIN,
-    "refused": """The merge queue dropped this before it was known whether it was at fault, and GitHub refused to put it back: {why}
+    "refused": """The merge queue dropped this, and it doesn't look like its fault. This workflow couldn't put it back, because GitHub said: {why}
 
-Settle that first. """ + AGAIN,
+Queue it again with `gh ouro-pr merge {number}`. If GitHub refuses that too, settle what it says first.""",
+    "norun": """This left the merge queue because its checks never finished there. It has left {left}. If it changes `ci.yml`, check that it still runs on `merge_group`.
+
+Queue it again with `gh ouro-pr merge {number}`.""",
     "other": """GitHub took this out of the merge queue and gave `{reason}` as the reason.
 
 Bring the branch up to date with `main` and settle whatever this page shows as unfinished. """ + AGAIN,
@@ -199,19 +208,21 @@ def times(count):
     return {0: "never", 1: "once"}.get(count, f"{count} times")
 
 
-def left(removal, failed, on_main, now):
+def left(gone, failed, on_main, now):
     """What a pull request that left the queue needs, as (what, note): retry, control, blame with the note to write, or None."""
-    who, reason = (removal["actor"] or {}).get("login"), removal["reason"]
-    ours = reason == "manual" and who == OURS
-    if ours or reason == "failed_checks":
-        # With its run gone there's nothing to judge it by, so it gets another try.
-        said = "blame" if ours else verdict([(t["began"], t["ended"]) for t in failed], on_main, now) if failed else "retry"
-        return said, "failed" if failed else "other"
-    if who != GITHUB or reason == "merged":
+    def undecided(removal):
+        return removal["reason"] in ("failed_checks", "checks_timed_out") or by(removal) == OURS
+
+    def by(removal):
+        return (removal["actor"] or {}).get("login")
+    last = gone[-1]
+    if undecided(last):
+        if failed:
+            return verdict(failed, on_main, now), "failed"
+        return ("retry" if sum(map(undecided, gone)) < TRIES else "blame"), "norun"
+    if by(last) != GITHUB or last["reason"] == "merged":
         return None, None  # somebody's own choice
-    if reason == "checks_timed_out":
-        return "retry", None
-    return "blame", reason if reason in ("merge_conflict", "branch_protection_failure") else "other"
+    return "blame", last["reason"] if last["reason"] in NOTES else "other"
 
 
 class Doer:
@@ -221,22 +232,29 @@ class Doer:
         self.dry_run, self.wrong, self.idle = dry_run, False, True
 
     def __call__(self, what, *args, token=None, refused=None):
-        """refused: what to do with GitHub's answer when it says no, which trying again wouldn't change."""
+        """refused: what to do with GitHub's answer when it says no."""
         print(what)
         self.idle = False
         if self.dry_run:
             return
-        try:
-            subprocess.run(["gh", *args], check=True, capture_output=True, text=True, env={**os.environ, **({"GH_TOKEN": token} if token else {})})
-        except subprocess.CalledProcessError as error:
-            said = error.stderr.strip()
-            if refused and said.startswith("gh: ") and "HTTP" not in said and "too quickly" not in said:
-                return refused(said.removeprefix("gh: ").splitlines()[0])
+        done = subprocess.run(["gh", *args], capture_output=True, text=True, env={**os.environ, **({"GH_TOKEN": token} if token else {})})
+        if done.returncode and refused:
+            refused(done.stderr.strip().removeprefix("gh: ") or "nothing")
+        elif done.returncode:
             self.wrong = True
-            print(f"::error::{what}: {said}")
+            print(f"::error::{what}: {done.stderr.strip()}")
 
 
 def main(dry_run):
+    wrong, removed = look(dry_run)
+    if removed and not dry_run:
+        # Nothing may happen in the queue for a while now, and the one that was removed still has to be judged.
+        time.sleep(15)
+        wrong = look(dry_run)[0] or wrong
+    return wrong
+
+
+def look(dry_run):
     owner, name = REPO.split("/")
     # The runs first: a build that joins in between then has no run here, and never the other way round.
     runs = api(f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=merge_group&per_page=100")["workflow_runs"]
@@ -250,7 +268,8 @@ def main(dry_run):
     now, do = time.time(), Doer(dry_run)
 
     def without(run):
-        return {"state": state(run), "began": seconds(run["run_started_at"]), "ended": seconds(run["updated_at"]), "asked": run["event"] == "workflow_dispatch"}
+        return {"state": state(run), "began": seconds(run["run_started_at"]), "ended": seconds(run["updated_at"]), "asked": run["event"] == "workflow_dispatch",
+                "now": run["head_sha"] == landed[0]}
 
     def failed_before(number):
         gone = removals(pulls[number])[0] if number in pulls else []
@@ -264,7 +283,8 @@ def main(dry_run):
         number, commit = entry["pullRequest"]["number"], entry["headCommit"]["oid"]
         run = newest.get(commit)
         failed = failed_tries(run)
-        builds.append({"number": number, "id": entry["pullRequest"]["id"], "commit": commit, "run": run, "state": state(run, failed), "failures": failed})
+        builds.append({"number": number, "id": entry["pullRequest"]["id"], "commit": commit, "run": run, "state": state(run, failed),
+                       "failures": len(failed), "made": seconds(entry["headCommit"]["committedDate"])})
         print(f"#{number} {commit[:9]} {builds[-1]['state']}, {times(len(failed))} failed")
     for run in left_over(runs, builds, landed, now):
         do(f"stopping {run['html_url']}: its build left the queue", "api", "-X", "POST", f"repos/{REPO}/actions/runs/{run['id']}/cancel")
@@ -277,21 +297,21 @@ def main(dry_run):
             do("asking CI to run on main", "workflow", "run", WORKFLOW, "--ref", "main", "--repo", REPO)
         asked = True
 
-    def judge(b):
-        failed = sorted((t["began"], t["ended"]) for t in failed_before(b["number"]) + b["failures"])
-        return verdict(failed, on_main + [without(x["run"]) for x in builds if x["state"] == "passed"], now)
-    todo = decide(builds, judge)
+    removed = False
+    todo = decide(builds)
     if todo:
         action, b = todo[0], builds[todo[1]]
+        if action == "test" and not b["run"]:
+            # Out and in again makes a new build, and GitHub starts that one.
+            action = "remove" if now - b["made"] > LOST else "wait for"
         if action == "remove":
             entry = graphql(QUEUED, id=b["id"])["node"]["mergeQueueEntry"]
             if entry and entry["headCommit"] and entry["headCommit"]["oid"] == b["commit"]:
+                removed = True
                 do(f"removing #{b['number']}", "api", "graphql", "-f", f"id={b['id']}",
                    "-f", "query=mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}")
-        elif action == "control":
-            control()
-        elif not b["run"]:
-            print(f"::warning::#{b['number']} has no run to start again yet.")
+        elif action == "wait for":
+            print(f"#{b['number']} has no run yet.")
         else:
             do(f"{action} #{b['number']}", "api", "-X", "POST",
                f"repos/{REPO}/actions/runs/{b['run']['id']}/{'rerun-failed-jobs' if action == 'retry' else 'rerun'}")
@@ -302,29 +322,36 @@ def main(dry_run):
         if not out or pull["isDraft"] or told(pull, gone[-1]["createdAt"]):
             continue
         failed = sorted(failed_before(number), key=lambda t: t["began"])
-        said, kind = left(gone[-1], failed, on_main, now)
+        said, kind = left(gone, failed, on_main, now)
 
         def tell(kind, **facts):
             do(f"telling #{number} why it left", "pr", "comment", str(number), "--repo", REPO, "--body", note(number, pull["headRefOid"], kind, **facts))
+
+        def refused(why, pull=pull, since=seconds(gone[-1]["createdAt"])):
+            print(f"::warning::GitHub said: {why}")
+            # Its app may not queue a change to a workflow that main has changed too. Nothing else here is sure to last.
+            if now - since > REFUSED or "`workflows` permission" in why:
+                tell("refused", why=why.splitlines()[0])
         if said == "retry":
             # Not as GitHub Actions: GitHub starts no CI for what its token queues.
             do(f"putting #{number} back", "api", "graphql", "-f", f"id={pull['id']}", "-f", f"head={pull['headRefOid']}", "-f",
                "query=mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){clientMutationId}}",
-               token=os.environ.get("QUEUE_TOKEN"), refused=lambda why: tell("refused", why=why))
+               token=os.environ.get("QUEUE_TOKEN"), refused=refused)
         elif said == "control":
             control()
         elif said == "blame":
-            tell(kind, reason=gone[-1]["reason"], failures=times(len(failed)), **({k: failed[-1][k] for k in ("url", "jobs")} if failed else {}))
+            tell(kind, reason=gone[-1]["reason"], left=times(len(gone)), failures=times(len(failed)),
+                 **({"url": failed[-1]["url"], "jobs": ", ".join(failed[-1]["jobs"])} if failed else {}))
     if do.idle:
         print("Nothing to do.")
-    return do.wrong
+    return do.wrong, removed
 
 
 def selftest():
     def queue(text):
         """A letter a build, front first: p passed, f failed once, F failed twice, g going, r going again after a failure, . no run."""
         states = {"p": ("passed", 0), "f": ("failed", 1), "F": ("failed", 2), "g": ("going", 0), "r": ("going", 1), ".": ("none", 0)}
-        return [dict(zip(("state", "failures"), (states[c][0], [0] * states[c][1]))) for c in text]
+        return [dict(zip(("state", "failures"), states[c])) for c in text]
     cases = {
         "": None, "g": None, "g...g": None, "p": None, "..p": None,
         "....": ("test", 3), "p..": ("test", 2),      # the newest one's run was lost
@@ -337,28 +364,31 @@ def selftest():
         "F...g": None, "f...g": None, "F..Fg": ("remove", 0),                  # one behind it that may pass gets to finish
         "....Fg": None, "...FFg": ("test", 1),
     }
-    judge = lambda b: "blame" if len(b["failures"]) >= TRIES else "retry"
-    wrong = [f"{text!r}: got {got}, want {want}" for text, want in cases.items() if (got := decide(queue(text), judge)) != want]
+    wrong = [f"{text!r}: got {got}, want {want}" for text, want in cases.items() if (got := decide(queue(text))) != want]
 
     hour, now = 60 * 60, 100 * 60 * 60
 
-    def ran(state, began, ended, asked=True):
-        return {"state": state, "began": now + began * hour, "ended": now + ended * hour, "asked": asked}
+    def ran(state, began, ended, asked=True, tip=True):
+        return {"state": state, "began": now + began * hour, "ended": now + ended * hour, "asked": asked, "now": tip}
 
-    def failed(*began):
-        return [(now + b * hour, now + (b + .3) * hour) for b in began]
+    def failed(*began, jobs=("Swift tests",)):
+        return [{"began": now + b * hour, "ended": now + (b + .3) * hour, "jobs": list(jobs)} for b in began]
     for what, got, want in [
         ("one failure", verdict(failed(-1), [ran("passed", -.5, -.2)], now), "retry"),
         ("CI passed in between", verdict(failed(-3, -1), [ran("passed", -2, -1.5, False)], now), "blame"),
         ("CI passed alongside the second", verdict(failed(-3, -1), [ran("passed", -.9, -.1)], now), "blame"),
         ("CI passed only afterwards, so it may have been an outage", verdict(failed(-3, -2), [ran("passed", -1, -.5)], now), "retry"),
-        ("it began before both and ended after", verdict(failed(-3, -2), [ran("passed", -3.1, -2.9)], now), "control"),
+        ("CI last passed before both", verdict(failed(-3, -2), [ran("passed", -3.1, -2.9)], now), "control"),
         ("days apart", verdict(failed(-30, -1), [ran("passed", -29, -28)], now), "retry"),
+        ("different jobs", verdict(failed(-3) + failed(-1, jobs=["Coverage"]), [ran("passed", -2, -1.5)], now), "retry"),
+        ("chance, then an outage that main has too", verdict(failed(-3, -1), [ran("passed", -2.5, -2), ran("failed", -.9, -.5)], now), None),
+        ("the same, while main's run is going", verdict(failed(-3, -1), [ran("passed", -2.5, -2), ran("going", -.9, 0)], now), None),
         ("nothing said about main yet", verdict(failed(-2, -1), [], now), "control"),
         ("main being tested, by its own push", verdict(failed(-2, -1), [ran("going", -5, 0, False)], now), None),
         ("main broken just now", verdict(failed(-3, -2), [ran("failed", -1, -.5)], now), None),
         ("main broken an hour ago", verdict(failed(-4, -3), [ran("failed", -2, -1.5)], now), "control"),
-        ("failed again while main is broken", verdict(failed(-4, -3, -1), [ran("failed", -2, -.5)], now), None),
+        ("main broken just now, and changed since", verdict(failed(-3, -2), [ran("failed", -1, -.5, tip=False)], now), "control"),
+        ("main broken twice, an hour ago", verdict(failed(-6, -5), [ran("failed", -4, -3.5), ran("failed", -2, -1.5)], now), None),
         ("another check failed on main's push", verdict(failed(-2, -1), [ran("failed", -.9, -.5, False)], now), "control"),
     ]:
         if got != want:
@@ -377,16 +407,19 @@ def selftest():
         if [t["attempt"] for t in found] != want or state(run, found) != stands:
             wrong.append(f"{what}: got {found}, {state(run, found)}")
 
-    twice = [{"began": now - 3 * hour, "ended": now - 2.5 * hour}, {"began": now - hour, "ended": now - .5 * hour}]
     fine = [ran("passed", -2, -1.5)]
-    for who, reason, tried, want in [
-        (GITHUB, "failed_checks", twice, ("blame", "failed")), (GITHUB, "failed_checks", twice[:1], ("retry", "failed")),
-        (GITHUB, "failed_checks", [], ("retry", "other")), (OURS, "manual", twice, ("blame", "failed")), ("somebody", "manual", twice, (None, None)),
-        (GITHUB, "checks_timed_out", [], ("retry", None)), (GITHUB, "merge_conflict", [], ("blame", "merge_conflict")),
-        (GITHUB, "invalid_merge_commit", [], ("blame", "other")), (GITHUB, "something new", [], ("blame", "other")),
+    for removed, tried, want in [
+        ([(GITHUB, "failed_checks")], failed(-3, -1), ("blame", "failed")), ([(GITHUB, "failed_checks")], failed(-1), ("retry", "failed")),
+        ([(OURS, "manual")], failed(-3, -1), ("blame", "failed")), ([(OURS, "manual")], failed(-4, -3), ("retry", "failed")),
+        ([(OURS, "manual")], [], ("retry", "norun")), ([(OURS, "manual"), (GITHUB, "checks_timed_out")], [], ("blame", "norun")),
+        ([(GITHUB, "checks_timed_out")], [], ("retry", "norun")), ([("somebody", "manual")], failed(-3, -1), (None, None)),
+        ([(GITHUB, "merge_conflict")], [], ("blame", "merge_conflict")), ([(GITHUB, "invalid_merge_commit")], [], ("blame", "other")),
+        ([(GITHUB, "something new")], [], ("blame", "other")),
     ]:
-        if (got := left({"actor": {"login": who}, "reason": reason}, tried, fine, now)) != want:
-            wrong.append(f"{who} removed it, {reason}: got {got}, want {want}")
+        if (got := left([{"actor": {"login": who}, "reason": reason} for who, reason in removed], tried, fine, now)) != want:
+            wrong.append(f"removed {removed}: got {got}, want {want}")
+    for kind in NOTES:
+        note(1, "abc", kind, failures="twice", url="u", jobs="j", why="w", left="twice", reason="r")
 
     for who, kind, want in [(OURS, "Bot", True), ("stranger", "User", False), (OURS, "User", False)]:
         comment = {"createdAt": "2026-01-02T00:00:00Z", "body": note(1, "abc", "other", reason="x"), "author": {"login": who, "__typename": kind}}

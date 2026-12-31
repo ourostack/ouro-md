@@ -37,17 +37,17 @@ repaired() {
   [[ -n "$authors" ]] && grep -qv 'github-actions\[bot\]@users.noreply.github.com$' <<< "$authors"
 }
 
-# Prints queued, judged (GitHub dropped it from the merge queue, and merge-queue.yml is finding out whether it's at fault), armed
+# Prints queued, judged (it left the merge queue, and merge-queue.yml is finding out whether it's at fault), armed
 # (merges once its checks pass), failed (a check failed, or merge-queue.yml says it was) or stuck (auto-merge is off, or it
 # conflicts with main). Once main has moved, a failed one is stuck: it's worth making again.
 standing() {
   local now
   now="$(gh api graphql -F number="$1" -F owner='{owner}' -F name='{repo}' \
-    -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue mergeable headRefOid autoMergeRequest{enabledAt} commits(last:1){nodes{commit{statusCheckRollup{state}}}} comments(last:20){nodes{body author{login __typename}}} timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on RemovedFromMergeQueueEvent{reason}}}}}}' \
+    -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue mergeable headRefOid autoMergeRequest{enabledAt} commits(last:1){nodes{commit{statusCheckRollup{state}}}} comments(last:20){nodes{body author{login __typename}}} timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on RemovedFromMergeQueueEvent{reason actor{login}}}}}}}' \
     --jq '.data.repository.pullRequest | "<!-- ouro-merge-queue: \(.headRefOid) -->" as $out
       | if .isInMergeQueue then "queued"
         elif any(.comments.nodes[]?; .author.login == "github-actions" and .author.__typename == "Bot" and (.body | contains($out))) or any(.commits.nodes[]?; .commit.statusCheckRollup.state == "FAILURE") then "failed"
-        elif any(.timelineItems.nodes[]?; .reason == "failed_checks" or .reason == "checks_timed_out") then "judged"
+        elif any(.timelineItems.nodes[]?; .reason == "failed_checks" or .reason == "checks_timed_out" or (.reason == "manual" and .actor.login == "github-actions")) then "judged"
         elif .autoMergeRequest != null and .mergeable != "CONFLICTING" then "armed" else "stuck" end')"
   if [[ "$now" == failed ]] && ! git merge-base --is-ancestor origin/main "origin/$2"; then now=stuck; fi
   printf '%s\n' "$now"
