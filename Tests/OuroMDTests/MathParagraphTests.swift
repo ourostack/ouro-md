@@ -328,6 +328,9 @@ final class MathParagraphTests: XCTestCase {
             ("The sum is $$x +\ny$$ and $$z +\n$$\n\nMore words.", nil, ["x +\ny", "z +\n"]),
             ("The sum is $$\nx\n$$\n\n$$y\nz\n$$", "The sum is $$\nx\n$$\n\n$$\ny\nz\n$$", ["\nx\n"]),
             ("The sum is $$\nx\n$$\nMore words.\n$$y\nz\n$$", "The sum is $$\nx\n$$\nMore words.\n\n$$\ny\nz\n$$", ["\nx\n"]),
+            ("The sum is $$\nx\n$$\nwhich is big.\n\n$$\na\n$$\n\nThis gives $$b$$", nil, ["\nx\n", "b"]),
+            ("The sum is $$x +\n$$\nwhich is big.\n\n$$\na\n$$\n\n$$b$$",
+             "The sum is $$x +\n$$\nwhich is big.\n\n$$\na\n$$\n\n$$\nb\n$$", ["x +\n"]),
             ("The sum is $$\nx\n$$\n| A | B |\n| --- | --- |\n| a | $$ |\n\n$$\ny\n$$",
              "The sum is $$\nx\n$$\n\n\n| A | B  |\n| - | -- |\n| a | $$ |\n\n$$\ny\n$$", ["\nx\n"])
         ] as [(String, String?, [String])] {

@@ -1723,6 +1723,7 @@
   // For each of these lines, how many `$$` from there on are left without a partner, when the line is reached in words,
   // in a formula those words `open`, or in a formula block. Infinity: a block never ends, so it takes in all that follows.
   // A `$$` at the start of a line can end a formula in the words above it or open a block, so the better one counts.
+  // A `$$` inside a block's formula has no partner either, and a block that starts with an empty line is as unlikely.
   function signsLeft(rows) {
     var count = rows.length, left = { words: [], open: [], block: [] }, html = [];
     left.words[count] = html[count] = 0;
@@ -1730,18 +1731,19 @@
     left.block[count] = Infinity;
     for (var i = count - 1; i >= 0; i--) {
       var row = rows[i], after = i + 1, bare = row.replace(/^[ \t>]+/, ""), text = bare.replace(/^(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)+/, "");
-      var fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(text), tag = !fence && HTML_BLOCK.test(text), odd = signsIn(text) % 2 > 0;
-      left.block[i] = /\$\$[ \t]*$/.test(row) ? left.words[after] : left.block[after];
+      var fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(text), tag = !fence && HTML_BLOCK.test(text), signs = signsIn(row), odd = signs % 2 > 0;
+      left.block[i] = signs + (/\$\$[ \t]*$/.test(row) ? left.words[after] - 1 : left.block[after]);
+      var opened = left.block[after] + (/^\$\$[ \t]*$/.test(text) && !/[^\s>]/.test(rows[after] || "") ? 1 : 0);
       html[i] = bare ? html[after] : left.words[after];
       if (fence) {
         var ends = new RegExp("^[ \\t>]*\\" + fence[0][0] + "{" + fence[0].length + ",}[ \\t]*$");
         while (after < count && !ends.test(rows[after])) { after++; }
         left.words[i] = after < count ? left.words[after + 1] : Infinity;
       } else {
-        left.words[i] = tag ? html[after] : !odd ? left.words[after] : /^\$\$/.test(text) ? left.block[after] : left.open[after];
+        left.words[i] = tag ? html[after] : !odd ? left.words[after] : /^\$\$/.test(text) ? opened : left.open[after];
       }
       left.open[i] = fence || tag || !bare || STARTS_A_BLOCK.test(bare) ? 1 + left.words[i] :
-        odd ? Math.min(left.words[after], /^\$\$/.test(text) ? 1 + left.block[after] : Infinity) :
+        odd ? Math.min(left.words[after], /^\$\$/.test(text) ? 1 + opened : Infinity) :
         Math.min(left.open[after], WHOLE_BLOCK.test(text) ? 1 + left.words[after] : Infinity);
     }
     return left;
@@ -1765,11 +1767,11 @@
     var last = after;
     while (!/\$\$[ \t]*$/.test(rows[last])) { last++; }
     if (/^\$\$[ \t]*$/.test(line)) {
-      // A block's formula starts right under its sign, and has none in it.
+      // A block's formula starts right under its sign, so an empty line or a sign there means words.
       if (/^[ \t]*(?:$|\$\$)/.test(rows[after])) { return false; }
-      if (/^[ \t]*\$\$[ \t]*$/.test(rows[last]) && !/\$\$/.test(rows.slice(after, last).join("\n"))) { return true; }
     } else if (/^\$\$[\s.,;:!?)]/.test(line)) { return false; }
     if (block !== words) { return block < words; }
+    if (/^\$\$[ \t]*$/.test(line) && /^[ \t]*\$\$[ \t]*$/.test(rows[last])) { return true; }
     return !/\$\$.*\$\$/.test(rows[last]) &&
       !rows.slice(after, last + 1).some(function (row) { return !/\S/.test(row) || STARTS_A_BLOCK.test(row); });
   }
@@ -1840,9 +1842,10 @@
         block = { ends: new RegExp("^ {0,3}\\" + fence[0] + "{" + fence.length + ",}[ \\t]*$") };
       } else if (/^\$\$/.test(rest)) {
         // It may be the end of a formula that starts further up.
-        var above = words.join("\n") + "\n", close = rest.indexOf("$$", 2);
-        if (tableRule() >= 0) { above = above.replace(/^[^]*\|[^\n]*\n/, ""); }
-        var ends = above && words.length && holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] === SIGN;
+        var rule = tableRule(), under = words.slice(rule + 1), bar = /^[ \t]*\|/.test(words[rule]) ? /^[ \t]*\|/ : /\|/;
+        while (rule >= 0 && under.length && bar.test(under[0])) { under.shift(); }
+        var above = under.join("\n") + "\n", close = rest.indexOf("$$", 2);
+        var ends = under.length && holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] === SIGN;
         if (ends) {
           var key = holders.join(), part = parts[key];
           if (!part || index >= part.start + part.rows.length) {
