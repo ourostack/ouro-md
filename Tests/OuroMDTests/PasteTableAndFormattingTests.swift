@@ -632,7 +632,19 @@ final class PasteTableAndFormattingTests: XCTestCase {
             _ = try await paste(text, html: rich ? "<span>\(text)</span>" : nil, in: inCell(#"a\| z"#), at: "| z")
             try await assertSavedCell(shows: "a" + String(repeating: " ", count: kept) + #"C:\| z"#)
             let end = try await saved()
-            XCTAssertTrue(end.contains("| a" + String(repeating: " ", count: kept) + #"C:\"#), end)
+            XCTAssertTrue(end.contains("| a" + String(repeating: " ", count: kept) + #"C:\"#), end.debugDescription)
+        }
+    }
+
+    func testPastedSpacesLeaveTheOnesAlreadyInTheCellAlone() async throws {
+        for (front, back) in [("10", "\u{a0}kg"), ("10\u{a0}", "kg"), ("a", " b"), ("a", "\u{a0}b"), ("a", "b")] {
+            for count in 1...3 {
+                for rich in [false, true] {
+                    let text = String(repeating: " ", count: count) + "x"
+                    let saved = try await paste(text, html: rich ? "<span>\(text)</span>" : nil, in: inCell(front + back), at: front + back, after: front.count)
+                    XCTAssertTrue(saved.contains("| Swift | \(front)\(text)\(back) "), "\(front)|\(back), \(count), \(rich): " + saved.debugDescription)
+                }
+            }
         }
     }
 
