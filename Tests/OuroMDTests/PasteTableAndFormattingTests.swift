@@ -288,6 +288,13 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertTrue(escaped.contains("````\n\(literal)\n````"), escaped)
         let images = try await web.evaluateJavaScript("document.querySelectorAll('.vditor-ir .vditor-reset img').length") as? Int
         XCTAssertEqual(images, 0)
+        for (ending, expected) in [("**paint**", "**int**"), ("*paint*", "*int*"),
+                                   ("[paint](https://e.com)", "[int](https://e.com)")] {
+            let formatted = table.replacingOccurrences(of: "Green", with: "`Green` \(ending)")
+            let result = try await paste("one\ntwo", html: html, in: formatted, at: "Green", after: 2,
+                                         through: "paint", endAfter: 2)
+            XCTAssertEqual(cells(result), ["Boat", "Colour", "Swift", "`Gr`\(expected)", "```", "one", "two", "```"])
+        }
     }
 
     /// ourostack/ouro-md#418
@@ -369,36 +376,6 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertTrue(spaced.contains("**Note:** text"), spaced)
     }
 
-    /// ourostack/ouro-md#543
-    func testStyleOnlyEmphasisSurvivesPaste() async throws {
-        let html = "<p><span style=\"font-weight:700\">Note:</span> <span style=\"font-style:italic\">words</span></p>"
-        let page = try await paste("Note: words", html: html, in: "First.", at: "First.", after: 6)
-        XCTAssertEqual(page, "First.**Note:** *words*")
-        let cell = try await paste("Note: words", html: html, in: table, at: "Green")
-        XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**Note:** *words*Green"])
-        let adjacent = "<p><span style=\"font-weight:bold\">No</span><span style=\"font-weight:700\">te:</span> text</p>"
-        let joined = try await paste("Note: text", html: adjacent, in: "First.", at: "First.", after: 6)
-        XCTAssertEqual(joined, "First.**Note:** text")
-        let combined = try await paste("Note: text", html: "<p><em style=\"font-weight:bold\">Note:</em> text</p>",
-                                       in: "First.", at: "First.", after: 6)
-        XCTAssertEqual(combined, "First.***Note:*** text")
-        let inherited = "<p style=\"font-weight:bold\"><span style=\"font-weight:700\">one</span> two</p>"
-        let baseline = try await paste("one two", html: inherited, in: "First.", at: "First.", after: 6)
-        XCTAssertEqual(baseline, "First.one two")
-        let uniform = "<div style=\"font-weight:bold\"><p>one</p><p>two</p></div><h2 style=\"font-weight:700\">Title</h2>"
-        let blocks = try await paste("one\ntwo\nTitle", html: uniform, in: "First.", at: "First.", after: 6)
-        XCTAssertFalse(blocks.contains("**"), blocks)
-        XCTAssertTrue(blocks.contains("## Title"), blocks)
-        model.setMode("sv")
-        for _ in 0..<200 {
-            let ready = try await web.evaluateJavaScript("window.__ouroEditor?.vditor?.currentMode === 'sv'") as? Bool
-            if ready == true { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        let source = try await paste("Note: words", html: html, in: "First.", at: "First.", after: 6)
-        XCTAssertEqual(source, "First.**Note:** *words*")
-    }
-
     /// ourostack/ouro-md#373
     func testAnUnderlinedHeadingIsPastedOnce() async throws {
         for (plain, heading) in [("Title\n===", "# Title"), ("Two\n**Title**\n---", "## Two **Title**"), ("C #\n===", "# C \\#")] {
@@ -415,10 +392,6 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let code = try await paste("let x = 1\nlet y = 2", html: "<html><body>\n<p class=\"p1\"><b>let </b>x = 1</p>\n<p class=\"p1\"><b>let </b>y = 2</p></body></html>",
                                    in: "Thefirst line.", at: "first")
         XCTAssertTrue(code.contains("```\nlet x = 1\nlet y = 2\n```"), code)
-        let styled = "<pre><code><span style=\"font-style:italic\">// note</span>\nnext</code></pre>"
-        let pasted = try await paste("// note\nnext", html: styled, in: "First.", at: "First.", after: 6)
-        XCTAssertTrue(pasted.contains("```\n// note\nnext\n```"), pasted)
-        XCTAssertFalse(pasted.contains("*// note*"), pasted)
     }
 
     /// This used to expect the split row that ourostack/ouro-md#359 reports.

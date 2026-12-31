@@ -3387,31 +3387,6 @@
       });
       docs.replaceWith.apply(docs, docs.childNodes);
     }
-    var styled = false;
-    if (!docs && !copiedAsCode(dt.getData("text/html"))) {
-      [["b", "fontWeight", /^(bold|[6-9]\d\d)$/i, "b,strong,h1,h2,h3,h4,h5,h6"],
-       ["i", "fontStyle", /^(italic|oblique)$/i, "i,em"]].forEach(function (style) {
-        function marked(element) {
-          if (!style[2].test(element.style[style[1]]) || element.closest(style[3] + ",pre,code") ||
-              element.querySelector("p,div,li,h1,h2,h3,h4,h5,h6,table,ul,ol,pre,blockquote")) { return false; }
-          for (var parent = element.parentElement; parent; parent = parent.parentElement) {
-            if (parent.style[style[1]]) { return !style[2].test(parent.style[style[1]]); }
-          }
-          return true;
-        }
-        body.querySelectorAll("span[style],font[style],a[style],b[style],strong[style],i[style],em[style],s[style],del[style],strike[style],small[style],sub[style],sup[style]").forEach(function (element) {
-          if (!element.parentNode || !marked(element)) { return; }
-          var mark = document.createElement(style[0]);
-          element.before(mark);
-          while (element && /^(SPAN|FONT|A|B|STRONG|I|EM|S|DEL|STRIKE|SMALL|SUB|SUP)$/.test(element.tagName) && marked(element)) {
-            mark.append(element);
-            element = mark.nextSibling;
-          }
-          if (!mark.textContent.trim()) { mark.replaceWith.apply(mark, mark.childNodes); }
-          else { styled = true; }
-        });
-      });
-    }
     Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
       if (element.querySelector("table")) { return; }
       function edge(node, side) {
@@ -3442,7 +3417,7 @@
         /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
     });
     var titled = body.querySelectorAll("span[title]");
-    if (!pictures.length && !titled.length && !spaced && !docs && !styled) { return; }
+    if (!pictures.length && !titled.length && !spaced && !docs) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });
@@ -3544,6 +3519,8 @@
       var wrapper = codeMark, opening = code.previousElementSibling, closing = code.nextElementSibling;
       var firstMarker = opening && opening.cloneNode(true), lastMarker = closing && closing.cloneNode(true);
       var table = line.closest("table");
+      selectWholeMarkers();
+      range = sel.getRangeAt(0);
       range.deleteContents();
       if (!wrapper.contains(code) || !code.textContent) { wrapper.remove(); }
       else {
