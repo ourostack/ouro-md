@@ -700,7 +700,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
-    func testSeveralLinesPastedInACellTakeTheFormattingTheyReplace() async throws {
+    func testWordsPastedInACellTakeTheFormattingTheyReplace() async throws {
         for (open, close) in [("**", "**"), ("*", "*"), ("~~", "~~"), ("[", "](https://e.com)")] {
             let saved = try await paste("one\ntwo", in: inCell("a \(open)net\(close) z"), at: "net", selecting: 3)
             XCTAssertTrue(saved.contains("| Swift | a \(open)one<br />two\(close) z |"), saved.debugDescription)
@@ -708,6 +708,14 @@ final class PasteTableAndFormattingTests: XCTestCase {
         for mark in ["**", "*", "~~"] {
             let saved = try await paste("one\ntwo", in: inCell("\(mark)a\(mark) mid \(mark)b\(mark)"), at: " mid ", selecting: 5)
             XCTAssertTrue(saved.contains("| Swift | \(mark)a\(mark)one<br />two\(mark)b\(mark) |"), saved.debugDescription)
+        }
+        for cell in ["a [net](https://e.com) z", "[net](https://e.com)"] {
+            let saved = try await paste(" x", in: inCell(cell), at: "net", selecting: 3)
+            XCTAssertTrue(saved.contains("x](https://e.com)"), saved.debugDescription)
+        }
+        for mark in ["**", "*", "~~"] {
+            let saved = try await paste(" x", in: inCell("\(mark)a\(mark) mid \(mark)b\(mark)"), at: " mid ", selecting: 5)
+            XCTAssertTrue(saved.contains("| Swift | \(mark)a\(mark) x\(mark)b\(mark) |"), saved.debugDescription)
         }
         for back in ["\u{a0}kg", "\u{a0}\u{a0}kg", "kg", " kg", " **kg**"] {
             let saved = try await paste("one\ntwo ", in: inCell("10" + back), at: "10", after: 2)
@@ -737,6 +745,17 @@ final class PasteTableAndFormattingTests: XCTestCase {
         _ = try await paste("a ", in: inCell("1"), at: "1", after: 1)
         let twice = try await pasteAtCaret(" b")
         XCTAssertTrue(twice.contains("| Swift | 1a  b "), twice.debugDescription)
+        for undone in [false, true] {
+            _ = try await paste("x ", in: inCell("10\u{a0}kg"), at: "10\u{a0}kg", after: 3)
+            if undone {
+                // Vditor adds an undo step some time after an edit.
+                try await Task.sleep(for: .seconds(1))
+                let before = try await web.evaluateJavaScript("window.ouro.undo(); window.ouro.getValue()") as? String
+                XCTAssertTrue(before?.contains("| 10\u{a0}kg |") == true, before.debugDescription)
+            }
+            let saved = try await pasteAtCaret("y")
+            XCTAssertTrue(saved.contains("| Swift | 10\u{a0}\(undone ? "" : "x ")ykg |"), saved.debugDescription)
+        }
     }
 
     private func pasteAtCaret(_ text: String) async throws -> String {
