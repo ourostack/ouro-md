@@ -1612,24 +1612,24 @@
 
   // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,
   // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways. It drops the space
-  // in front of any other backslash too, so that space gets one as well.
+  // in front of any other backslash too, so a letter goes between them. The space stays, for the bold that ends before it.
   var CELL_BAR = "\ufdd0";
 
   function keepBarsInCells(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
     engine.Md2VditorIRDOM = function (text) {
       var held = text.replace(/^[ >]*\|.*\\.*$/gm, function (row) {
-        return row.replace(/([^\s|]) +(?=\\[^|])/g, "$1" + CELL_SPACE).replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + CELL_BAR; });
+        return row.replace(/([^\s|]) +(?=\\[^|])/g, "$1 " + CELL_SPACE).replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + CELL_BAR; });
       });
       if (held === text) { return read.apply(this, arguments); }
       var cell = false;
       return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|\ufdd0/g, function (part) {
         cell = inCell(part, cell);
         return part.replace(/\ufdd0/g, cell ? "|" : "\\|");
-      }).replace(/\ufdd1/g, " ");
+      }).replace(/ ?\ufdd1/g, " ");
     };
-    engine.SpinVditorIRDOM = function (html) { return redraw.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " "); };
-    engine.VditorIRDOM2Md = function (html) { return write.call(this, holdBars(html)).replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " "); };
+    engine.SpinVditorIRDOM = function (html) { return redraw.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/ ?\ufdd1/g, " "); };
+    engine.VditorIRDOM2Md = function (html) { return write.call(this, holdBars(html)).replace(/\ufdd0/g, "\\|").replace(/ ?\ufdd1/g, " "); };
   }
 
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
@@ -1644,12 +1644,12 @@
     var show = engine.HTML2VditorIRDOM, write = engine.HTML2Md;
     engine.HTML2VditorIRDOM = function (html) {
       if (html.indexOf(PASTED_SLASH) >= 0) { return engine.Md2VditorIRDOM(engine.HTML2Md(html)); }
-      return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " ");
+      return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/ ?\ufdd1/g, " ");
     };
     engine.HTML2Md = function (html) {
       // Lute takes that letter for part of a word, and adds invisible spaces to bold beside it.
       return write.call(this, holdBars(html, true)).replace(/((?:\ufdd1|\| *)[*~]+)\u200b/g, "$1").replace(/\u200b(?=[*~]+(?:\ufdd1| *\|))/g, "")
-        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ").replace(/\ufdd2/g, "\\");
+        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/ ?\ufdd1/g, " ").replace(/\ufdd2/g, "\\");
     };
   }
 
@@ -1684,8 +1684,8 @@
         });
       }
       if (cell && !code) {
-        part = part.replace(/([^ \n\t\u00a0])[ \n\t\u00a0]+(?=\ufdd2|\\[^|])/g, "$1" + CELL_SPACE);
-        if (/^<span [^>]*data-type="backslash"/.test(html.slice(at + length, at + length + 80))) { part = part.replace(/([^ \n\t\u00a0])[ \n\t\u00a0]+$/, "$1" + CELL_SPACE); }
+        part = part.replace(/([^ \n\t\u00a0])[ \n\t\u00a0]+(?=\ufdd2|\\[^|])/g, "$1 " + CELL_SPACE);
+        if (/^<span [^>]*data-type="backslash"/.test(html.slice(at + length, at + length + 80))) { part = part.replace(/([^ \n\t\u00a0])[ \n\t\u00a0]+$/, "$1 " + CELL_SPACE); }
       }
       if (cell && pasted && !code) {
         if (inline.test(tag)) { part = part.replace(/^(?:[ \n\t\u00a0]|&nbsp;)+/, CELL_SPACE); }
@@ -3611,14 +3611,19 @@
   }
 
   // Copied words can hold signs that Markdown would read as a quote, a heading, a tag, a link or the like, and then they
-  // are gone from the page. A list's "- " or "1. " still makes a list.
+  // are gone from the page. A list's "- " or "1. " still makes a list if something follows it.
   function keepPastedSigns(body) {
-    var line = "", parts = [], emoji = {};
+    var line = "", parts = [], emoji = {}, first = true;
     var signs = [/^[^\S\n]*(?=>)/gm, /^[^\S\n]*(?=#{1,6}(?:\s|$))/gm, /^[^\S\n]*(?=<[a-z\/!?])/gim, /(?=<[a-z\/!?][^>]*>)/gi, /(?=<(?![\s=\d<-])[^\n]*[:\u0002])/g, /(?=&#?\w+;)/g,
       /(?=\]\()/g, /^[^\S\n]*(?=\[[^\]\n]+\]:)/gm, /(?=!\u0001)/g, /\n[^\S\n]*(?=(?:=+|-+)[^\S\n]*$)/gm];
-    var end = function (heading) {
-      var places = new Set();
-      signs.concat(heading ? /(?:^|\s)(?=#+\s*$)/g : []).forEach(function (sign) {
+    var alone = [/^[^\S\n]*(?=[-+][^\S\n]*$)/gm, /^[^\S\n]*\d{1,9}(?=[.)][^\S\n]*$)/gm];
+    var end = function (block, heading) {
+      var places = new Set(), own = signs.concat(heading ? /(?:^|\s)(?=#+\s*$)/g : [], block.closest("td,th") ? [] : alone);
+      if (!/\S/.test(line)) { line = ""; parts = []; return; }
+      // Lute takes a document's first line for the start of its properties, whatever comes after the dashes.
+      if (first && !block.closest("td,th")) { own.push(/^\s*(?=---+[^\S\n]*[^\s-])/g); }
+      first = false;
+      own.forEach(function (sign) {
         for (var found of line.matchAll(sign)) { places.add(found.index + found[0].length); }
       });
       for (var name of line.matchAll(/(?=(:[\w+-]+:))/g)) {
@@ -3631,10 +3636,11 @@
         if (even && !open && !/\]\(/.test(link[1])) { continue; }
         for (bracket of link[1].matchAll(/[[\]]/g)) { places.add(link.index + 1 + bracket.index); }
       }
+      var starts = line.search(/\S/);
       parts.forEach(function (part) {
-        // Inside a list item, Lute takes a number like this for a list's and leaves it out.
-        var number = part.text.parentElement.closest("li") && line.slice(0, part.from).trim() && /^[\s\p{P}\p{S}]*\d+(?=\.\s)/u.exec(part.text.data);
-        if (number) { places.add(part.from + number[0].length); }
+        // Inside a list item, Lute takes a number like this for the list's own and leaves it out.
+        var item = part.text.parentElement.closest("li"), number = item && /^[\s\p{P}\p{S}]*(\d+)(?=\.\s)/u.exec(part.text.data);
+        if (number && (part.from > starts || !item.matches("ol > li") || +number[1] !== placeInList(item))) { places.add(part.from + number[0].length); }
         part.text.data = part.text.data.replace(/[^]/g, function (sign, at) { return (places.has(part.from + at) ? PASTED_SLASH : "") + sign; });
       });
       line = "";
@@ -3646,12 +3652,17 @@
       if (node.matches("code,img")) { line += "\ufffc"; return; }
       if (node.matches("br")) { line += "\n"; return; }
       var block = node === body || node.matches(PASTED_BLOCKS), link = node.matches("a[href]");
-      if (block) { end(false); }
+      if (block) { end(node, false); }
       if (link) { line += "\u0001"; }
       Array.from(node.childNodes).forEach(visit);
       if (link) { line += "\u0002"; }
-      if (block) { end(/^H[1-6]$/.test(node.tagName)); }
+      if (block) { end(node, /^H[1-6]$/.test(node.tagName)); }
     })(body);
+  }
+
+  function placeInList(item) {
+    var items = Array.from(item.parentElement.children).filter(function (each) { return each.nodeName === "LI"; });
+    return items.indexOf(item) + (parseInt(item.parentElement.getAttribute("start"), 10) || 1);
   }
 
   var PASTED_MARKS = "b,strong,i,em,del,s,strike";
@@ -3811,18 +3822,22 @@
 
   // Lute reads some mixes of bold and italic inside a word as other ones, or shows their stars. So check each line that
   // has marks. One it reads wrong loses its italics, or every mark if that isn't enough. Returns how many lines did.
-  function checkPastedLines(body, beside) {
+  function checkPastedLines(body, beside, alone) {
     var seen = new Set(), wrong = 0;
+    // Asking Lute about every line of a long page takes seconds, and once is enough if it reads them all right.
+    if (alone) {
+      var wanted = lookedWords(body), shown = shownWords(vditor.vditor.lute.HTML2Md(body.innerHTML).replace(/\u200b/g, ""));
+      if (wanted.every(function (part, at) { return part === shown[at]; })) { return 0; }
+    }
     var apart = function (node) { return !node || (node.nodeType === 1 && (node.matches(PASTED_BLOCKS) || !!node.querySelector(PASTED_BLOCKS))); };
     pastedMarks(body).forEach(function (element) {
       var first = element, line = [];
       if (!body.contains(element) || element.closest("pre") || apart(element)) { return; }
       while (!first.parentNode.matches("body," + PASTED_BLOCKS)) { first = first.parentNode; }
+      if (seen.has(first)) { return; }
       var block = first.parentNode;
       while (!apart(first.previousSibling)) { first = first.previousSibling; }
-      if (seen.has(first)) { return; }
-      seen.add(first);
-      for (var node = first; !apart(node); node = node.nextSibling) { line.push(node); }
+      for (var node = first; !apart(node); node = node.nextSibling) { line.push(node); seen.add(node); }
       var ends = ["previousSibling", "nextSibling"].map(function (side) {
         var sign = beside(block, side);
         return /[^\s\p{P}\p{S}]/u.test(sign) ? sign : "";
@@ -3908,7 +3923,7 @@
       settlePastedMarks(holding, beside);
       joinPastedCode(body);
       spaced = movePastedSpaces(pastedMarks(body)) || spaced;
-      wrong = checkPastedLines(body, beside);
+      wrong = checkPastedLines(body, beside, !/\S/.test((ends.previousSibling || "") + (ends.nextSibling || "")));
     }
     return { body: body, spaced: spaced, wrong: wrong, changed: changed || body.innerHTML !== was };
   }

@@ -466,7 +466,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("<p><b>By \(link("One"))</b><!-- x -->text</p>", "By Onetext", "The**By** [**One**](https://e.com)textfirst.",
              "**By** [**One**](https://e.com)textGreen"),
             ("<p><code>a</code><code>b</code> [b](c) &lt;:x&gt;</p>", "ab [b](c) <:x>", "The`ab` [b\\](c) \\<:x>first.",
-             "`ab` [b\\](c) \\<:x>Green")
+             "`ab` [b\\](c) \\<:x>Green"),
+            ("<p><b>-</b></p>", "-", "The\\-first.", "\\-Green"),
+            ("<p><b>Price:</b> $5</p>", "Price: $5", "The**Price:** \\$5first.", "**Price:** \\$5Green")
         ] {
             let page = try await paste(text, html: html, in: "Thefirst.", at: "first")
             XCTAssertEqual(page, onPage, html)
@@ -476,11 +478,19 @@ final class PasteTableAndFormattingTests: XCTestCase {
         for (html, saved) in [
             ("<b>\(link("One"))</b><b>\(link("Two"))</b><p>text</p>", "First.\n\n**[One](https://e.com)[Two](https://e.com)**\n\ntext"),
             ("<p>&gt; quote</p><p># one</p>", "First.\n\n\\> quote\n\n\\# one"),
-            ("<ul><li>x<b>1. y:</b>z</li></ul>", "First.\n\n* x**1\\. y**:z")
+            ("<ul><li>x<b>1. y:</b>z</li></ul>", "First.\n\n* x**1\\. y**:z"),
+            ("<ul><li>2019. Year</li></ul>", "First.\n\n* 2019\\. Year"),
+            ("<p>--- Original message ---</p><p>one</p>", "First.\n\n\\--- Original message ---\n\none")
         ] {
             let page = try await paste("one\n\ntwo", html: html, in: "First.", at: "First.", after: 6)
             XCTAssertEqual(page, saved, html)
         }
+        // A cell that was saved with a space and a backslash after its bold still opens as bold.
+        let row = "**Price:** \\$5"
+        let opened = try await paste("x", in: table.replacingOccurrences(of: "Swift", with: row), at: "Green")
+        XCTAssertEqual(cells(opened), ["Boat", "Colour", row, "xGreen"])
+        let bold = try await web.evaluateJavaScript("document.querySelector('.vditor-ir td strong')?.textContent ?? ''") as? String
+        XCTAssertEqual(bold, "Price:")
     }
 
     /// ourostack/ouro-md#373
