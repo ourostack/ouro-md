@@ -243,7 +243,7 @@ status without needing document contents.
 | ⌘N / ⌘O / ⌘S / ⇧⌘S  | New / Open / Save / Save As |
 | ⇧⌘L                 | Toggle sidebar |
 | ⌃⌘1 / ⌃⌘3           | Sidebar: Outline / File Tree |
-| ⇧⌘F                 | Find |
+| ⌘F / ⇧⌘F            | Find in the document / Search the folder |
 | ⌘/                  | Source Code Mode |
 | F8 / F9             | Focus / Typewriter mode |
 | ⌘B / ⌘I / ⌃⌘S       | Bold / Italic / Strikethrough |
@@ -328,11 +328,8 @@ with document chrome, menus, file handling, and validation built for macOS.
 
 ## Roadmap
 
-- Enable Developer-ID signed public artifacts once Apple renewal/certificates are active
-- Smart typography (curly quotes, dashes) and clickable task checkboxes
-- Editor display of pre-existing relative-path local images (paste/drop already inlines)
+- Smart typography (curly quotes, dashes)
 - Higher-contrast tables in the dark theme
-- Paginated PDF export and print
 
 See [docs/V1_ACCEPTANCE.md](docs/V1_ACCEPTANCE.md) for the current human-use
 readiness checklist and known non-goals.
