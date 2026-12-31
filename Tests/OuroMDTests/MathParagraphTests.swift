@@ -182,6 +182,8 @@ final class MathParagraphTests: XCTestCase {
         const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
         let node;
         while (!node && walk.nextNode()) { if (walk.currentNode.data.includes(words)) node = walk.currentNode; }
+        // A formula's source is hidden until the cursor is in it, and a cursor can't be put in hidden text.
+        node.parentElement.closest('.vditor-ir__node')?.classList.add('vditor-ir__node--expand');
         page.focus();
         getSelection().collapse(node, node.data.indexOf(words) + words.length);
         for (const letter of letters) { document.execCommand('insertText', false, letter); await pause(20); }
@@ -297,7 +299,11 @@ final class MathParagraphTests: XCTestCase {
             XCTAssertEqual(typed.formulas, formulas, text)
             // Lute puts an empty line between words and the table under them, and lines the table up.
             if text.hasPrefix("Words") { XCTAssertTrue(typed.saved.contains("$$x$$ d |"), typed.saved); continue }
-            XCTAssertEqual(typed.saved, "First1\n\n" + text)
+            // It also spaces out a list with an empty line in it, and indents the empty line in a footnote, formula or not.
+            let written = text
+                .replacingOccurrences(of: "1. a\n    - b\n\n    The", with: "1. a\n\n   - b\n\n   The")
+                .replacingOccurrences(of: "One.\n\n", with: "One.\n    \n")
+            XCTAssertEqual(typed.saved, "First1\n\n" + written)
         }
     }
 
