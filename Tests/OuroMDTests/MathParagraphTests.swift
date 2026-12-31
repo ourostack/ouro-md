@@ -409,9 +409,19 @@ final class MathParagraphTests: XCTestCase {
     }
 
     func testAFormulaStaysInItsItemWhenTheItemsNumberGetsLonger() async throws {
-        let typed = try await typing(["1"], after: "Last", in: "9. b\n9. a\n\n   > It is $$\n   > x\n   > $$ here.\n\nLast\n")
-        XCTAssertEqual(typed.saved.replacingOccurrences(of: "\n    >\n", with: "\n"),
-                       "9. b\n10. a\n\n    > It is $$\n    > x\n    > $$ here.\n\nLast1\n")
+        for (quote, line) in [("   > ", "   > "), ("   - > ", "  \t > ")] {
+            let typed = try await typing(["1"], after: "Last", in: "9. b\n9. a\n\n\(quote)It is $$\n\(line)x\n\(line)$$ here.\n\nLast\n")
+            XCTAssertTrue(typed.saved.contains("\n10. a\n"), typed.saved)
+            let reopened = try await typing(["2"], after: "Last1", in: typed.saved)
+            XCTAssertEqual(reopened.formulas, ["\nx\n"], typed.saved)
+        }
+    }
+
+    func testTheSpaceBetweenAFormulaLinesQuoteSignsIsKept() async throws {
+        for signs in [">    > ", ">\t> "] {
+            let typed = try await typing(["1"], after: "Last", in: ">> It is $$\n\(signs)x\n$$ here.\n\nLast\n")
+            XCTAssertTrue(typed.saved.hasPrefix(">> It is $$\n\(signs)x\n$$ here.\n"), typed.saved)
+        }
     }
 
     func testAnUnclosedTagAboveAFormulaDoesNotStopTheFileFromOpening() async throws {

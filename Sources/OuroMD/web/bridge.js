@@ -1988,10 +1988,15 @@
     // Otherwise the line gets `lead`.
     var leadFor = function (kept, lead) {
       kept = kept.replace(/q/g, ">").replace(/s/g, " ").replace(/t/g, "\t");
-      var quotes = kept.split(">"), around = lead.split(">");
-      var fits = quotes.length <= around.length && quotes.slice(0, -1).every(function (before, i) {
-        var width = before.replace(/\t/g, "    ").length, least = around[i].length;
-        return (width >= least || least < 2) && width < least + 4;
+      var around = lead.split(">"), column = 0;
+      var fits = kept.split(">").every(function (before, i, quotes) {
+        if (i === quotes.length - 1) { return i < around.length; }
+        // A tab goes on to the next multiple of four, and one space after a quote's sign belongs to that sign.
+        var from = column, own = i ? 1 : 0;
+        before.split("").forEach(function (space) { column += space === "\t" ? 4 - column % 4 : 1; });
+        var indent = Math.max(0, column - from - own), item = Math.max(0, (around[i] || "").length - own);
+        column += 1;
+        return indent >= item && indent < item + 4;
       });
       return fits ? kept : lead;
     };
