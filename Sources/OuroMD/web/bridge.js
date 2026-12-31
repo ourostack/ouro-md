@@ -377,6 +377,18 @@
     };
   }
 
+  // After undo or redo, the space in front of the caret may not be the one that was typed.
+  function forgetTypedSpacesOnUndo() {
+    var undo = vditor.vditor.undo;
+    ["undo", "redo"].forEach(function (way) {
+      var step = undo[way];
+      undo[way] = function () {
+        plainSpaces = 0;
+        return step.apply(undo, arguments);
+      };
+    });
+  }
+
   // A paste, and anything else Vditor puts in the page itself, sends no input event. In the normal view Vditor sets a
   // timer to report every edit, so count the edit when the timer is set. Its setValue sets the timer too, and reports
   // nothing. (Source mode reports at once.)
@@ -2606,6 +2618,7 @@
         installWritingToolsGuard();
         countEditsVditorMakes();
         keepSelectionAtFirstKey();
+        forgetTypedSpacesOnUndo();
         installPasteHighlight();
         changeMarks.update();
         postCount(state.value);

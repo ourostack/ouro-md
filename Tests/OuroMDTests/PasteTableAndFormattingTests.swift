@@ -730,6 +730,17 @@ final class PasteTableAndFormattingTests: XCTestCase {
         _ = try await paste("a ", in: inCell("1"), at: "1", after: 1)
         let twice = try await pasteAtCaret(" b")
         XCTAssertTrue(twice.contains("| Swift | 1a  b "), twice.debugDescription)
+        for undone in [false, true] {
+            _ = try await paste("x ", in: inCell("10\u{a0}kg"), at: "10\u{a0}kg", after: 3)
+            if undone {
+                // Vditor adds an undo step some time after an edit.
+                try await Task.sleep(for: .seconds(1))
+                let before = try await web.evaluateJavaScript("window.ouro.undo(); window.ouro.getValue()") as? String
+                XCTAssertTrue(before?.contains("| 10\u{a0}kg |") == true, before.debugDescription)
+            }
+            let saved = try await pasteAtCaret("y")
+            XCTAssertTrue(saved.contains("| Swift | 10\u{a0}\(undone ? "" : "x ")ykg |"), saved.debugDescription)
+        }
     }
 
     private func pasteAtCaret(_ text: String) async throws -> String {
