@@ -42,7 +42,7 @@ def problems(name, text):
 
 
 def queue_problems(text):
-    """The queue waits hours for a build whose CI never starts, and scripts/merge-queue.py starts one by hand if it must."""
+    """The queue waits hours for a build whose CI never starts, and scripts/merge-queue.py runs CI on main by hand."""
     on = re.split(r"^jobs:", text, maxsplit=1, flags=re.MULTILINE)[0]
     return [f"ci.yml: the merge queue needs the trigger `{trigger}:`." for trigger in ("merge_group", "workflow_dispatch")
             if not re.search(rf"^  {trigger}:", on, re.MULTILINE)]

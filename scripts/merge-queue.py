@@ -37,7 +37,8 @@ BLAME = 3
 SETTLED = 5 * 60
 # Once a job has failed on main twice running, how long until it's tried there again: twice as long each time, up to the most.
 AGAIN_ON_MAIN, MOST = 60 * 60, 4 * 60 * 60
-# GitHub starts a build's run within half a minute. One that has none after this long is given one.
+# GitHub starts a build's run within half a minute. One that has none after this long leaves the
+# queue and goes back in, which makes a new build. (GitHub doesn't count a run started by hand for the queue.)
 LOST = 90
 # GitHub refuses to put a pull request back for passing reasons too, so its author only hears of it after this long.
 REFUSED = 2 * 60 * 60
@@ -58,12 +59,14 @@ def control(results, going, now):
     return not going and (not failing or now - results[-1]["ended"] >= wait)
 
 
-def judge(failed, results, going, now):
-    """What a pull request needs that left the queue after failing one job: retry, control (run CI on main), blame, or None to
-    wait for main. failed: when each failure began and ended. results: that job on main, oldest first. going: it's running there."""
+def judge(failed, results, going, now, fix=False):
+    """What a pull request needs that left the queue after failing one job: retry, control (run CI on main), blame, unfixed, or
+    None to wait for main. fix: it says it repairs main, so it can't wait for that. failed: when each failure began and ended. results: that job on main, oldest first. going: it's running there."""
     good = not results or results[-1]["ok"]
-    if len(failed) < TRIES and good:
+    if len(failed) < TRIES:
         return "retry"
+    if fix and not good:
+        return "retry" if len(failed) < BLAME else "unfixed"
     if not good or not results or results[-1]["began"] < failed[-1]["ended"]:
         return "control" if control(results, going, now) else None
 
@@ -93,9 +96,9 @@ def decide(builds, main_fails=False):
         if last["failures"] < TRIES:
             return "retry" if last["state"] == "failed" else "test", len(builds) - 1
         # Something else may be broken behind the fix, or ahead of it.
-        fix = max((i for i, b in enumerate(builds) if b["fix"]), default=None)
-        if fix is None or builds[fix]["failures"] >= TRIES:
-            return None if fix is None else decide(builds[:fix + 1])
+        fix = max((i for i, b in enumerate(builds) if b["fix"]), default=-1)
+        if fix <= good or builds[fix]["failures"] >= TRIES:
+            return None if fix <= good else decide(builds[:fix + 1])
         return "retry" if builds[fix]["state"] == "failed" else "test", fix
     ahead, behind = range(good + 1, bad), builds[bad + 1:]
     if any(builds[i]["state"] == "going" for i in ahead):
@@ -124,7 +127,7 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "")
 QUEUE = """query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
   defaultBranchRef{target{... on Commit{history(first:50){nodes{oid}}}}}
   mergeQueue{entries(first:50){nodes{position headCommit{oid} pullRequest{id number labels(first:20){nodes{name}}}}}}
-  pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{id number isDraft isInMergeQueue headRefOid
+  pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{id number isDraft isInMergeQueue headRefOid labels(first:20){nodes{name}}
     comments(last:30){nodes{createdAt body author{login __typename}}}
     timelineItems(last:30,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{
       __typename ... on RemovedFromMergeQueueEvent{createdAt reason actor{login} beforeCommit{oid}}}}}}}}"""
@@ -212,6 +215,9 @@ NOTES = {
     "failed": """This left the merge queue because its checks fail there. {job} failed {failures} with this change in, and passed on `main` before and after: [the last failed run]({url}) shows what broke.
 
 They may pass on this branch and fail only together with what merged since, so bring the branch up to date with `main`, then fix it. """ + AGAIN,
+    "unfixed": """This has the label `fixes-the-queue`, but {job} still fails on `main`, and it failed {failures} in the merge queue with this change in: [the last failed run]({url}) shows what's still broken.
+
+Fix that here too. """ + AGAIN,
     "merge_conflict": """This left the merge queue because it conflicts with `main` or with a change ahead of it. The queue replays each commit by itself, so a branch can conflict here and still merge cleanly.
 
 Bring the branch up to date with `main` and make it one commit: `git fetch origin && git merge origin/main && git reset --soft origin/main && git commit`, then push it with `--force-with-lease`. """ + AGAIN,
@@ -294,11 +300,6 @@ def look(dry_run, lost):
         newest.setdefault(run["head_sha"], run)
 
     @functools.cache
-    def run_of(commit):
-        # One that this started has another event.
-        return newest.get(commit) or next(iter(api(f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?head_sha={commit}")["workflow_runs"]), None)
-
-    @functools.cache
     def jobs_on_main():
         return [j for r in main_runs + [r for r in runs if r["head_sha"] in landed] for j in jobs_of(r)]
 
@@ -311,6 +312,9 @@ def look(dry_run, lost):
         # A run that was only just asked for has no jobs yet.
         started = any(r["status"] != "completed" and not jobs_of(r) for r in main_runs)
         return sorted(done, key=lambda r: r["began"]), started or any(j["status"] != "completed" for j in here)
+
+    def fixes(pull):
+        return any(label["name"] == FIX for label in pull["labels"]["nodes"])
 
     asked = False
 
@@ -325,11 +329,11 @@ def look(dry_run, lost):
         if not entry["headCommit"]:
             continue
         pull, commit = entry["pullRequest"], entry["headCommit"]["oid"]
-        run = run_of(commit)
+        run = newest.get(commit)
         failed = failed_tries(run)
         builds.append({"number": pull["number"], "id": pull["id"], "commit": commit, "run": run, "state": state(run, failed),
                        "failures": len(failed), "jobs": failed[-1]["jobs"] if failed else [],
-                       "fix": any(label["name"] == FIX for label in pull["labels"]["nodes"])})
+                       "fix": fixes(pull)})
         print(f"#{pull['number']} {commit[:9]} {builds[-1]['state']}, {times(len(failed))} failed")
     for run in left_over(runs, builds, landed, now):
         do(f"stopping {run['html_url']}: its build left the queue", "api", "-X", "POST", f"repos/{REPO}/actions/runs/{run['id']}/cancel")
@@ -343,23 +347,20 @@ def look(dry_run, lost):
     todo = decide(builds, bool(broken))
     if todo:
         action, b = todo[0], builds[todo[1]]
-        if action == "remove":
-            entry = graphql(QUEUED, id=b["id"])["node"]["mergeQueueEntry"]
-            if entry and entry["headCommit"] and entry["headCommit"]["oid"] == b["commit"]:
-                wait = LOST
-                do(f"removing #{b['number']}", "api", "graphql", "-f", f"id={b['id']}",
-                   "-f", "query=mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}")
-        elif b["run"]:
-            do(f"{action} #{b['number']}", "api", "-X", "POST",
-               f"repos/{REPO}/actions/runs/{b['run']['id']}/{'rerun-failed-jobs' if action == 'retry' else 'rerun'}")
-        elif b["commit"] in lost:
-            ref = next((r["ref"] for r in api(f"repos/{REPO}/git/matching-refs/heads/gh-readonly-queue/") if r["object"]["sha"] == b["commit"]), None)
-            if ref:
-                do(f"giving #{b['number']} the run it never got", "workflow", "run", WORKFLOW, "--ref", ref.removeprefix("refs/heads/"), "--repo", REPO)
-        else:
+        lost_run = action != "remove" and not b["run"]
+        if lost_run and b["commit"] not in lost:
             print(f"#{b['number']} has no run yet.")
             wait = LOST
             no_run.add(b["commit"])
+        elif lost_run or action == "remove":
+            entry = graphql(QUEUED, id=b["id"])["node"]["mergeQueueEntry"]
+            if entry and entry["headCommit"] and entry["headCommit"]["oid"] == b["commit"]:
+                wait = LOST
+                do(f"removing #{b['number']}{', which never got a run' if lost_run else ''}", "api", "graphql", "-f", f"id={b['id']}",
+                   "-f", "query=mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}")
+        else:
+            do(f"{action} #{b['number']}", "api", "-X", "POST",
+               f"repos/{REPO}/actions/runs/{b['run']['id']}/{'rerun-failed-jobs' if action == 'retry' else 'rerun'}")
 
     # The ones that left: put back what may not be at fault, and tell the rest why they left, once.
     for pull in found["pullRequests"]["nodes"]:
@@ -367,7 +368,7 @@ def look(dry_run, lost):
         gone, out = removals(pull)
         if not out or pull["isDraft"]:
             continue
-        failed = sorted((t for sha in dict.fromkeys(r["beforeCommit"]["oid"] for r in gone if r["beforeCommit"]) for t in failed_tries(run_of(sha))),
+        failed = sorted((t for sha in dict.fromkeys(r["beforeCommit"]["oid"] for r in gone if r["beforeCommit"]) for t in failed_tries(newest.get(sha))),
                         key=lambda t: t["began"])
         said, since, facts = why_left(gone, failed), seconds(gone[-1]["createdAt"]), {}
         if said == "judge":
@@ -375,13 +376,13 @@ def look(dry_run, lost):
             for job in failed[-1]["jobs"]:
                 mine = [t for t in failed if job in t["jobs"]]
                 results, going = on_main(job)
-                answers.setdefault(judge(mine, results, going, now), (job, mine))
+                answers.setdefault(judge(mine, results, going, now, fixes(pull)), (job, mine))
                 # It can go back since main first passed after it failed.
                 since = max([since] + [r["ended"] for r in results if r["ok"] and r["began"] >= mine[-1]["ended"]][:1])
-            said = next(a for a in ("blame", "control", None, "retry") if a in answers)
-            if said == "blame":
+            said = next(a for a in ("blame", "unfixed", "control", None, "retry") if a in answers)
+            if said in ("blame", "unfixed"):
                 job, mine = answers[said]
-                said, facts = "failed", {"job": job, "failures": times(len(mine)), "url": mine[-1]["url"]}
+                said, facts = "failed" if said == "blame" else said, {"job": job, "failures": times(len(mine)), "url": mine[-1]["url"]}
 
         def tell(kind, number=number, head=pull["headRefOid"], **facts):
             do(f"telling #{number} why it left", "pr", "comment", str(number), "--repo", REPO, "--body", note(number, head, kind, **facts))
@@ -429,7 +430,7 @@ def selftest():
         if (got := decide(queue(text), True)) != want:
             wrong.append(f"{text!r} with main failing: got {got}, want {want}")
     for text, fix, want in [("..F", 1, ("test", 1)), (".fF", 1, ("retry", 1)), ("g.F", 1, None), (".FF", 1, ("test", 0)), ("FFF", 1, ("remove", 0)),
-                            ("..F", 2, ("test", 0)), ("FF", 0, ("remove", 0))]:
+                            ("..F", 2, ("test", 0)), (".pF", 1, None), (".pF", 0, None), (".p.F", 2, ("test", 2)), ("FF", 0, ("remove", 0))]:
         builds = queue(text)
         builds[fix]["fix"] = True
         if (got := decide(builds, True)) != want:
@@ -444,7 +445,7 @@ def selftest():
     for what, failed, results, going, want in [
         ("one failure, with nothing said about main", [90], [], False, "retry"),
         ("one failure, main fine", [90], [80], False, "retry"),
-        ("one failure, main failing", [90], [80, -85], False, "control"),
+        ("one failure, main failing", [90], [80, -85], False, "retry"),
         ("two, main not heard since", [80, 84], [70], False, "control"),
         ("two, main not heard since but running", [80, 84], [70], True, None),
         ("two, and main has passed since", [80, 84], [70, 90], False, "retry"),
@@ -454,12 +455,16 @@ def selftest():
         ("one by chance after main was broken", [60, 64, 90], [50, -68, 75, 94], False, "retry"),
         ("the same, with main broken before they failed", [60, 64, 90], [-55, 75, 94], False, "retry"),
         ("an outage that main's run waited out", [60, 64], [50, 70], False, "retry"),
+        ("two, main failing", [86, 90], [80, -85], False, "control"),
         ("an outage now, after one failure by chance", [60, 90], [50, 70, -94], False, "control"),
         ("main failed twice just now", [60, 64], [50, -80, -95], False, None),
         ("main failed twice an hour ago", [60, 64], [50, -70, -80], False, "control"),
     ]:
         if (got := judge(at(*failed), at(*results), going, now)) != want:
             wrong.append(f"{what}: got {got}, want {want}")
+    for failed, results, want in [([60, 64], [50, -70], "retry"), ([60, 64, 68], [50, -80], "unfixed"), ([60, 64, 68], [50, 80], "blame")]:
+        if (got := judge(at(*failed), at(*results), True, now, True)) != want:
+            wrong.append(f"a fix that failed at {failed}, main at {results}: got {got}, want {want}")
     if not control(at(*[-1] * 9), False, 5 * hour) or control(at(*[-1] * 9), False, 4 * hour):
         wrong.append("a main that keeps failing is tried again every four hours")
 
