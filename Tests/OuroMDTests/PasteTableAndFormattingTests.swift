@@ -645,6 +645,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
             XCTAssertTrue(bold.contains("| Swift | **10** x\u{a0}kg |"), bold.debugDescription)
             let first = try await paste(" x", html: html, in: "| 10\u{a0}kg | Green |\n| --- | --- |\n| a | b |", at: "10\u{a0}kg", after: 3)
             XCTAssertTrue(first.contains("| 10\u{a0} xkg | Green |"), first.debugDescription)
+            let lines = try await paste("one\ntwo", html: rich ? "<p>one</p><p>two</p>" : nil, in: inCell("10\u{a0}kg"), at: "10\u{a0}kg", after: 3)
+            XCTAssertTrue(lines.range(of: "| Swift | 10\u{a0}one(<br />)+twokg |", options: .regularExpression) != nil, lines.debugDescription)
             let part = try await paste(" x", html: html, in: inCell("10\u{a0}kg **net**"), at: "10\u{a0}kg", after: 3, selecting: 2)
             XCTAssertTrue(part.contains("| Swift | 10\u{a0} x **net** |"), part.debugDescription)
             for (cell, last, kept) in [("10\u{a0}kg **net**", "net", ""), ("10\u{a0}kg **net**", "ne", "**t**"), ("10\u{a0}kg [net](u)", "ne", "[t](u)")] {
@@ -683,13 +685,25 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    func testASpaceBesideAWrittenNonBreakingOneStaysInACell() async throws {
+        for cell in ["**Total: &nbsp;**", "*a &nbsp;*", "~~a &nbsp;~~", "k &nbsp;**b**"] {
+            let saved = try await paste("x", in: inCell(cell), at: "First", after: 5)
+            XCTAssertTrue(saved.contains("| Swift | \(cell) |"), saved.debugDescription)
+            let printed = try await shown(inCell(cell))["html"]
+            XCTAssertTrue(printed?.contains(" &nbsp;") == true, "\(cell): \(printed.debugDescription)")
+        }
+    }
+
     func testASpaceTypedBeforeAPasteInACellIsAPlainOne() async throws {
-        for (text, expected) in [("x", "10 x"), (" x", "10  x")] {
+        for (text, expected) in [("x", "10 x"), (" x", "10  x"), ("one\ntwo", "10 one<br />two"), (" one\ntwo", "10  one<br />two")] {
             _ = try await paste("0", in: inCell("1"), at: "1", after: 1)
             try await type(" ")
             let saved = try await pasteAtCaret(text)
             XCTAssertTrue(saved.contains("| Swift | \(expected) "), text + ": " + saved.debugDescription)
         }
+        _ = try await paste("a ", in: inCell("1"), at: "1", after: 1)
+        let lines = try await pasteAtCaret("one\ntwo")
+        XCTAssertTrue(lines.contains("| Swift | 1a one<br />two "), lines.debugDescription)
         _ = try await paste("a ", in: inCell("1"), at: "1", after: 1)
         let twice = try await pasteAtCaret(" b")
         XCTAssertTrue(twice.contains("| Swift | 1a  b "), twice.debugDescription)
