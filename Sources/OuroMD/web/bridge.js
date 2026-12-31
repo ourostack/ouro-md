@@ -2824,7 +2824,13 @@
   // can't be undone. Source mode's plain text needs no reading, so dropInSource takes it.
   function pasteDrop(e, dt) {
     var side = editingSurface(), html = dt.getData("text/html"), text = dt.getData("text/plain"), source = state.mode === "sv";
-    var spot = document.caretRangeFromPoint(e.clientX, e.clientY);
+    var spot = document.caretRangeFromPoint(e.clientX, e.clientY), under = document.elementFromPoint(e.clientX, e.clientY);
+    // A block's drawing isn't in the file, so words dropped into it would be lost. Leave them where they came from.
+    if ([under, spot && spot.startContainer.parentElement].some(function (place) { return place && place.closest(".vditor-ir__preview"); })) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (!state.editable || dt.getData("application/editor") || !(html || (text && !source)) || !spot || !side.contains(spot.startContainer)) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();

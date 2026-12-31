@@ -822,4 +822,29 @@ final class PasteKeepsSpacesTests: XCTestCase {
             XCTAssertEqual(states, [wanted, "The first line, then more."])
         }
     }
+
+    /// A block's drawing isn't in the file, so words dropped into it were lost, along with the ones a drag had moved.
+    func testADropOnADrawnBlockChangesNothing() async throws {
+        let markdown = "The first line.\n\n```\nsome code\n```\n\nLast."
+        model.bridge?.setMarkdown(markdown + "\n")
+        let result = try await web.callAsyncJavaScript("""
+        const pause = ms => new Promise(done => setTimeout(done, ms)), read = () => window.__ouroEditor.getValue().trimEnd();
+        let drawn;
+        for (let i = 0; i < 100 && !(drawn = document.querySelector('.vditor-ir__preview code')); i++) await pause(20);
+        await pause(300);
+        const box = drawn.getBoundingClientRect(), seen = [];
+        for (const [html, own] of [['', false], ['<b>Boats</b>', false], ['', true]]) {
+          const data = new DataTransfer();
+          data.setData('text/plain', 'Boats');
+          if (html) data.setData('text/html', html);
+          if (own) data.setData('application/editor', '1');
+          const drop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data, clientX: box.left + 20, clientY: box.top + box.height / 2 });
+          drawn.dispatchEvent(drop);
+          await pause(300);
+          seen.push(drop.defaultPrevented ? read() : 'WebKit would drop it');
+        }
+        return seen;
+        """, arguments: [:], contentWorld: .page) as? [String]
+        XCTAssertEqual(result, [markdown, markdown, markdown])
+    }
 }
