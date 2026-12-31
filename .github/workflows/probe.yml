@@ -9,16 +9,13 @@ jobs:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - run: ./scripts/fetch-packages.sh
-      - name: Without the fix
-        continue-on-error: true
-        run: |
-          mkdir -p shots/before shots/after
-          git show 0796648:Sources/OuroMD/web/bridge.js > Sources/OuroMD/web/bridge.js
-          PROBE_SHOTS=$PWD/shots/before swift test --filter PasteTableAndFormattingTests 2>&1 | grep -E "error:|Test Case.*(failed|passed)|Executed" | cut -c1-900
       - name: With the fix
         run: |
-          git checkout Sources/OuroMD/web/bridge.js
-          PROBE_SHOTS=$PWD/shots/after swift test --filter 'PasteTableAndFormattingTests|NormalViewKeepsText|MathParagraph|SourceModeKeepsText' 2>&1 | grep -E "error:|Test Case.*failed|Executed" | cut -c1-900
+          mkdir -p shots/after
+          set -o pipefail
+          PROBE_SHOTS=$PWD/shots/after swift test --filter 'PasteTableAndFormattingTests|NormalViewKeepsText|MathParagraph|SourceModeKeepsText' > all.log 2>&1 && ok=0 || ok=1
+          grep -A14 -E "error:|Executed" all.log | cut -c1-900
+          exit $ok
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: shots }
