@@ -516,6 +516,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let code = try await paste("let x = 1\nlet y = 2", html: "<html><body>\n<p class=\"p1\"><b>let </b>x = 1</p>\n<p class=\"p1\"><b>let </b>y = 2</p></body></html>",
                                    in: "Thefirst line.", at: "first")
         XCTAssertTrue(code.contains("```\nlet x = 1\nlet y = 2\n```"), code)
+        let plain = try await paste("let x = 1\n    y = b_c * d", html: "<html><body>\n<p class=\"p1\">let x = 1</p>\n<p class=\"p1\">    y = b_c * d</p></body></html>",
+                                    in: "Thefirst line.", at: "first")
+        XCTAssertTrue(plain.contains("```\nlet x = 1\n    y = b_c * d\n```"), plain)
     }
 
     /// This used to expect the split row that ourostack/ouro-md#359 reports.

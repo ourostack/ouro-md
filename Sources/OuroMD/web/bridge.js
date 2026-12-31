@@ -3827,11 +3827,16 @@
 
   // Lute drops a line break at the edge of a piece of text, and the words on each side of it would join. So it becomes
   // one space, as on the page it came from, and none at either end of a line. Links and code don't start or end with it.
+  // Breaks between blocks stay, because Vditor knows some copied code by them.
   function keepPastedBreaks(body) {
     var line = [];
     var put = function (text, side) {
       var node = text, holder = null;
-      while (!node[side] && !node.parentNode.matches("body," + PASTED_BLOCKS)) {
+      var beside = function () {
+        for (var next = node[side]; next; next = next[side]) { if (next.nodeType !== 3 || next.data) { return true; } }
+        return false;
+      };
+      while (!beside() && !node.parentNode.matches("body," + PASTED_BLOCKS)) {
         node = node.parentNode;
         if (node.matches("a,code")) { holder = node; }
       }
@@ -3839,6 +3844,11 @@
       return !!holder;
     };
     var end = function () {
+      if (line.every(function (text) { return text.nodeType === 3 && !/[^ \t\n\r\f]/.test(text.data); })) {
+        line.forEach(function (text) { if (text.parentNode.closest("a")) { text.data = ""; } });
+        line = [];
+        return;
+      }
       var spaced = true, next = line.map(function () { return " "; });
       for (var at = line.length - 2; at >= 0; at--) {
         var after = line[at + 1];
@@ -3873,6 +3883,7 @@
       if (!node.matches("pre")) { Array.from(node.childNodes).forEach(visit); }
       if (block) { end(); }
     })(body);
+    body.normalize();
   }
 
   function pastedMarks(root) { return Array.from(root.querySelectorAll(PASTED_MARKS)); }
@@ -4056,6 +4067,8 @@
     if (!paste.changed) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
+    // HTML leaves out a line break right after <pre>, so code that starts with a blank line needs one more.
+    paste.body.querySelectorAll("pre").forEach(function (code) { if (/^\n/.test(code.textContent)) { code.prepend("\n"); } });
     var clean = new DataTransfer(), text = dt.getData("text/plain");
     // Without <body>, Vditor loses the line end some apps start with, which it knows copied code by.
     clean.setData("text/html", "<body>" + paste.body.innerHTML);
