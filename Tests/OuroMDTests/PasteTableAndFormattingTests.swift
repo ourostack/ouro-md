@@ -464,9 +464,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
         for (let i = 0; i < 100 && window.ouro.getValue().trim() !== '' && !last(page); i++) await new Promise(done => setTimeout(done, 20));
         const read = cell => {
           cell = cell.cloneNode(true);
-          cell.querySelectorAll('br').forEach(line => line.replaceWith('/'));
+          cell.querySelectorAll('br').forEach(line => line.replaceWith('<br>'));
           cell.querySelectorAll('.vditor-ir__marker, .vditor-ir__preview').forEach(mark => mark.remove());
-          const bold = Array.from(cell.querySelectorAll('strong,em')).map(word => word.localName + ':' + word.textContent);
+          const bold = Array.from(cell.querySelectorAll('strong,em,code')).map(word => word.localName + ':' + word.textContent);
           return cell.textContent.replace(/[\\u200b\\n]/g, '').replace(/\\u00a0/g, ' ').trim() + (bold.length ? ' <' + bold.join(',') + '>' : '');
         };
         const printed = document.createElement('template');
@@ -479,7 +479,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
     /// ourostack/ouro-md#514
     func testASpaceBesideAnythingInlineInATableCellIsSaved() async throws {
         for cell in ["k <b>y</b>", "k <i>y</i> z", "H <sub>2</sub> O", "k **y** z", "k `y` z", "k [y](https://e.com) z", "k $y$ z", "k $$y$$ z", #"k \* y"#, "k ~~y~~ z", "k\u{a0} <b>y</b>",
-                     "k [y](u \"t\") z", "k ![y](u \"t\") z", "k %EF%B7%95 [y](https://e.com/%EF%B7%95z) z"] {
+                     "k [y](u \"t\") z", "k ![y](u \"t\") z", "k %EF%B7%95 [y](https://e.com/%EF%B7%95z) z",
+                     #"literal ](u "a <b>y</b>")"#, #"k [y](u "t *q") <b>z</b>"#] {
             let elsewhere = try await paste("x", in: inCell(cell), at: "First", after: 5)
             XCTAssertTrue(elsewhere.hasPrefix("Firstx\n") && elsewhere.hasSuffix("| Swift | \(cell) |"), elsewhere)
             let inside = try await paste("Q", in: inCell(cell), at: String(cell.prefix(2)))
@@ -547,12 +548,21 @@ final class PasteTableAndFormattingTests: XCTestCase {
             XCTAssertNil(seen["html"]?.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{203b}\u{2003}")), "\(seen)")
         }
         for cell in ["see <b>x</b> y", "see `x` y", "see &amp; y"] {
-            let seen = try await shown(inCell(cell)), words = cell == "see &amp; y" ? "see & y" : "see x y"
+            let seen = try await shown(inCell(cell))
+            let words = ["see &amp; y": "see & y", "see `x` y": "see x y <code:x>"][cell] ?? "see x y"
             XCTAssertEqual(seen["page"]?.replacingOccurrences(of: " <strong:x>", with: ""), words)
             XCTAssertEqual(seen["printed"], words)
         }
         let pasted = try await paste("x", html: #"<table><tr><th>a</th></tr><tr><td>a \* b</td></tr></table>"#, in: "First.", at: "First.", after: 6)
         XCTAssertTrue(pasted.contains(#"| a \\\* b |"#), pasted)
+        let hard = try await paste("x", html: #"<table><tr><th>a</th></tr><tr><td>a&nbsp;\* b</td></tr></table>"#, in: "First.", at: "First.", after: 6)
+        XCTAssertTrue(hard.contains("| a\u{a0}\\\\\\* b |"), hard)
+    }
+
+    func testTheMarkForASpaceStaysWhereSomeoneWroteIt() async throws {
+        let text = "First\n\nk `data\u{fdd5}\u{2003}tail`"
+        let edited = try await paste("x", in: text, at: "First", after: 5)
+        XCTAssertEqual(edited, "Firstx" + text.dropFirst(5))
     }
 
     func testATitledLinkOrPictureInATableCellIsPrintedAsOne() async throws {
@@ -562,23 +572,30 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     /// ourostack/ouro-md#518
     func testABarPastedAfterABackslashKeepsBothAndTheirSpace() async throws {
-        for (cell, text, words) in [(#"C:\"#, "| q `a  b` ", #"C:\| q a  b "#), (#"C:\"#, " | q\nr", #"C:\ | q/r"#), (#"C:\"#, "| q", #"C:\| q"#), (#"`C:\`"#, "| q\nr", #"C:\| q r"#),
-                                    (#"C:\"#, " | q", #"C:\ | q"#), (#"`C:\`"#, "| q", #"C:\| q"#)] {
+        for (cell, text, words, code) in [(#"C:\"#, "| q `a  b` ", #"C:\| q a  b w"#, " <code:a  b>"), (#"C:\"#, "| q `a b` ", #"C:\| q a b w"#, " <code:a b>"),
+                                          (#"C:\"#, " | q\nr", #"C:\ | q<br>rw"#, ""), (#"C:\"#, "| q", #"C:\| qw"#, ""), (#"C:\"#, "| q/r", #"C:\| q/rw"#, ""),
+                                          (#"C:\"#, " | q", #"C:\ | qw"#, ""), (#"`C:\`"#, "| q\nr", #"C:\| q rw"#, #" <code:C:\| q rw>"#), (#"`C:\`"#, "| q", #"C:\| qw"#, #" <code:C:\| qw>"#)] {
             _ = try await paste(text, in: inCell(cell), at: #"C:\"#, after: 3)
             try await type("w")
-            // Vditor draws the cell again after typing.
-            try await Task.sleep(for: .seconds(1))
-            let first = try await saved().trimmingCharacters(in: .newlines)
-            XCTAssertEqual(first.components(separatedBy: "\n").count, 5, first)
-            let seen = try await shown(first)
-            let want = words + "w"
-            XCTAssertEqual(seen["page"], want, first)
-            XCTAssertEqual(seen["printed"], want, first)
-            let again = try await paste("x", in: first, at: "First", after: 5)
-            XCTAssertEqual(again, "Firstx" + first.dropFirst(5))
+            try await assertSavedCell(shows: words + code)
         }
-        let bar = try await paste(#"C:\"#, in: inCell(#"a \| z"#), at: "| z")
-        XCTAssertTrue(bar.hasSuffix(#"| Swift | a C:\\\| z |"#), bar)
+        for (text, words, code) in [(#"C:\"#, #"a C:\| z"#, ""), (#"`q  r` C:\"#, #"a q  r C:\| z"#, " <code:q  r>"), (#"`q r` C:\"#, #"a q r C:\| z"#, " <code:q r>")] {
+            _ = try await paste(text, in: inCell(#"a \| z"#), at: "| z")
+            try await assertSavedCell(shows: words + code)
+        }
+    }
+
+    /// Saves, opens what was saved, and saves that again after an edit elsewhere.
+    private func assertSavedCell(shows words: String, line: UInt = #line) async throws {
+        // Vditor draws the cell again after typing.
+        try await Task.sleep(for: .seconds(1))
+        let first = try await saved().trimmingCharacters(in: .newlines)
+        XCTAssertEqual(first.components(separatedBy: "\n").count, 5, first, line: line)
+        let seen = try await shown(first)
+        XCTAssertEqual(seen["page"], words, first, line: line)
+        XCTAssertEqual(seen["printed"], words, first, line: line)
+        let again = try await paste("x", in: first, at: "First", after: 5)
+        XCTAssertEqual(again, "Firstx" + first.dropFirst(5), line: line)
     }
 
     private func type(_ text: String) async throws {
