@@ -96,97 +96,92 @@ final class TypingCountsAtOnceTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Last."))
     }
 
-    func testUnprotectedLutePreviewShowsWhyIframeSwallowsParagraphs() async throws {
-        let result = try await web.callAsyncJavaScript("""
-        const markdown = 'Top line\\n\\n<iframe src="about:blank" />\\n\\nMiddle words\\n\\nLast\\n';
-        const lute = window.Lute.New(), html = lute.Md2VditorIRDOM(markdown);
-        const page = document.createElement('template');
-        page.innerHTML = html;
-        return { generatedParagraph: html.includes('<p data-block="0">Middle words</p>'),
-                 parsedParagraph: [...page.content.children].some(node => node.tagName === 'P' && node.textContent === 'Middle words'),
-                 written: lute.VditorIRDOM2Md(page.innerHTML) };
-        """, arguments: [:], contentWorld: .page) as? [String: Any]
-        let state = try XCTUnwrap(result)
-        XCTAssertEqual(state["generatedParagraph"] as? Bool, true)
-        XCTAssertEqual(state["parsedParagraph"] as? Bool, false)
-        XCTAssertEqual(state["written"] as? String, "Top line\n\n<iframe src=\"about:blank\" />\n")
-    }
-
-    func testOpeningAndSavingFileWithSelfClosedIframeKeepsAllParagraphs() async throws {
-        let original = "Top line\n\n<iframe src=\"about:blank\" />\n\nMiddle words\n\nLast\n"
-        try original.write(to: file, atomically: true, encoding: .utf8)
-        XCTAssertTrue(model.loadInitialFile(file.path))
-        for _ in 0..<200 where try await text().contains("Middle words") == false {
-            try await Task.sleep(for: .milliseconds(50))
+    /// The example in ourostack/ouro-md#541: open it, type a word, save, and compare the file.
+    func testSavingAFileWithASelfClosedTagKeepsEverythingBelowIt() async throws {
+        for tag in ["<iframe src=\"about:blank\" />", "<textarea />", "<title />"] {
+            let original = "Top line\n\n\(tag)\n\nMiddle words\n\nLast\n"
+            try original.write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertTrue(model.loadInitialFile(file.path))
+            for _ in 0..<200 where try await text().contains("Top line") == false || text().contains(tag) == false {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let shown = try await web.callAsyncJavaScript(
+                "return [...document.querySelectorAll('.vditor-ir .vditor-reset > p')].map(p => p.innerText.trim())",
+                arguments: [:], contentWorld: .page) as? [String]
+            XCTAssertEqual(shown, ["Top line", "Middle words", "Last"], tag)
+            try await type(" edited")
+            model.save()
+            try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
+                           original.replacingOccurrences(of: "Top line", with: "Top line edited"), tag)
         }
-        let page = try await text()
-        XCTAssertTrue(page.contains("Middle words"), page)
-        XCTAssertTrue(page.contains("Last"), page)
-        try await type(" edited")
-        model.save()
-        try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
-                       original.replacingOccurrences(of: "Top line", with: "Top line edited"))
     }
 
-    func testUnclosedRawHTMLKeepsFollowingParagraphsWhenEditedAndSaved() async throws {
-        let tags = ["iframe", "textarea", "title", "script", "style", "xmp", "noscript",
-                    "noembed", "noframes", "plaintext"]
+    /// `original` in the page, with " edited" typed after `words`: the Markdown that comes back, the words that show,
+    /// and whether a script in it ran.
+    private func edit(_ original: String, after words: String) async throws -> (markdown: String, shown: String, ran: Bool) {
+        let result = try await web.callAsyncJavaScript("""
+        window.rawHTMLRan = false;
+        window.ouro.setValue(original);
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const shown = page.innerText;
+        const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+        while (walk.nextNode() && !walk.currentNode.data.includes(words)) {}
+        const line = walk.currentNode, end = line.data.indexOf(words) + words.length;
+        if (!line.data.includes(words)) return { markdown: 'not on the page: ' + words, shown, ran: window.rawHTMLRan };
+        page.focus();
+        getSelection().collapse(line, end);
+        document.execCommand('insertText', false, ' edited');
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return { markdown: window.__ouroEditor.getValue(), shown, ran: window.rawHTMLRan };
+        """, arguments: ["original": original, "words": words], contentWorld: .page) as? [String: Any]
+        let state = try XCTUnwrap(result)
+        return (state["markdown"] as? String ?? "", state["shown"] as? String ?? "", state["ran"] as? Bool ?? true)
+    }
+
+    func testHTMLLeftOpenKeepsTheTextBelowIt() async throws {
+        let tags = ["iframe", "textarea", "title", "script", "style", "xmp", "noscript", "noembed", "noframes", "plaintext",
+                    "select", "template", "table", "small", "a"]
         for tag in tags {
-            for ending in [">", " />"] {
-                for inline in [false, true] {
-                    let element = "<\(tag) data-example=\"&amp;\"\(ending)"
-                    let line = inline ? "Before \(element) after" : element
+            for element in ["<\(tag) data-example=\"&amp;\">", "<\(tag) data-example=\"&amp;\" />"] {
+                for line in [element, "Before \(element) after", "> \(element)\n>\n> Quoted", "<div>\n\(element)\n</div>"] {
                     let original = "Top line\n\n\(line)\n\nMiddle words\n\nLast\n"
-                    model.bridge?.setMarkdown(original)
-                    let result = try await web.callAsyncJavaScript("""
-                    const page = document.querySelector('.vditor-ir .vditor-reset');
-                    const paragraphs = [...page.querySelectorAll(':scope > p')];
-                    const middle = paragraphs.find(p => p.textContent === 'Middle words');
-                    const last = paragraphs.find(p => p.textContent === 'Last');
-                    if (!middle || !last) return false;
-                    page.focus();
-                    const node = middle.firstChild;
-                    getSelection().collapse(node, node.length);
-                    document.execCommand('insertText', false, ' edited');
-                    return true;
-                    """, arguments: [:], contentWorld: .page) as? Bool ?? false
-                    XCTAssertTrue(result, "\(tag) \(ending), inline: \(inline)")
-                    guard result else { continue }
-                    model.save()
-                    try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
-                    XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
-                                   original.replacingOccurrences(of: "Middle words", with: "Middle words edited"),
-                                   "\(tag) \(ending), inline: \(inline)")
+                    let result = try await edit(original, after: "Middle words")
+                    XCTAssertEqual(result.markdown, original.replacingOccurrences(of: "Middle words", with: "Middle words edited"))
+                    XCTAssertTrue(result.shown.contains("Middle words") && result.shown.contains("Last"), "\(line): \(result.shown)")
                 }
             }
         }
     }
 
-    func testRawHTMLProtectionDoesNotExecuteScriptsOrChangeCode() async throws {
+    func testTypingInATagLeftOpenKeepsTheTextBelowIt() async throws {
+        for tag in ["<iframe data-example", "<textarea data-example", "<title data-example", "<select data-example"] {
+            let original = "Top line\n\n\(tag) />\n\nMiddle words\n\nLast\n"
+            let result = try await edit(original, after: "data-example")
+            XCTAssertEqual(result.markdown, original.replacingOccurrences(of: "data-example", with: "data-example edited"))
+        }
+    }
+
+    func testOtherPlacesATagIsWrittenKeepTheTextBelowIt() async throws {
         let examples = [
-            "```html\n<iframe />\n```\n\nLast\n",
-            "`<textarea />` and text\n\nLast\n",
-            "<iframe>\n\nMiddle words\n\nLast\n\n`</iframe>`\n",
-            "<iframe title=Don't>\n\nMiddle words\n\nLast\n",
-            "<iframe data-example=\"a > b\" />\n\nMiddle words\n\nLast\n",
+            "[a](b \"<title>\")\n\nMiddle words\n\nLast\n",
+            "```<iframe>\ncode\n```\n\nMiddle words\n\nLast\n",
+            "# Heading {#<iframe>}\n\nMiddle words\n\nLast\n",
+            "```html\n<iframe />\n<textarea />\n```\n\nMiddle words `<textarea />`\n\nLast\n",
+            "> <!-- never closed\n\nMiddle words\n\nLast\n",
+            "<table>\n<tr><td>\n\nMiddle words\n\n</td></tr>\n</table>\n\nLast\n",
+            "<style>\n  a {\n    b: c;\n  }\n\n  * { d: e }\n</style>\n\nMiddle words\n\nLast\n",
+            "Middle words\n\nLast\n\n<style>\n  a {\n    b: c;\n  }\n\n  * { d: e }\n",
+            "<div>&lt;b&gt; &nbsp; &amp;amp;</div>\n\nMiddle words\n\nLast\n",
             "<script><!--<script></script>\n\nMiddle words\n\nLast\n",
-            "<script>window.__rawHTMLRan = true</script>\n\nLast\n",
-            "<script />\n\nwindow.__rawHTMLRan = true\n\nLast\n"
+            "<script>window.rawHTMLRan = true</script>\n\nMiddle words\n\nLast\n",
+            "<script />\n\nwindow.rawHTMLRan = true\n\nMiddle words\n\nLast\n"
         ]
         for original in examples {
-            let result = try await web.callAsyncJavaScript("""
-            window.__rawHTMLRan = false;
-            window.ouro.setValue(original);
-            await new Promise(resolve => setTimeout(resolve, 100));
-            const page = document.querySelector('.vditor-ir .vditor-reset');
-            return { markdown: window.__ouroEditor.getValue(), text: page.textContent,
-                     ran: window.__rawHTMLRan };
-            """, arguments: ["original": original], contentWorld: .page) as? [String: Any]
-            let state = try XCTUnwrap(result)
-            XCTAssertEqual(state["markdown"] as? String, original)
-            XCTAssertTrue((state["text"] as? String ?? "").contains("Last"))
-            XCTAssertEqual(state["ran"] as? Bool, false)
+            let result = try await edit(original, after: "Middle words")
+            XCTAssertEqual(result.markdown, original.replacingOccurrences(of: "Middle words", with: "Middle words edited"))
+            XCTAssertTrue(result.shown.contains("Middle words") && result.shown.contains("Last"), "\(original): \(result.shown)")
+            XCTAssertFalse(result.ran, original)
         }
     }
 
