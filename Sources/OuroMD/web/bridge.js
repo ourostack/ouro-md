@@ -3883,6 +3883,7 @@
       if (!node.matches("pre")) { Array.from(node.childNodes).forEach(visit); }
       if (block) { end(); }
     })(body);
+    body.normalize();
   }
 
   function pastedMarks(root) { return Array.from(root.querySelectorAll(PASTED_MARKS)); }
@@ -4066,6 +4067,8 @@
     if (!paste.changed) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
+    // HTML leaves out a line break right after <pre>, so code that starts with a blank line needs one more.
+    paste.body.querySelectorAll("pre").forEach(function (code) { if (/^\n/.test(code.textContent)) { code.prepend("\n"); } });
     var clean = new DataTransfer(), text = dt.getData("text/plain");
     // Without <body>, Vditor loses the line end some apps start with, which it knows copied code by.
     clean.setData("text/html", "<body>" + paste.body.innerHTML);
