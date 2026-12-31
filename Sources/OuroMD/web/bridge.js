@@ -1856,8 +1856,77 @@
     var colour = engine.SpinVditorSVDOM;
     engine.SpinVditorSVDOM = function (text) {
       if (drawWithoutCursor) { text = text.replace(SOURCE_CURSOR, ""); }
-      return withSourceText(text, colour.call(this, text));
+      // Lute would take a cursor at the far left as text that ends the list, and close the code there.
+      var indent = codeIndentAtCursor(text), shown = indent ? text.replace(/^[ \t]*\u2038[ \t]*$/m, indent + SOURCE_CURSOR) : text;
+      return withSourceText(text, colour.call(this, shown));
     };
+  }
+
+  // Typing or pasting at the far left of an empty line in a list's code goes in at the code's indent, or it would end the
+  // list. `typed` is what the caret already follows.
+  function indentListCode(typed) {
+    var side = state.mode === "sv" && document.querySelector("#editor .vditor-sv"), selection = window.getSelection();
+    if (!side || !selection.isCollapsed || !side.contains(selection.anchorNode)) { return; }
+    var node = selection.anchorNode, at = selection.anchorOffset, range = document.createRange();
+    range.setStart(side, 0);
+    range.setEnd(node, at);
+    var before = range.toString(), line = before.slice(before.lastIndexOf("\n") + 1);
+    if (line.trim() !== typed.trim() || line.slice(line.length - typed.length) !== typed) { return; }
+    var after = side.textContent.slice(before.length);
+    if (after.split("\n")[0].trim()) { return; }
+    before = before.slice(0, before.length - typed.length);
+    var indent = codeIndentAtCursor(before + SOURCE_CURSOR + after);
+    if (!indent || !isListCode(before.slice(0, before.lastIndexOf("\n") + 1) + indent, after)) { return; }
+    indent = indent.slice(line.length - typed.length);
+    if (node.nodeType === 3 && at >= typed.length) {
+      node.insertData(at - typed.length, indent);
+      selection.collapse(node, at + indent.length);
+    } else if (!typed) {
+      var space = document.createTextNode(indent);
+      range.collapse(false);
+      range.insertNode(space);
+      selection.collapse(space, indent.length);
+    }
+  }
+
+  // Whether words typed between these two would be in a list's code. A list or a fence can also be an HTML block's text,
+  // so ask Lute.
+  function isListCode(before, after) {
+    var word = "OuroTypedHere";
+    while ((before + after).indexOf(word) >= 0) { word += "x"; }
+    var html = vditor.vditor.lute.Md2HTML(before + word + after);
+    return Array.from(new DOMParser().parseFromString(html, "text/html").querySelectorAll("li pre > code, li .language-math"))
+      .some(function (code) { return code.textContent.indexOf(word) >= 0; });
+  }
+
+  // The indent of a list's code or math when the cursor is on an empty line in it, further left than the list's text.
+  function codeIndentAtCursor(text) {
+    var lines = text.split("\n"), at = lines.findIndex(function (line) { return line.indexOf(SOURCE_CURSOR) >= 0; });
+    if (at < 1 || !/^[ \t]*\u2038[ \t]*$/.test(lines[at])) { return ""; }
+    function columns(space) {
+      var wide = 0;
+      for (var c = 0; c < space.length; c++) { wide += space[c] === "\t" ? 4 - wide % 4 : 1; }
+      return wide;
+    }
+    var list = 0, fence = null, indent = "";
+    for (var i = 0; i < at; i++) {
+      var line = lines[i], words = line.trim(), space = /^[ \t]*/.exec(line)[0], start = columns(space);
+      if (!words) { continue; }
+      if (fence && start < list) { fence = null; list = 0; }
+      if (fence) {
+        if (words.indexOf(fence) === 0 && !words.split(fence[0]).join("")) { fence = null; }
+        continue;
+      }
+      var marker = /^(?:[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)+/.exec(line);
+      if (marker) { list = columns(marker[0]); } else if (start < list && !(lines[i - 1] || "").trim()) { list = start; }
+      var open = /^(`{3,}(?=[^`]*$)|~{3,}|\$\$$)/.exec(marker ? line.slice(marker[0].length).trim() : words);
+      if (open) {
+        fence = open[1];
+        indent = marker ? marker[0].replace(/[^ \t]/g, " ") : space;
+        list = Math.min(list, columns(indent));
+      }
+    }
+    return fence && columns(/^[ \t]*/.exec(lines[at])[0]) < list ? indent : "";
   }
 
   // In front of a list, quote or code block, the cursor's mark would stop Lute seeing what the line is.
@@ -1865,6 +1934,8 @@
 
   var SOURCE_CURSOR = "\u2038";   // Lute's mark for the cursor, which it returns as <wbr>
   var SOURCE_NEWLINE = '<span data-type="newline"><br /><span style="display: none">\n</span></span>';
+  // The same line end, but not one Vditor would split the text at.
+  var SOURCE_NEWLINE_KEPT = SOURCE_NEWLINE.replace('"newline"', '"newline" data-kept=""');
 
   function escapeSource(text) {
     return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(SOURCE_CURSOR, "<wbr>");
@@ -2022,25 +2093,50 @@
       }
       return { line: lines.length, piece: drawn.length };
     }
+    // Whether these blank lines go in as given, because Lute drew other ones.
+    function keepsBlanks(given, extra, closing, last, to) {
+      if (!given.length || closing) { return false; }
+      // At the end Lute's line ends are the ones Vditor counts on, so only lines of spaces are put right.
+      if (last) { return given.concat(extra.map(function (piece) { return piece.text; })).some(function (line) { return line; }); }
+      // Return in an open code block leaves an empty line beside the cursor that isn't the document's.
+      var isCursor = function (line) { return /^[ \t]*\u2038[ \t]*$/.test(line); };
+      if (open && from && (isCursor(lines[from - 1]) || (isCursor(lines[to]) && /^[\s>]*(?:`{3}|~{3}|\$\$)/.test(lines[from - 1])))) { return false; }
+      return given.length !== extra.length || given.some(function (line, i) { return line !== extra[i].text; });
+    }
     while (next < drawn.length || from < lines.length) {
       var match = nextMatch(), last = match.html === undefined;
       var given = lines.slice(from, match.line), extra = drawn.slice(next, match.piece);
       // Lute closes a code or math block that isn't closed yet.
       var closing = open && extra.filter(function (piece) { return /data-type="(?:code|math)-block-close-marker"/.test(piece.html) && !(mathClosed && piece.bare === "$$"); })[0];
       var other = extra.some(function (piece) { return !piece.blank && piece !== closing; });
+      // Vditor redraws one of its blocks at a time, so a list or its code mustn't be split where Lute's lines wouldn't be.
+      var splits = extra.some(function (piece, i) {
+        var after = drawn[next + i + 1];
+        return !piece.html && piece.before === SOURCE_NEWLINE && after && after.before === SOURCE_NEWLINE;
+      });
       if (other || given.some(function (line) { return !isBlank(line); })) {
         // Lute left some of these lines out or drew others, so they go in as they were given, blank ones too.
         if (closing && given.some(function (line) { return /^[\s>]*(?:`{3,}|~{3,}|\$\$)\s*$/.test(line.replace(SOURCE_CURSOR, "")); })) { closing = null; }
         if (last) { while (given.length && isBlank(given[given.length - 1])) { given.pop(); } }
         closeSpans(extra.filter(function (piece) { return piece !== closing; }));
-        given.forEach(function (line) { put(plainLine(line)); });
+        // Only a list's lines: code outside one that loses its opening line would be closed again if it stayed whole.
+        var whole = !splits && !last && /^[ \t]/.test(lines[match.line]);
+        given.forEach(function (line) { put(plainLine(line), whole ? SOURCE_NEWLINE_KEPT : ""); });
+        if (whole) { drawn[match.piece].before = SOURCE_NEWLINE_KEPT; }
         if (closing) { put(closing.html); }
         if (last) {
           for (var end = extra.length; end && extra[end - 1].blank; end--) { put(""); }
         }
+      } else if (keepsBlanks(given, extra, closing, last, match.line)) {
+        given.forEach(function (line, i) { put(plainLine(line), splits ? extra[i] && extra[i].before : SOURCE_NEWLINE_KEPT); });
+        if (!splits && !last) { drawn[match.piece].before = SOURCE_NEWLINE_KEPT; }
       } else {
-        // Vditor splits the text into blocks at blank lines, so those stay as Lute has them.
-        extra.forEach(function (piece) { if (piece.blank || piece === closing) { put(piece.html, piece.before); } });
+        extra.forEach(function (piece) {
+          // A list's spaces on a line of their own that the document doesn't have: the next redraw would take them for its own.
+          // So is the empty line it draws under a rule.
+          if (from && !given.length && piece.blank && (piece.text || /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(lines[from - 1]))) { return; }
+          if (piece.blank || piece === closing) { put(piece.html, piece.before); }
+        });
       }
       if (last) { break; }
       put(match.html, drawn[match.piece].before);
@@ -3092,6 +3188,15 @@
     el.addEventListener("input", guard, true);
     // After the guard, which stops the events it holds back from reaching these.
     el.addEventListener("input", keepLineEnds, true);
+    el.addEventListener("input", function (e) {
+      if (!e.isComposing && e.data && /^insert/.test(e.inputType)) { indentListCode(e.data); }
+    }, true);
+    el.addEventListener("compositionend", function (e) { if (e.data && !writingToolsActive) { indentListCode(e.data); } }, true);
+    el.addEventListener("paste", function (e) {
+      // Vditor leaves out a paste with no words in it.
+      var data = e.clipboardData;
+      if (data && !data.files.length && data.getData("text/plain").trim() && !writingToolsActive) { indentListCode(""); }
+    }, true);
     el.addEventListener("input", noteTyping, true);
     el.addEventListener("input", joinFormattingAtCaret, true);
   }
