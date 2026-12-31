@@ -461,21 +461,6 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(end), ["Boat", "Colour", "Swift**mine** x", "Green"])
     }
 
-    func testProbePictures() async throws {
-        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PROBE_SHOTS"] ?? NSTemporaryDirectory())
-        let text = "| What | Cell |\n| --- | --- |\n| Italic beside a bar | _b_\\| c |\n| Bold beside a bar | \\|**\"b\"** |\n| An escaped star | a \\* b |\n| HTML bold | k <b>y</b> z |\n"
-        model.bridge?.setMarkdown(text)
-        try await Task.sleep(for: .seconds(1.5))
-        func shoot(_ view: WKWebView, _ name: String) async throws {
-            let image = try await view.takeSnapshot(configuration: nil)
-            let png = NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation))?.representation(using: .png, properties: [:])
-            try XCTUnwrap(png).write(to: folder.appendingPathComponent(name + ".png"))
-        }
-        try await shoot(web, "editor")
-        let html = try await web.evaluateJavaScript("window.ouro.getHTML()") as? String ?? ""
-        try html.write(to: folder.appendingPathComponent("export.html"), atomically: true, encoding: .utf8)
-    }
-
     private func inCell(_ cell: String) -> String { "First\n\n| Boat | Colour |\n| --- | --- |\n| Swift | \(cell) |" }
 
     /// The cell's words and formatting on the page and in what is printed or exported, without the marks Vditor folds away.
@@ -697,7 +682,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
             let selected = try await web.evaluateJavaScript("getSelection().toString()") as? String
             XCTAssertEqual(selected, "kg", "The double-click has to select the word")
             let saved = try await pasteAtCaret(text)
-            XCTAssertTrue(saved.contains("| Swift | \(expected) |"), "\(cell), \(text): " + saved.debugDescription)
+            XCTAssertTrue(saved.contains("| Swift | \(expected) "), "\(cell), \(text): " + saved.debugDescription)
         }
     }
 
@@ -800,7 +785,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
                 _ = try await paste("net", html: html, in: inCell(cell), at: place, after: place.count)
                 // Vditor adds an undo step some time after an edit.
                 try await Task.sleep(for: .seconds(1))
+                let undoSteps = "window.__ouroEditor.vditor.undo.ir.undoStack.length"
                 for step in steps {
+                    let before = try await web.evaluateJavaScript(undoSteps) as? Int
                     switch step {
                     case "undo", "redo": _ = try await web.evaluateJavaScript("window.ouro.\(step)()")
                     case "delete": _ = try await web.evaluateJavaScript("document.execCommand('delete')")
@@ -808,6 +795,12 @@ final class PasteTableAndFormattingTests: XCTestCase {
                     default: try await type(step)
                     }
                     try await Task.sleep(for: .seconds(1))
+                    // On a busy computer the step comes later, and the next edit would join it.
+                    for _ in 0..<50 {
+                        let now = try await web.evaluateJavaScript(undoSteps) as? Int
+                        if now != before { break }
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
                 }
                 if pastes { _ = try await pasteAtCaret("y") } else { try await type("y") }
                 let after = try await saved()

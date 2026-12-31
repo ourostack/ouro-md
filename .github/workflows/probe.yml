@@ -13,7 +13,10 @@ jobs:
         run: |
           mkdir -p shots/after
           set -o pipefail
-          PROBE_SHOTS=$PWD/shots/after swift test --filter 'PasteTableAndFormattingTests|NormalViewKeepsText|MathParagraph|SourceModeKeepsText|Undo|Caret' > all.log 2>&1 && ok=0 || ok=1
+          ok=0
+          for n in 1 2 3 4; do
+            swift test --filter 'testATypedSpaceInACell|testPastingOver|testASpaceTypedBefore|testUndoGoes' >> all.log 2>&1 || ok=1
+          done
           grep -A14 -E "error:|Executed" all.log | cut -c1-900
           exit $ok
       - uses: actions/upload-artifact@v4
