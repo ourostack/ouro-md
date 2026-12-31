@@ -4201,8 +4201,10 @@
     side.selectNodeContents(line);
     side.setEnd(range.startContainer, range.startOffset);
     if (edges[1] && (source || side.toString().trim())) {
+      var at = range.startContainer, same = at.nodeType === 3 && at === range.endContainer;
+      var kept = same && [at.data.slice(0, range.startOffset), edges[1], at.data.slice(range.endOffset)];
       insertAtCursor(edges[1]);
-      breakableSpaces("", edges[1].length);
+      if (!kept || !plainAtCaret(kept)) { breakableSpaces(); }
     }
     if (edges[2]) {
       setTimeout(function () {
@@ -4229,18 +4231,27 @@
     return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
   }
 
+  // WebKit picks new kinds for every space beside the one it types, so this puts back the words around it as they were.
+  function plainAtCaret(kept) {
+    var sel = window.getSelection(), at = sel.anchorNode, words = kept.join(""), end = kept[0].length + kept[1].length;
+    var same = function (text) { return text.replace(/\u00a0/g, " "); };
+    if (!at || at.nodeType !== 3 || sel.anchorOffset !== end || same(at.data) !== same(words)) { return false; }
+    if (at.data !== words) {
+      at.data = words;
+      sel.collapse(at, end);
+    }
+    return true;
+  }
+
   // In a table cell WebKit types a non-breaking space beside formatted text or at the cell's end, which would stay in
-  // the file. This makes the ones in front of `typed`, the text just before the caret, plain, or only the last `count`:
-  // of several spaces typed together, WebKit makes every other one non-breaking.
+  // the file. This makes the ones in front of `typed`, the text just before the caret, plain, or only the last `count`.
   function breakableSpaces(typed, count) {
     var sel = window.getSelection(), at = sel.anchorNode, end = sel.anchorOffset, from = end - (typed || "").length;
-    if (!at || at.nodeType !== 3 || from < 0 || at.data.slice(from, end) !== (typed || "")) { return false; }
-    var before = at.data.slice(0, from), plain = before.replace(count ? /[ \u00a0]+$/ : /\u00a0+$/, function (s) {
+    if (!at || at.nodeType !== 3 || from < 0 || at.data.slice(from, end) !== (typed || "") || !/\u00a0+$/.test(at.data.slice(0, from))) { return false; }
+    at.data = at.data.slice(0, from).replace(/\u00a0+$/, function (s) {
       var kept = Math.max(0, s.length - (count || s.length));
       return s.slice(0, kept) + " ".repeat(s.length - kept);
-    });
-    if (plain === before) { return false; }
-    at.data = plain + at.data.slice(from);
+    }) + at.data.slice(from);
     sel.collapse(at, end);
     return true;
   }
