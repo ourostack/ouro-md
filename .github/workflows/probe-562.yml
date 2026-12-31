@@ -1,0 +1,22 @@
+name: Probe the line's height on a Mac
+on: { push: { branches: ['probe/562-line-height'] } }
+permissions: { contents: read }
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - run: ./scripts/fetch-packages.sh
+      - run: |
+          build() { swift build --build-tests > build.log 2>&1 || { grep -A5 'error:' build.log | head -40; exit 1; }; }
+          many() { for n in $(seq 1 $1); do swift test --skip-build --filter testSwitchingViewsKeeps > one.log 2>&1 && r=pass || r=FAIL; echo "-- $2 $n $r"; grep -E "PROBE|error:|Test Case.*(passed|failed)" one.log | cut -c1-1500 | sort -u; done; }
+          build
+          many 10 fixed-idle
+          busy=(); for c in $(seq 1 $(( $(sysctl -n hw.ncpu) * 2 ))); do (while :; do :; done) & busy+=($!); done
+          many 10 fixed-loaded
+          kill "${busy[@]}"
+          git show origin/main:Sources/OuroMD/web/bridge.js > Sources/OuroMD/web/bridge.js
+          build
+          many 4 without-the-fix

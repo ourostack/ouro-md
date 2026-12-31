@@ -675,12 +675,16 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             // Until after Vditor has split the text and the app has stopped putting the line back.
             let seen = try await tops(for: 2500, "return letterAt(getSelection().focusNode, getSelection().focusOffset);")
             for top in seen { XCTAssertEqual(top, start, accuracy: 15, "the line's height in the window: \(words)") }
+            let boxes = try await web.evaluateJavaScript("""
+            (() => { const w = document.createTreeWalker(window.__ouroEditor.vditor.ir.element, NodeFilter.SHOW_TEXT), out = []; while (w.nextNode()) { const n = w.currentNode, at = n.data.indexOf('second'); if (at < 1) { continue; } const r = document.createRange(); r.setStart(n, at); r.setEnd(n, at + 1); const b = r.getBoundingClientRect(); out.push([b.top, b.height, [...r.getClientRects()].map((c) => [c.left, c.top, c.width, c.height])]); } return JSON.stringify(out); })()
+            """) as? String ?? ""
             let after = try await web.callAsyncJavaScript(letterAt + """
             document.execCommand('insertText', false, 'X');
             const typed = getSelection(), lines = window.__ouroEditor.getValue().split('\\n');
             return [letterAt(typed.focusNode, typed.focusOffset - 1), lines.findIndex((line) => line.includes('X' + words))];
             """, arguments: ["words": words], contentWorld: .page) as? [Double]
             let found = try XCTUnwrap(after)
+            print("PROBE \(words) from \(start) seen \(seen) typed \(found) boxes \(boxes)")
             XCTAssertEqual(found[1], expected, "the line the cursor is in: \(words)")
             XCTAssertEqual(found[0], start, accuracy: 15, "the line's height once typed in: \(words)")
         }
