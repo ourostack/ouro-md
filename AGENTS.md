@@ -40,6 +40,7 @@
 - A pull request that changes only documents, agent notes or the few other files `scripts/needs-mac.py` lists uses no Mac in `ci.yml`: `Swift tests` runs its other checks on Linux, and the other three are skipped, which GitHub counts as passed. A new kind of file gets the full set until it's on that list.
 - The pull request `next-version.yml` opens changes only the version, so it runs `Swift tests` alone. A commit somebody else pushes to it runs all four.
 - Every push to `main` that changes `Sources/` runs the full window-chrome capture. A red `main` run is fixed by whoever merged the change that turned it red, before their next pull request; if that agent is gone, the next agent to open a pull request here owns it.
+- The capture also renders three old releases, to prove its test still catches their faults. It remembers a pass and renders them again only when the test, `run-hosted-native-proof.sh`, the workflow, Xcode or the Mac image changes. Their steps showing as skipped is normal.
 - Don't add a macOS job to every pull request when a step in an existing job will do: the organization shares five macOS slots, and each extra job waits for one.
 
 ## CI runners
