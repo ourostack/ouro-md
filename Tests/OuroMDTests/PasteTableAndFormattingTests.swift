@@ -682,12 +682,12 @@ final class PasteTableAndFormattingTests: XCTestCase {
             let selected = try await web.evaluateJavaScript("getSelection().toString()") as? String
             XCTAssertEqual(selected, "kg", "The double-click has to select the word")
             let saved = try await pasteAtCaret(text)
-            XCTAssertTrue(saved.contains("| Swift | \(expected) "), "\(cell), \(text): " + saved.debugDescription)
+            XCTAssertTrue(saved.range(of: "\\| Swift \\| \(expected) +\\|", options: .regularExpression) != nil, "\(cell), \(text): " + saved.debugDescription)
         }
     }
 
     func testPastingOverWordsInACellKeepsNonBreakingSpaces() async throws {
-        for (text, expected) in [(" \u{a0}x", "a \u{a0}x z"), ("x\u{a0} ", "a x\u{a0} z")] {
+        for (text, expected) in [(" \u{a0}x", "a \u{a0}x z"), ("x\u{a0} ", "a x\u{a0} z"), ("x\u{a0}\t ", "a x\u{a0} z")] {
             let saved = try await paste(text, in: inCell("a kg z"), at: "kg", selecting: 2)
             XCTAssertTrue(saved.contains("| Swift | \(expected) |"), saved.debugDescription)
         }
@@ -784,7 +784,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
                 let place = cell == "1" ? "1" : " 1"
                 _ = try await paste("net", html: html, in: inCell(cell), at: place, after: place.count)
                 // Vditor adds an undo step some time after an edit.
-                try await Task.sleep(for: .seconds(1))
+                try await Task.sleep(for: .seconds(2))
                 let undoSteps = "window.__ouroEditor.vditor.undo.ir.undoStack.length"
                 for step in steps {
                     let before = try await web.evaluateJavaScript(undoSteps) as? Int

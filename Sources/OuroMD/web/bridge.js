@@ -4337,8 +4337,8 @@
     if (!words) { return; }
     var front = words.front, back = words.back.reverse();
     // Vditor drops a pasted end space that comes next to a non-breaking one.
-    if (/\S/.test(front.join("")) && !/^ +\u00a0/.test(text)) { front = front.concat(/^ */.exec(text)[0].split("")); }
-    if (/\S/.test(back.join("")) && !/\u00a0 +$/.test(text)) { back = back.concat(/ *$/.exec(text)[0].split("")); }
+    if (/\S/.test(front.join("")) && !/^[^\S\u00a0]+\u00a0/.test(text)) { front = front.concat(/^ */.exec(text)[0].split("")); }
+    if (/\S/.test(back.join("")) && !/\u00a0[^\S\u00a0]+$/.test(text)) { back = back.concat(/ *$/.exec(text)[0].split("")); }
     var place = cellNumber(cell);
     setTimeout(function () {
       cell = caretCell();
