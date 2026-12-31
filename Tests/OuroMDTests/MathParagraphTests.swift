@@ -358,6 +358,8 @@ final class MathParagraphTests: XCTestCase {
         ("> It is $$x +\ny$$ and $$\n> x\n$$ here.", ["x +\ny", "\nx\n"]),
         ("- It is $$\nx\n  $$ and $$\ny\n$$ here.\n- $$z$$ too", ["\nx\n", "\ny\n", "z"]),
         ("- It is $$\nx\n$$ here.\n\n  $$\n  y\n  $$", ["\nx\n"]),
+        ("> - It is $$\nx\n$$ here.", ["\nx\n"]),
+        ("- a\n  > It is $$\nx\n$$ here.", ["\nx\n"]),
         ("- It is $$\n  x\n  $$ here.", ["\nx\n"]),
         ("> It is $$x +\n> $$ here.", ["x +\n"])
     ]
@@ -404,6 +406,21 @@ final class MathParagraphTests: XCTestCase {
             """, arguments: ["markdown": original, "item": item], contentWorld: .page) as? String
             XCTAssertEqual(try XCTUnwrap(found).replacingOccurrences(of: "* ", with: "- ").replacingOccurrences(of: "\n    >\n", with: "\n"), saved)
         }
+    }
+
+    func testAFormulaStaysInItsItemWhenTheItemsNumberGetsLonger() async throws {
+        let typed = try await typing(["1"], after: "Last", in: "9. b\n9. a\n\n   > It is $$\n   > x\n   > $$ here.\n\nLast\n")
+        XCTAssertEqual(typed.saved.replacingOccurrences(of: "\n    >\n", with: "\n"),
+                       "9. b\n10. a\n\n    > It is $$\n    > x\n    > $$ here.\n\nLast1\n")
+    }
+
+    func testAnUnclosedTagAboveAFormulaDoesNotStopTheFileFromOpening() async throws {
+        let shown = try await web.callAsyncJavaScript("""
+        window.ouro.setValue(markdown);
+        await new Promise(done => setTimeout(done, 300));
+        return document.querySelector('.vditor-ir .vditor-reset').textContent.includes('about:blank');
+        """, arguments: ["markdown": "<iframe src=\"about:blank\" />\n\nIt is $$\nx\n$$ here.\n"], contentWorld: .page) as? Bool
+        XCTAssertEqual(shown, true)
     }
 
     func testABlockUnderASentenceInAListOrAQuoteIsStillABlock() async throws {
