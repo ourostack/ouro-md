@@ -574,7 +574,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
             let hard = try await paste("x", html: "<table><tr><th>a</th></tr><tr><td>a\(spaces)\\* b</td></tr></table>", in: "First.", at: "First.", after: 6)
             XCTAssertTrue(hard.contains("| a\(kept)\\\\\\* b |"), hard)
         }
-        for (html, kept) in [("20\u{202f}<em>kg</em>", "20\u{202f}*kg*"), ("20&#8239;<em>kg</em>", "20\u{202f}*kg*"), ("<b>20</b>\u{3000}kg", "**20**\u{3000}kg"), ("20 \u{202f}<em>kg</em>", "20 \u{202f}*kg*"), ("20<em>\u{202f}kg</em>", "20*kg*")] {
+        for (html, kept) in [("20\u{202f}<em>kg</em>", "20\u{202f}*kg*"), ("20&#8239;<em>kg</em>", "20\u{202f}*kg*"), ("<b>20</b>\u{3000}kg", "**20**\u{3000}kg"), ("20 \u{202f}<em>kg</em>", "20 \u{202f}*kg*"), ("20<em>\u{202f}kg</em>", "20\u{202f}*kg*"), ("a&#x1202f;b", "a\u{1202f}b"), ("a&#160;<b>b</b>", "a **b**")] {
             let other = try await paste("x", html: "<table><tr><th>a</th><th>b</th></tr><tr><td>\(html)</td><td>z</td></tr></table>", in: "First.", at: "First.", after: 6)
             let row = other.components(separatedBy: "\n").last { $0.hasPrefix("|") } ?? ""
             XCTAssertEqual(row.components(separatedBy: "|").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " ")) }, ["", kept, "z", ""], other)
