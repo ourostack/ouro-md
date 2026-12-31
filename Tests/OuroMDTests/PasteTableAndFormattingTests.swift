@@ -264,10 +264,14 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("drop", "Green", "Green", "Green", captioned, whole, ["\nRun:\n", block]),
             ("drop", "Swift", "Swift", "Green", "<pre>one</pre><pre>two</pre>", whole, ["\n```\none\n```\n", "\n```\ntwo\n```\n"]),
             ("drop", "After", "After", "Swift", code, whole, [block]),
+            ("drop", "After", "Last", "Swift", captioned, whole, ["\nRun:\n", block]),
+            ("drop", "Swift", "Swift", "Other", code, whole, [block]),
+            ("drop", "Swift", "After", "Other", code, whole, [block]),
+            ("drop", "After", "Swift", "Other", code, whole, [block]),
             ("drop", "After", "After", "Green", "<p>one</p><p>two</p>", "`Green`one<br />two *\\| Last *\\|", []),
         ]
         for (event, start, end, at, html, row, below) in cases {
-            model.bridge?.setMarkdown("| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n\nAfter\n")
+            model.bridge?.setMarkdown("| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n\nAfter\n\nOther\n")
             try await Task.sleep(for: .milliseconds(300))
             let result = try await web.callAsyncJavaScript("""
             const page = document.querySelector('.vditor-ir .vditor-reset');
@@ -289,7 +293,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
             """, arguments: ["event": event, "start": start, "end": end, "at": at, "html": html], contentWorld: .page) as? String
             let saved = result ?? ""
             XCTAssertNotNil(saved.range(of: "(?m)^\\| Swift *\\| " + row + "$", options: .regularExpression), "\(event) at \(at): \(saved)")
-            for part in below + ["\nAfter\n"] {
+            for part in below + ["\nAfter\n", "\nOther\n"] {
                 XCTAssertTrue(saved.contains(part), "\(event) of \(html) at \(at): \(saved)")
             }
             XCTAssertEqual(saved.components(separatedBy: "one").count, 2, saved)

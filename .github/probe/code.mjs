@@ -12,10 +12,13 @@ for (const [k, [p, h]] of Object.entries(kinds)) for (const [w, o] of Object.ent
   add(k + ' ' + w, p, h, o);
 for (const [w, doc] of Object.entries({ quote: '> | A | B |\n> | --- | --- |\n> | Swift | Green |\n\nAfter\n', list: '- | A | B |\n  | --- | --- |\n  | Swift | Green |\n- next\n', bold: '| A | B |\n| --- | --- |\n| Swift | **Green** x |\n', code: '| A | B |\n| --- | --- |\n| Swift | `Green` x |\n', last: table })) for (const a of [0, 2, 5]) add('in ' + w + ' ' + a, T, pre, { doc, a });
 for (const k of ['pre', 'vscode', 'not code']) add('drop ' + k, ...kinds[k], { ev: 'drop', a: 2 }); add('drop own', T, pre, { ev: 'drop', a: 2, own: 1 });
-const D='| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n\nAfter\n',C='<pre>one\ntwo</pre>',R='<p>Run:</p>'+C;
+const D='| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n\nAfter\n\nUse `make` then stop.\n\nOther\n',C='<pre>one\ntwo</pre>',R='<p>Run:</p>'+C;
 for (const [f,t,at,h,ev] of [['Green','Last','Green',C,'paste'],['Swift','Swift','Green',C],['Green','Green','Swift',C],['After','After','Green',C],['Last','After','Green',C],['Last','After','Green',R],['Last','After','Swift',C],['Green','Last','Green',R,'paste'],['Swift','Swift','Green',R],['Green','Green','Green',R],['Swift','Swift','Green','<pre>one</pre><pre>two</pre>'],['After','After','Green','<p>one</p><p>two</p>'],['After','After','Swift',C],['Last','After','After',C]])
   add('CELLCODE '+(ev||'drop')+' '+f+'-'+t+' at '+at+' '+h.replace(/\n/g,' '), (h===R?'Run:\n':'')+'one\ntwo', h, {doc:D,from:f,a:2,to:t,b:2,at,ev:ev||'drop'});
-cases.splice(0, cases.length, ...cases.filter(c => /CELLCODE|to after|^drop|two cells/.test(c.n)));
+const N='<p>one</p><p>two</p>', L='<div style="font-family: Menlo, monospace; white-space: pre;"><div>one</div></div>';
+for (const [f,t] of [['After','After'],['Swift','Swift'],['Last','After'],['After','Last'],['Green','Green']]) for (const at of ['Swift','Green','Other','make']) for (const [k,h,plain] of [['code',C,'one\ntwo'],['caption',R,'Run:\none\ntwo'],['words',N,'one\ntwo'],['line',L,'one'],['plain','','one\ntwo']])
+  add('POINT '+f+'-'+t+' at '+at+' '+k, plain, h, {doc:D,from:f,a:2,to:t,b:t===f?4:2,at,point:1,ev:'drop'});
+cases.splice(0, cases.length, ...cases.filter(c => /CELLCODE|POINT|^drop/.test(c.n)));
 const b = await webkit.launch();
 async function run(url) { let doing = ''; const which = url.includes('/main/') ? 'MAIN' : 'FIX'; const out = [], p = await b.newPage();
   await p.addInitScript(() => { Object.defineProperty(window, 'webkit', { value: { messageHandlers: { ouro: { postMessage: () => {} } } } }); });
@@ -27,8 +30,9 @@ async function run(url) { let doing = ''; const which = url.includes('/main/') ?
     const find = t => { const w = document.createTreeWalker(page, 4); while (w.nextNode()) if (w.currentNode.data.includes(t)) return w.currentNode; };
     page.focus(); const f = find(c.from), t = c.to ? find(c.to) : f; const at = f.data.indexOf(c.from) + c.a;
     getSelection().setBaseAndExtent(f, at, t, c.to ? t.data.indexOf(c.to) + c.b : at);
-    const d = new DataTransfer(); d.setData('text/plain', c.plain); d.setData('text/html', c.html); if (c.own) d.setData('application/editor', 'application/editor');
-    (c.at ? find(c.at) : f).parentElement.dispatchEvent(c.ev === 'drop' ? new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true }) : new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
+    const d = new DataTransfer(); d.setData('text/plain', c.plain); if (c.html) d.setData('text/html', c.html); if (c.own) d.setData('application/editor', 'application/editor');
+    let spot = {}; if (c.point) { const r = document.createRange(), n = find(c.at), i = n.data.indexOf(c.at) + 2; r.setStart(n, i); r.setEnd(n, i + 1); const q = r.getBoundingClientRect(); spot = { clientX: q.left + 1, clientY: q.top + q.height / 2 }; }
+    (c.at ? find(c.at) : f).parentElement.dispatchEvent(c.ev === 'drop' ? new DragEvent('drop', { ...spot, dataTransfer: d, bubbles: true, cancelable: true }) : new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
     await pause(250); const got = window.ouro.getValue(); await pause(1000); document.execCommand('insertText', false, 'Z'); await pause(100); const typed = window.ouro.getValue(); await pause(1000);
     window.ouro.undo(); await pause(80); window.ouro.undo(); await pause(80); return [got, typed, window.ouro.getValue() === c.doc]; }, c)); }
   await p.close(); return out; }
