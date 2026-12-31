@@ -244,6 +244,18 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(blocks, "Some \n\none\n\ntwo\n\n here.")
     }
 
+    func testPastingFormattedTextOrEdgeSpacesOverBoldWordsKeepsValidMarkdown() async throws {
+        let bold = try await paste("new", html: "<b>new</b>", after: "", through: "loud words",
+                                   in: "Some **loud words** here.", typing: "")
+        XCTAssertEqual(bold, "Some **new** here.")
+        let markdown = try await paste("**new**", after: "", through: "loud words",
+                                       in: "Some **loud words** here.", typing: "")
+        XCTAssertEqual(markdown, "Some **new** here.")
+        let spaced = try await paste(" new ", after: "", through: "loud words",
+                                     in: "Some **loud words** here.", typing: "")
+        XCTAssertEqual(spaced, "Some  new  here.")
+    }
+
     func testDeletingWholeFormattedSelectionsRemovesTheirMarkers() async throws {
         for (type, markdown, marker) in [
             ("strong", "Some **loud words** here.", "**"),

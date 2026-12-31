@@ -2385,7 +2385,9 @@
   function pasteFitsPhrase() {
     if (pasteInPhrase === null) {
       var text = pasteData && pasteData.getData("text/plain"), html = pasteData && pasteData.getData("text/html");
-      pasteInPhrase = !!(text && /\S/.test(text) && isOneParagraph(text, html));
+      var blocks = text && pastedBlocks(text, html);
+      pasteInPhrase = !!(text && /^\S(?:[\s\S]*\S)?$/.test(text) && blocks.length === 1 &&
+        blocks[0].tagName === "P" && !blocks[0].querySelector(".vditor-ir__node"));
     }
     return pasteInPhrase;
   }
