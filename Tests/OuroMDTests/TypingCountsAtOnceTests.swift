@@ -218,7 +218,8 @@ final class TypingCountsAtOnceTests: XCTestCase {
     private func saveAndCheckItStaysSaved(_ words: String) async throws {
         model.save()
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
-        XCTAssertTrue(try saved().contains(words), try saved())
+        let file = try saved()
+        XCTAssertTrue(file.contains(words), file)
         try await letEveryReportArrive()
         XCTAssertFalse(model.isDirty, "every word is saved, so the document isn't edited")
     }
