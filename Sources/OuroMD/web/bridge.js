@@ -3431,6 +3431,29 @@
     e.target.dispatchEvent(paste);
   }
 
+  // Vditor reads what's pasted as a document of its own, where a first line of --- starts front matter. Only a
+  // document's own first lines can be that, so anywhere else the rule is written as ***.
+  function pasteRule(e, dt) {
+    var html = dt.getData("text/html"), text = html ? vditor.vditor.lute.HTML2Md(html) : dt.getData("text/plain");
+    var rule = /^((?:\s*\n)? {0,3})---(?=[^\S\n]*(?:\n|$))/, sel = window.getSelection(), root = editingSurface();
+    if (state.mode === "sv" || !rule.test(text) || !sel.rangeCount || !root.contains(sel.focusNode) || copiedAsCode(html)) { return; }
+    var range = sel.getRangeAt(0), at = range.startContainer, near = at.nodeType === 1 ? at : at.parentElement;
+    if (codeAt(range) || near.closest("[data-type$='-block'],[data-type='yaml-front-matter']")) { return; }
+    var ahead = document.createRange(), block = near;
+    ahead.selectNodeContents(root);
+    ahead.setEnd(at, range.startOffset);
+    while (block !== root && block.parentElement !== root) { block = block.parentElement; }
+    while (block && (block = block.previousElementSibling) && block.tagName === "P") { /* a blank line */ }
+    if (!block && !hasWordsIn(ahead) && /^\s*---[^\S\n]*\n(?:[\s\S]*\n)?---[^\S\n]*(?:\n|$)/.test(text)) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var clean = new DataTransfer();
+    // Lute drops the space behind the last words.
+    var space = html ? / *(?=[\r\n]*$)/.exec(dt.getData("text/plain"))[0] : "";
+    clean.setData("text/plain", text.replace(rule, "$1***").replace(/\s*$/, function (end) { return space + end; }));
+    e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean }));
+  }
+
   // Vditor writes a pasted heading's words twice when they're underlined with === or ---, so give it one with #.
   function pasteHeadings(e, dt) {
     var text = dt.getData("text/plain");
@@ -3473,10 +3496,7 @@
     var line = node && node.closest(source ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");
     // The editor itself is a <pre>, so only a code block inside the line counts, such as one in a list.
     if (!line || !line.contains(range.endContainer) || (!source && line.contains(node.closest("pre")))) { return; }
-    // Selected from its first letter, code starts in the hidden backtick in front of it.
-    var end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
-    var code = node.closest("code") || (node.closest(".vditor-ir__marker") && end.closest("code"));
-    var inCode = !source && !!code && line.contains(code) && (code.contains(node) || code.parentElement === node.parentElement);
+    var code = codeAt(range), inCode = !source && !!code && line.contains(code);
     if (inCode || /^ +$/.test(text)) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -3494,9 +3514,7 @@
         part.selectNodeContents(inside);
         if (!after) { part.setEnd(range.startContainer, range.startOffset); }
         else if (inside.contains(range.endContainer)) { part.setStart(range.endContainer, range.endOffset); }
-        part = part.cloneContents();
-        part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
-        return /\S/.test(part.textContent);
+        return hasWordsIn(part);
       };
       insertAtCursor((/^ /.test(text) && words(false) ? " " : "") + lines +
         (/ [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : ""));
@@ -3583,6 +3601,24 @@
     }, 0);
   }
 
+  // Selected from its first letter, code starts in the hidden backtick in front of it.
+  function codeAt(range) {
+    var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    var end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+    var code = node.closest("code") || (node.closest(".vditor-ir__marker") && end.closest("code"));
+    return code && (code.contains(node) || code.parentElement === node.parentElement) ? code : null;
+  }
+
+  // Whether there are words or a picture in it, besides the marks that make them bold, a link and so on.
+  function hasWordsIn(range) {
+    var part = range.cloneContents();
+    // A tag written in the file is all marker. A picture's or a comment stands for something, <kbd> only for its words.
+    part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) {
+      if (!mark.closest("[data-type='html-inline']") || !/^<(!--|(img|input|embed|iframe|video|audio|picture|object|svg)\b)/i.test(mark.textContent)) { mark.remove(); }
+    });
+    return /[^\s\u200b]/.test(part.textContent) || !!part.querySelector("img");
+  }
+
   function isOneParagraph(text, html) {
     var blocks = pastedBlocks(text, html);
     return blocks.length === 1 && blocks[0].tagName === "P";
@@ -3646,8 +3682,21 @@
     return list.nextElementSibling;
   }
 
+  // Vditor's own test for what a code editor or a terminal copied, which it pastes as code, line for line.
+  function copiedAsCode(html) {
+    if (!html) { return false; }
+    var page = document.createElement("template"), body = Lute.Sanitize(new DOMParser().parseFromString(html, "text/html").body.innerHTML);
+    page.innerHTML = body;
+    var only = page.content.childElementCount === 1 && page.content.firstElementChild;
+    return body.indexOf('\n<p class="p1">') === 0 || (!!only && (only.style.fontFamily.indexOf("monospace") > -1 ||
+      page.content.querySelectorAll("pre").length === 1 ||
+      (only.tagName === "TABLE" && !!only.querySelector(".line-number") && !!only.querySelector(".line-content"))));
+  }
+
   function pastedBlocks(text, html) {
     var lute = vditor.vditor.lute;
+    // One line of code goes in among the words, unless its line end came along.
+    if (copiedAsCode(html)) { return blocksOf(/\n/.test(text || html) || /<pre[\s>]/i.test(html) ? "<pre></pre>" : "<p></p>"); }
     return blocksOf(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text));
   }
 
@@ -3702,9 +3751,10 @@
       if (e.type === "drop") { dropInSource(e, dt); }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
+        if (!e.defaultPrevented) { pasteRule(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
         if (!e.defaultPrevented) { pasteTyped(e, dt); }
-        if (!e.defaultPrevented && state.mode !== "sv") { keepAfterList(dt); countPaste(); }
+        if (!e.defaultPrevented && state.mode !== "sv") { makeRoom(dt); keepAfterList(dt); countPaste(); }
       }
       return;
     }
@@ -3744,32 +3794,114 @@
       return;
     }
     if (!sel.isCollapsed) { startPaste(); document.execCommand("delete"); }
-    if (state.mode !== "sv") { splitParagraph(root, text); }
+    if (state.mode !== "sv") { splitParagraph(root, text, ""); }
     var at = window.getSelection().focusNode;
     var plain = new DataTransfer();
     plain.setData("text/plain", text);
     (at.nodeType === 1 ? at : at.parentElement).dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: plain }));
   }
 
+  function makeRoom(dt) {
+    var text = dt.getData("text/plain"), html = dt.getData("text/html"), sel = window.getSelection(), root = editingSurface();
+    var at = sel.rangeCount && root.contains(sel.focusNode) && sel.getRangeAt(0).startContainer;
+    if (!state.editable || !at || !splittableAt(root, at) || !/\S/.test(html || text) || !pastedBlocks(text, html).length || isOneParagraph(text, html)) { return; }
+    if (!sel.isCollapsed) { document.execCommand("delete"); }
+    splitParagraph(root, text, html);
+  }
+
+  // The paragraph at a place, if it stands on its own or in a quote.
+  function splittableAt(root, at) {
+    var line = at && (at.nodeType === 1 ? at : at.parentElement).closest("p"), above = line && line.parentElement;
+    while (above && above !== root && above.tagName === "BLOCKQUOTE") { above = above.parentElement; }
+    return above === root ? line : null;
+  }
+
   // Vditor puts several blocks below the paragraph they're pasted into, so the words behind the caret go below them
   // first. It puts a single paragraph in among the words there and drops the line ends around it.
-  function splitParagraph(root, text) {
-    var sel = window.getSelection(), single = isOneParagraph(text, "");
-    function paragraph() {
-      var at = sel.focusNode, found = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
-      return found && found.parentElement === root ? found : null;
+  function splitParagraph(root, text, html) {
+    var sel = window.getSelection(), single = isOneParagraph(text, html);
+    var before = single && /^[^\S\r\n]*[\r\n]/.test(text), after = !single || /[\r\n]\s*$/.test(text);
+    if (!before && !after) { return; }
+    function side(within, ahead) {
+      var part = document.createRange();
+      part.selectNodeContents(within);
+      if (ahead) { part.setEnd(sel.focusNode, sel.focusOffset); } else { part.setStart(sel.focusNode, sel.focusOffset); }
+      return hasWordsIn(part);
+    }
+    function putBeside(first, last, wordsAhead) {
+      var beside = document.createRange();
+      if (wordsAhead) { beside.setStartAfter(last); } else { beside.setStartBefore(first); }
+      sel.removeAllRanges();
+      sel.addRange(beside);
     }
     function hasWords(ahead) {
-      var line = paragraph(), side = document.createRange();
-      if (!line) { return false; }
-      side.selectNodeContents(line);
-      if (ahead) { side.setEnd(sel.focusNode, sel.focusOffset); } else { side.setStart(sel.focusNode, sel.focusOffset); }
-      return /[^\s\u200b]/.test(side.toString());
+      var line = splittableAt(root, sel.focusNode);
+      return !!line && side(line, ahead);
     }
-    if (single && /^[^\S\r\n]*[\r\n]/.test(text) && hasWords(true)) { document.execCommand("insertParagraph"); }
-    if ((single && !/[\r\n]\s*$/.test(text)) || !hasWords(false)) { return; }
-    document.execCommand("insertParagraph");
-    var above = paragraph();
+    function texts(within) {
+      var walk = document.createTreeWalker(within, NodeFilter.SHOW_TEXT), found = [];
+      while (walk.nextNode()) { if (/[^\u200b]/.test(walk.currentNode.data)) { found.push(walk.currentNode); } }
+      return found;
+    }
+    // WebKit makes a space at either side of the split non-breaking, which would stay in the file.
+    function split() {
+      var within = splittableAt(root, sel.focusNode), ahead = document.createRange(), behind = document.createRange();
+      ahead.selectNodeContents(within);
+      ahead.setEnd(sel.focusNode, sel.focusOffset);
+      behind.selectNodeContents(within);
+      behind.setStart(sel.focusNode, sel.focusOffset);
+      var spaceAhead = / $/.test(ahead.toString()), spaceBehind = /^ /.test(behind.toString());
+      document.execCommand("insertParagraph");
+      var below = splittableAt(root, sel.focusNode), first = below && texts(below)[0];
+      var last = below && below.previousElementSibling && texts(below.previousElementSibling).pop();
+      if (spaceBehind && first) { first.data = first.data.replace(/^\u00a0/, " "); }
+      if (spaceAhead && last) { last.data = last.data.replace(/\u00a0$/, " "); }
+    }
+    // Split in two, bold text or a link would show its marks, so the paste goes beside it.
+    var line = splittableAt(root, sel.focusNode), at = sel.focusNode, marked = null;
+    for (; line && at !== line; at = at.parentNode) { if (at.nodeType === 1 && at.classList.contains("vditor-ir__node")) { marked = at; } }
+    if (marked) {
+      var ahead = document.createRange();
+      ahead.selectNodeContents(marked);
+      ahead.setEnd(sel.focusNode, sel.focusOffset);
+      putBeside(marked, marked, marked.getAttribute("data-type") === "html-inline" ? !!ahead.toString() : side(marked, true));
+    }
+    // So would the words between two tags, such as <kbd> and </kbd>. The outermost pair around the caret comes last.
+    var open = [], pair = null;
+    (line ? Array.from(line.querySelectorAll("[data-type='html-inline']")) : []).forEach(function (tag) {
+      var name = /^<(\/?)([a-z][\w-]*)/i.exec(tag.textContent.replace(/\u200b/g, ""));
+      if (!name) { return; }
+      if (!name[1]) { open.push({ tag: tag, name: name[2].toLowerCase() }); return; }
+      for (var i = open.length - 1; i >= 0 && open[i].name !== name[2].toLowerCase(); i -= 1) { /* a tag that isn't closed */ }
+      if (i < 0) { return; }
+      var around = document.createRange(), first = open[i].tag;
+      open.length = i;
+      around.setStartAfter(first);
+      around.setEndBefore(tag);
+      if (around.comparePoint(sel.focusNode, sel.focusOffset) === 0) { pair = [first, tag]; }
+    });
+    if (pair) {
+      var inside = document.createRange();
+      inside.setStartAfter(pair[0]);
+      inside.setEnd(sel.focusNode, sel.focusOffset);
+      putBeside(pair[0], pair[1], hasWordsIn(inside));
+    }
+    if (before && hasWords(true)) { split(); }
+    if (!after || !hasWords(false)) { return; }
+    if (!hasWords(true)) {
+      var words = splittableAt(root, sel.focusNode), empty = words.cloneNode(false);
+      empty.appendChild(document.createElement("br"));
+      words.before(empty);
+      sel.collapse(empty, 0);
+      setTimeout(function () {
+        if (!empty.isConnected || /[^\s\u200b]/.test(empty.textContent) || empty.querySelector("img") || empty.contains(sel.focusNode)) { return; }
+        empty.remove();
+        root.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      }, 0);
+      return;
+    }
+    split();
+    var above = splittableAt(root, sel.focusNode);
     above = above && above.previousElementSibling;
     if (above) { sel.selectAllChildren(above); sel.collapseToEnd(); }
   }
