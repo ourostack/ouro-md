@@ -1639,7 +1639,9 @@
   // place of each of the other two signs, and in place of every sign or line break that would end the formula early.
   // Each letter takes the place, and the width, of one character. Afterwards every letter is what it was again.
   // Lute writes an address its own way, so a sign there gets a letter that can't be mistaken for part of one.
-  var SIGN = "\x11", BREAK = "\x12", ADDRESS_SIGN = "\ufdd4";
+  // A line break in the file gets a letter of its own. On a page, what the file has in front of the next line follows it,
+  // up to LEAD_END.
+  var SIGN = "\x11", BREAK = "\x12", FILE_BREAK = "\x13", LEAD_END = "\x14", ADDRESS_SIGN = "\ufdd4";
   var STARTS_A_LINE = /^(?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t])*$/;
   var STARTS_A_BLOCK = /^[ \t]*(?:[-+*][ \t]|\d{1,9}[.)][ \t]|#{1,6}[ \t]|\||```|~~~)/;
 
@@ -1671,10 +1673,10 @@
 
   // `part` is the text of one paragraph or cell. `inSentence`: a formula alone on its line belongs there too, as in a
   // cell or a heading. `oneLine`: leave a formula with a line break in it alone.
-  function holdSignsIn(part, inSentence, oneLine) {
+  function holdSignsIn(part, inSentence, oneLine, lineBreak) {
     if (!/\$\$|\x11/.test(part)) { return part; }
     var next = new RegExp(PIECES.source, "gi");
-    var letters = [], open = -1, found;
+    var letters = [], open = -1, found, quoted = /^(?:[ \t]|[-+*][ \t]|\d{1,9}[.)][ \t])*>/.test(part);
     var put = function (from, to, letter) {
       for (var i = from; i < to; i++) { if (part[i] === "$") { letters.push([i, letter]); } }
     };
@@ -1689,7 +1691,7 @@
       if (token.length === 1) { open = open < 0 ? at : -1; continue; }
       if (token.length > 2) { put(at, next.lastIndex, SIGN); open = -1; continue; }
       var before = part.slice(part.lastIndexOf("\n", at) + 1, at);
-      var end = formulaEnd(part, at + 2, /^[ \t]*>/.test(before)), close = part.indexOf("$$", at + 2);
+      var end = formulaEnd(part, at + 2, quoted), close = part.indexOf("$$", at + 2);
       var line = part.indexOf("\n", at), rest = close < 0 ? "" : /^[^\n]*/.exec(part.slice(close + 2))[0];
       if (line < 0) { line = part.length; }
       if (oneLine && end > line) { end = -1; }
@@ -1699,7 +1701,7 @@
       } else if (end >= 0) {
         if (open >= 0) { put(open, open + 1, SIGN); }
         put(at + 1, end + 1, SIGN);
-        for (var i = at; i < end; i++) { if (part[i] === "\n") { letters.push([i, BREAK]); } }
+        for (var i = at; i < end; i++) { if (part[i] === "\n") { letters.push([i, lineBreak || BREAK]); } }
         next.lastIndex = end + 2;
         open = -1;
       } else if (open >= 0) {
@@ -1724,7 +1726,8 @@
   // in a formula those words `open`, or in a formula block. Infinity: a block never ends, so it takes in all that follows.
   // A `$$` at the start of a line can end a formula in the words above it or open a block, so the better one counts.
   // A `$$` inside a block's formula has no partner either, and a block that starts with an empty line is as unlikely.
-  function signsLeft(rows) {
+  // `outside`: the rows that leave out the marks of the item or quote they are in, which no block in there can reach.
+  function signsLeft(rows, outside) {
     var count = rows.length, left = { words: [], open: [], block: [] }, html = [];
     left.words[count] = html[count] = 0;
     left.open[count] = 1;
@@ -1732,7 +1735,7 @@
     for (var i = count - 1; i >= 0; i--) {
       var row = rows[i], after = i + 1, bare = row.replace(/^[ \t>]+/, ""), text = bare.replace(/^(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)+/, "");
       var fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(text), tag = !fence && HTML_BLOCK.test(text), signs = signsIn(row), odd = signs % 2 > 0;
-      left.block[i] = signs + (/\$\$[ \t]*$/.test(row) ? left.words[after] - 1 : left.block[after]);
+      left.block[i] = outside[i] ? Infinity : signs + (/\$\$[ \t]*$/.test(row) ? left.words[after] - 1 : left.block[after]);
       var opened = left.block[after] + (/^\$\$[ \t]*$/.test(text) && !/[^\s>]/.test(rows[after] || "") ? 1 : 0);
       html[i] = bare ? html[after] : left.words[after];
       if (fence) {
@@ -1787,22 +1790,23 @@
       if (!words.length) { return; }
       var rule = tableRule();
       if (rule > 0) {
-        if (rule > 1) { out.push(holdSignsIn(words.slice(0, rule - 1).join("\n"), false, oneLine)); }
+        if (rule > 1) { out.push(holdSignsIn(words.slice(0, rule - 1).join("\n"), false, oneLine, FILE_BREAK)); }
         words.slice(rule - 1).forEach(function (row) {
           out.push(row.split(/((?:\\[\s\S]|[^\\|])*\|)/).map(function (cell) { return holdSignsIn(cell, true, oneLine); }).join(""));
         });
       } else {
-        out.push(holdSignsIn(words.join("\n"), false, oneLine));
+        out.push(holdSignsIn(words.join("\n"), false, oneLine, FILE_BREAK));
       }
       words = [];
     };
-    // How many of the open quotes, items and footnotes a line is still in, and what it has after their marks.
-    var within = function (line) {
+    // How many of the open quotes, items and footnotes (the first `depth` of them) a line is still in, and what it has
+    // after their marks.
+    var within = function (line, depth) {
       var rest = line.replace(/^(?:[ \t>]|[-+*][ \t]|\d{1,9}[.)][ \t]|\[\^[^\]\n]+\]:)*/, function (lead) {
         for (var tab; (tab = lead.indexOf("\t")) >= 0;) { lead = lead.slice(0, tab) + "    ".slice(tab % 4) + lead.slice(tab + 1); }
         return lead;
       });
-      for (var held = 0, opens; held < holders.length; held++) {
+      for (var held = 0, opens; held < depth; held++) {
         if (holders[held]) {
           if (/\S/.test(rest) && /^ */.exec(rest)[0].length < holders[held]) { break; }
           rest = rest.slice(holders[held]);
@@ -1814,10 +1818,36 @@
       return { held: held, rest: rest };
     };
     var properties = 0, parts = {};   // the lines of each list item or quote that needed a look ahead
+    // Whether a line can go on with the paragraph above it. It may leave its quote's or its item's marks out.
+    var carriesOn = function (rest) {
+      return /\S/.test(rest) && !OPENS.test(rest) && !STARTS_A_BLOCK.test(rest) && !HTML_BLOCK.test(rest.trim());
+    };
+    // Whether the `$$` that this line starts with is the end of a formula in the words above. The line can leave out the
+    // marks of the quote or item those are in: a block there would be outside it, `held` deep, so that is where to look.
+    var endsAFormula = function (lines, index, rest, held) {
+      var rule = tableRule(), under = words.slice(rule + 1), bar = /^[ \t]*\|/.test(words[rule]) ? /^[ \t]*\|/ : /\|/;
+      while (rule >= 0 && under.length && bar.test(under[0])) { under.shift(); }
+      if (!under.length) { return false; }
+      var above = under.join("\n") + "\n", line = lines[index];
+      if (holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] !== SIGN) { return false; }
+      var key = holders.slice(0, held).join(), part = parts[key];
+      if (!part || index >= part.start + part.rows.length) {
+        part = parts[key] = { start: index, rows: [rest.trim()] };
+        var outside = [];
+        for (var i = 1, row; index + i < lines.length; i++) {
+          row = within(lines[index + i], held);
+          outside[i] = row.held < held;
+          if (outside[i] && (!/\S/.test(part.rows[i - 1]) || !carriesOn(row.rest))) { break; }
+          part.rows.push(row.rest);
+        }
+        part.left = signsLeft(part.rows, outside);
+      }
+      return !opensBlock(part.rows, index - part.start, part.left);
+    };
     text.replace(/\r\n/g, "\n").split("\n").forEach(function (line, index, lines) {
       if (!index && /^---[ \t]*$/.test(line)) { properties = lines.findIndex(function (row, i) { return i && /^---[ \t]*$/.test(row); }); }
       if (index <= properties && properties > 1) { out.push(line); return; }
-      var place = within(line), rest = place.rest, held = place.held, opens = null;
+      var place = within(line, holders.length), rest = place.rest, held = place.held, opens = null;
       var blank = function () { return !/\S/.test(rest); };
       if (inside && held === holders.length) {
         out.push(line);
@@ -1825,8 +1855,8 @@
         return;
       }
       inside = null;
-      // A paragraph's next line may leave its quote's or its item's marks out.
-      var goesOn = words.length && !blank() && !OPENS.test(rest) && !STARTS_A_BLOCK.test(rest) && !/^ *\$\$/.test(rest) && !HTML_BLOCK.test(rest.trim());
+      var sign = /^ *\$\$/.test(rest), ends = sign && endsAFormula(lines, index, rest, held);
+      var goesOn = words.length && carriesOn(rest) && (ends || !sign);
       if (!goesOn && held < holders.length) { flush(); holders.length = held; }
       while (!goesOn && !/^ {0,3}([-*_])(?: *\1){2,} *$/.test(rest) && !(words.length && /^ {4}/.test(rest)) && (opens = OPENS.exec(rest))) {
         flush();
@@ -1841,22 +1871,7 @@
         fence = fence[1] || fence[2];
         block = { ends: new RegExp("^ {0,3}\\" + fence[0] + "{" + fence.length + ",}[ \\t]*$") };
       } else if (/^\$\$/.test(rest)) {
-        // It may be the end of a formula that starts further up.
-        var rule = tableRule(), under = words.slice(rule + 1), bar = /^[ \t]*\|/.test(words[rule]) ? /^[ \t]*\|/ : /\|/;
-        while (rule >= 0 && under.length && bar.test(under[0])) { under.shift(); }
-        var above = under.join("\n") + "\n", close = rest.indexOf("$$", 2);
-        var ends = under.length && holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] === SIGN;
-        if (ends) {
-          var key = holders.join(), part = parts[key];
-          if (!part || index >= part.start + part.rows.length) {
-            part = parts[key] = { start: index, rows: [] };
-            for (var i = index, row; i < lines.length && (i === index || (row = within(lines[i])).held === holders.length); i++) {
-              part.rows.push(i === index ? rest : row.rest);
-            }
-            part.left = signsLeft(part.rows);
-          }
-          ends = !opensBlock(part.rows, index - part.start, part.left);
-        }
+        var close = rest.indexOf("$$", 2);
         if (!ends && (close < 0 || !/\S/.test(rest.slice(close + 2)))) { block = { ends: /\$\$[ \t]*$/, done: close >= 0 }; }
       } else if (HTML_BLOCK.test(rest) || (!words.length && /^<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?>$/i.test(rest))) {
         block = {};
@@ -1880,7 +1895,13 @@
       var node = code.parentElement;
       if (node.hasAttribute("data-two-signs")) {
         var walk = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
-        while (walk.nextNode()) { walk.currentNode.data = walk.currentNode.data.replace(/\$/g, SIGN).replace(/\n/g, oneLine ? "\n" : BREAK); }
+        var leads = node.getAttribute("data-leads"), next = 0;
+        leads = leads === null ? [] : leads.split(" ");
+        var lineBreak = function () {
+          var lead = leads[next++];
+          return oneLine ? "\n" : lead === undefined || lead === "-" ? BREAK : FILE_BREAK + lead + LEAD_END;
+        };
+        while (walk.nextNode()) { walk.currentNode.data = walk.currentNode.data.replace(/\$/g, SIGN).replace(/\n/g, lineBreak); }
         code.prepend(SIGN);
         code.append(SIGN);
         return;
@@ -1913,32 +1934,48 @@
         at += node.data.length;
       });
     });
-    page.content.querySelectorAll("[data-two-signs]").forEach(function (node) { node.removeAttribute("data-two-signs"); });
+    page.content.querySelectorAll("[data-two-signs]").forEach(function (node) { node.removeAttribute("data-two-signs"); node.removeAttribute("data-leads"); });
     return page.innerHTML;
   }
 
   function keepLeadingMath(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
-    var taken = /[\x11\x12\ufdd4]/;   // text that already has one of the letters is left as it is
-    var signs = function (text) { return text.replace(/\x11|\ufdd4|%EF%B7%94/g, "$$").replace(/\x12/g, "\n"); };
-    var unquoted = function (math) { return math.replace(/\x12(?:[ \t]|&gt;)*/g, "\n"); };
+    var taken = /[\x11-\x14\ufdd4]/;   // text that already has one of the letters is left as it is
+    var signs = function (text) { return text.replace(/\x11|\ufdd4|%EF%B7%94/g, "$$").replace(/\x13[stq]*\x14|[\x12\x13]/g, "\n"); };
+    var LINE_BREAK = /\x13([stq]*)\x14|([\x12\x13])((?:[ \t]|&gt;)*)/g;
+    var unquoted = function (math) { return math.replace(LINE_BREAK, "\n"); };
+    // What each line of a formula starts with in the file, a letter for each mark, so that saving can write it back.
+    var leads = function (math) {
+      var found = [];
+      math.replace(LINE_BREAK, function (all, kept, letter, lead) {
+        found.push(kept !== undefined ? kept : letter === BREAK ? "-" : lead.replace(/&gt;/g, "q").replace(/ /g, "s").replace(/\t/g, "t"));
+      });
+      return found.length ? ' data-leads="' + found.join(" ") + '"' : "";
+    };
+    // Those marks still fit while the formula is in as many quotes, or more. Otherwise its line gets `lead`.
+    var leadFor = function (kept, lead) {
+      kept = kept.replace(/q/g, ">").replace(/s/g, " ").replace(/t/g, "\t");
+      var quotes = kept.split(">"), around = lead.split(">");
+      var fits = quotes.length === 1 || (quotes.length <= around.length && quotes[0].replace(/\t/g, "    ").length < around[0].length + 4);
+      return fits ? kept : lead;
+    };
     var drawn = function (html) {
       return html.replace(/<span( data-type="inline-node"[^>]*><span class="vditor-ir__marker">\$<\/span><code[^>]*>(?:<wbr>)?)\x11((?:[^<]|<wbr>)*)\x11((?:<wbr>)?<\/code><span[^>]*><span class="language-math">)\x11([^<]*)\x11/g,
-        function (all, start, source, between, math) { return '<span data-two-signs="1"' + start + unquoted(source) + between + unquoted(math); });
+        function (all, start, source, between, math) { return '<span data-two-signs="1"' + leads(source) + start + unquoted(source) + between + unquoted(math); });
     };
     // A line break held outside a formula would come back changed, so then the text is read again without holding any.
     var safely = function (engine, call, hold, text) {
       var html = drawn(call.call(engine, hold(text)));
-      return signs(html.indexOf(BREAK) < 0 ? html : drawn(call.call(engine, hold(text, true))));
+      return signs(!/[\x12\x13]/.test(html) ? html : drawn(call.call(engine, hold(text, true))));
     };
     engine.Md2VditorIRDOM = function (text) { return taken.test(text) ? read.call(this, text) : safely(this, read, holdSigns, text); };
     engine.SpinVditorIRDOM = function (html) { return taken.test(html) ? redraw.call(this, html) : safely(this, redraw, holdSignsOnPage, html); };
     engine.VditorIRDOM2Md = function (html) {
       if (taken.test(html)) { return write.call(this, html); }
-      return signs(write.call(this, holdSignsOnPage(html)).replace(/^.*\x12.*$/gm, function (line) {
+      return signs(write.call(this, holdSignsOnPage(html)).replace(/^.*[\x12\x13].*$/gm, function (line) {
         // A formula's next line stays in the quote or list its first line is in.
         var lead = /^(?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t]|\[\^[^\]\n]+\]:[ \t]*)*/.exec(line)[0].replace(/\[\^[^\]\n]+\]:[ \t]*/g, "    ").replace(/[^>\s]/g, " ");
-        return line.replace(/\x12/g, "\n" + lead);
+        return line.replace(/\x13([stq]*)\x14|\x12/g, function (all, kept) { return "\n" + (kept === undefined ? lead : leadFor(kept, lead)); });
       }));
     };
     // Print and export read a formula only when it is on one line.

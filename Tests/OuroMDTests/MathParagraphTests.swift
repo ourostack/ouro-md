@@ -346,6 +346,49 @@ final class MathParagraphTests: XCTestCase {
         }
     }
 
+    // A line in a list item or a quote may leave out its indent or its `>`.
+    private let formulasWithUnmarkedLines = [
+        ("- It is $$\nx\n$$ here.", ["\nx\n"]),
+        ("> It is $$x +\n$$ here.", ["x +\n"]),
+        ("> It is $$\nx\n$$ here.", ["\nx\n"]),
+        ("1. It is $$x +\ny$$ here.", ["x +\ny"]),
+        ("- It is $$\nx\n$$", ["\nx\n"]),
+        ("- a\n  - It is $$\nx\n  $$ here.", ["\nx\n"]),
+        ("- > It is $$\n  > x\n$$ here.", ["\nx\n"]),
+        ("> It is $$x +\ny$$ and $$\n> x\n$$ here.", ["x +\ny", "\nx\n"]),
+        ("- It is $$\nx\n  $$ and $$\ny\n$$ here.\n- $$z$$ too", ["\nx\n", "\ny\n", "z"]),
+        ("- It is $$\nx\n$$ here.\n\n  $$\n  y\n  $$", ["\nx\n"]),
+        ("- It is $$\n  x\n  $$ here.", ["\nx\n"]),
+        ("> It is $$x +\n> $$ here.", ["x +\n"])
+    ]
+
+    func testAFormulaWithUnmarkedLinesKeepsTheTextBelow() async throws {
+        for (text, formulas) in formulasWithUnmarkedLines {
+            let original = "First\n\n\(text)\n\nLast\n"
+            for words in ["First", "It is", "Last"] {
+                let typed = try await typing(["1", "2"], after: words, in: original)
+                XCTAssertEqual(typed.saved.replacingOccurrences(of: "\n  >\n", with: "\n"),
+                               original.replacingOccurrences(of: words, with: words + "12"), "\(text), \(words)")
+                XCTAssertEqual(typed.formulas, formulas, "\(text), \(words)")
+            }
+        }
+    }
+
+    func testSavingAFileWhoseFormulaHasUnmarkedLines() async throws {
+        for text in ["- It is $$\nx\n$$ here.\n\nLast\n", "> It is $$x +\n$$ here.\n\nLast\n"] {
+            try await checkSaving(after: "First", in: "First\n\n" + text)
+            try await checkSaving(after: "Last", in: "First\n\n" + text)
+        }
+    }
+
+    func testABlockUnderASentenceInAListOrAQuoteIsStillABlock() async throws {
+        for mark in ["- ", "> "] {
+            let typed = try await typing(["1"], after: "First", in: "First\n\n\(mark)It is $$ high:\n$$\nx\n$$\n\nLast\n")
+            XCTAssertEqual(typed.saved, "First1\n\n\(mark)It is $$ high:\n\n$$\nx\n$$\n\nLast\n")
+            XCTAssertEqual(typed.formulas, [])
+        }
+    }
+
     func testAFormulaBlockStraightAfterATableIsKept() async throws {
         let typed = try await typing(["1"], after: "First", in: "First\n\n| A | B |\n| --- | --- |\n| $$ | $$x$$ |\n$$\na\n- b\n$$\n\nLast\n")
         XCTAssertEqual(typed.formulas, ["x"])
@@ -381,9 +424,9 @@ final class MathParagraphTests: XCTestCase {
         XCTAssertTrue(printed.contains(#"<span class="language-math">\alpha x</span>"#), printed)
     }
 
-    private func checkSaving(after words: String) async throws {
+    private func checkSaving(after words: String, in text: String? = nil) async throws {
         // The same formula with one sign, one straight under other words, one in a list and one in code.
-        let original = "First\n\n$x$ is one\n\nabove\n$$x$$ is two\n\n- $$y$$ is three\n\nThe area is $$x^2$$ here.\n\n```\n$$x$$ is code\n```\n\nend\n"
+        let original = text ?? "First\n\n$x$ is one\n\nabove\n$$x$$ is two\n\n- $$y$$ is three\n\nThe area is $$x^2$$ here.\n\n```\n$$x$$ is code\n```\n\nend\n"
         try original.write(to: file, atomically: true, encoding: .utf8)
         XCTAssertTrue(model.loadInitialFile(file.path))
         let typed = try await web.callAsyncJavaScript("""
