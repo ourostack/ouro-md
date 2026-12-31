@@ -416,11 +416,18 @@
     }, 250);
   }
 
+  // A heading as the preview draws it. The normal view keeps its Markdown in the page, hidden.
+  function headingWords(heading) {
+    var words = heading.cloneNode(true);
+    words.querySelectorAll(".vditor-ir__marker").forEach(function (marker) { marker.remove(); });
+    return words.textContent.replace(/\u200b/g, "").trim();
+  }
+
   function postOutline() {
     var hs = outlineHeadings();
     var items = [];
     for (var i = 0; i < hs.length; i++) {
-      items.push({ index: i, level: parseInt(hs[i].tagName.slice(1), 10), text: (hs[i].textContent || "").trim() });
+      items.push({ index: i, level: parseInt(hs[i].tagName.slice(1), 10), text: headingWords(hs[i]) });
     }
     post("outline", { items: items });
   }
@@ -1695,8 +1702,77 @@
     var colour = engine.SpinVditorSVDOM;
     engine.SpinVditorSVDOM = function (text) {
       if (drawWithoutCursor) { text = text.replace(SOURCE_CURSOR, ""); }
-      return withSourceText(text, colour.call(this, text));
+      // Lute would take a cursor at the far left as text that ends the list, and close the code there.
+      var indent = codeIndentAtCursor(text), shown = indent ? text.replace(/^[ \t]*\u2038[ \t]*$/m, indent + SOURCE_CURSOR) : text;
+      return withSourceText(text, colour.call(this, shown));
     };
+  }
+
+  // Typing or pasting at the far left of an empty line in a list's code goes in at the code's indent, or it would end the
+  // list. `typed` is what the caret already follows.
+  function indentListCode(typed) {
+    var side = state.mode === "sv" && document.querySelector("#editor .vditor-sv"), selection = window.getSelection();
+    if (!side || !selection.isCollapsed || !side.contains(selection.anchorNode)) { return; }
+    var node = selection.anchorNode, at = selection.anchorOffset, range = document.createRange();
+    range.setStart(side, 0);
+    range.setEnd(node, at);
+    var before = range.toString(), line = before.slice(before.lastIndexOf("\n") + 1);
+    if (line.trim() !== typed.trim() || line.slice(line.length - typed.length) !== typed) { return; }
+    var after = side.textContent.slice(before.length);
+    if (after.split("\n")[0].trim()) { return; }
+    before = before.slice(0, before.length - typed.length);
+    var indent = codeIndentAtCursor(before + SOURCE_CURSOR + after);
+    if (!indent || !isListCode(before.slice(0, before.lastIndexOf("\n") + 1) + indent, after)) { return; }
+    indent = indent.slice(line.length - typed.length);
+    if (node.nodeType === 3 && at >= typed.length) {
+      node.insertData(at - typed.length, indent);
+      selection.collapse(node, at + indent.length);
+    } else if (!typed) {
+      var space = document.createTextNode(indent);
+      range.collapse(false);
+      range.insertNode(space);
+      selection.collapse(space, indent.length);
+    }
+  }
+
+  // Whether words typed between these two would be in a list's code. A list or a fence can also be an HTML block's text,
+  // so ask Lute.
+  function isListCode(before, after) {
+    var word = "OuroTypedHere";
+    while ((before + after).indexOf(word) >= 0) { word += "x"; }
+    var html = vditor.vditor.lute.Md2HTML(before + word + after);
+    return Array.from(new DOMParser().parseFromString(html, "text/html").querySelectorAll("li pre > code, li .language-math"))
+      .some(function (code) { return code.textContent.indexOf(word) >= 0; });
+  }
+
+  // The indent of a list's code or math when the cursor is on an empty line in it, further left than the list's text.
+  function codeIndentAtCursor(text) {
+    var lines = text.split("\n"), at = lines.findIndex(function (line) { return line.indexOf(SOURCE_CURSOR) >= 0; });
+    if (at < 1 || !/^[ \t]*\u2038[ \t]*$/.test(lines[at])) { return ""; }
+    function columns(space) {
+      var wide = 0;
+      for (var c = 0; c < space.length; c++) { wide += space[c] === "\t" ? 4 - wide % 4 : 1; }
+      return wide;
+    }
+    var list = 0, fence = null, indent = "";
+    for (var i = 0; i < at; i++) {
+      var line = lines[i], words = line.trim(), space = /^[ \t]*/.exec(line)[0], start = columns(space);
+      if (!words) { continue; }
+      if (fence && start < list) { fence = null; list = 0; }
+      if (fence) {
+        if (words.indexOf(fence) === 0 && !words.split(fence[0]).join("")) { fence = null; }
+        continue;
+      }
+      var marker = /^(?:[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)+/.exec(line);
+      if (marker) { list = columns(marker[0]); } else if (start < list && !(lines[i - 1] || "").trim()) { list = start; }
+      var open = /^(`{3,}(?=[^`]*$)|~{3,}|\$\$$)/.exec(marker ? line.slice(marker[0].length).trim() : words);
+      if (open) {
+        fence = open[1];
+        indent = marker ? marker[0].replace(/[^ \t]/g, " ") : space;
+        list = Math.min(list, columns(indent));
+      }
+    }
+    return fence && columns(/^[ \t]*/.exec(lines[at])[0]) < list ? indent : "";
   }
 
   // In front of a list, quote or code block, the cursor's mark would stop Lute seeing what the line is.
@@ -1704,6 +1780,8 @@
 
   var SOURCE_CURSOR = "\u2038";   // Lute's mark for the cursor, which it returns as <wbr>
   var SOURCE_NEWLINE = '<span data-type="newline"><br /><span style="display: none">\n</span></span>';
+  // The same line end, but not one Vditor would split the text at.
+  var SOURCE_NEWLINE_KEPT = SOURCE_NEWLINE.replace('"newline"', '"newline" data-kept=""');
 
   function escapeSource(text) {
     return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(SOURCE_CURSOR, "<wbr>");
@@ -1861,25 +1939,50 @@
       }
       return { line: lines.length, piece: drawn.length };
     }
+    // Whether these blank lines go in as given, because Lute drew other ones.
+    function keepsBlanks(given, extra, closing, last, to) {
+      if (!given.length || closing) { return false; }
+      // At the end Lute's line ends are the ones Vditor counts on, so only lines of spaces are put right.
+      if (last) { return given.concat(extra.map(function (piece) { return piece.text; })).some(function (line) { return line; }); }
+      // Return in an open code block leaves an empty line beside the cursor that isn't the document's.
+      var isCursor = function (line) { return /^[ \t]*\u2038[ \t]*$/.test(line); };
+      if (open && from && (isCursor(lines[from - 1]) || (isCursor(lines[to]) && /^[\s>]*(?:`{3}|~{3}|\$\$)/.test(lines[from - 1])))) { return false; }
+      return given.length !== extra.length || given.some(function (line, i) { return line !== extra[i].text; });
+    }
     while (next < drawn.length || from < lines.length) {
       var match = nextMatch(), last = match.html === undefined;
       var given = lines.slice(from, match.line), extra = drawn.slice(next, match.piece);
       // Lute closes a code or math block that isn't closed yet.
       var closing = open && extra.filter(function (piece) { return /data-type="(?:code|math)-block-close-marker"/.test(piece.html) && !(mathClosed && piece.bare === "$$"); })[0];
       var other = extra.some(function (piece) { return !piece.blank && piece !== closing; });
+      // Vditor redraws one of its blocks at a time, so a list or its code mustn't be split where Lute's lines wouldn't be.
+      var splits = extra.some(function (piece, i) {
+        var after = drawn[next + i + 1];
+        return !piece.html && piece.before === SOURCE_NEWLINE && after && after.before === SOURCE_NEWLINE;
+      });
       if (other || given.some(function (line) { return !isBlank(line); })) {
         // Lute left some of these lines out or drew others, so they go in as they were given, blank ones too.
         if (closing && given.some(function (line) { return /^[\s>]*(?:`{3,}|~{3,}|\$\$)\s*$/.test(line.replace(SOURCE_CURSOR, "")); })) { closing = null; }
         if (last) { while (given.length && isBlank(given[given.length - 1])) { given.pop(); } }
         closeSpans(extra.filter(function (piece) { return piece !== closing; }));
-        given.forEach(function (line) { put(plainLine(line)); });
+        // Only a list's lines: code outside one that loses its opening line would be closed again if it stayed whole.
+        var whole = !splits && !last && /^[ \t]/.test(lines[match.line]);
+        given.forEach(function (line) { put(plainLine(line), whole ? SOURCE_NEWLINE_KEPT : ""); });
+        if (whole) { drawn[match.piece].before = SOURCE_NEWLINE_KEPT; }
         if (closing) { put(closing.html); }
         if (last) {
           for (var end = extra.length; end && extra[end - 1].blank; end--) { put(""); }
         }
+      } else if (keepsBlanks(given, extra, closing, last, match.line)) {
+        given.forEach(function (line, i) { put(plainLine(line), splits ? extra[i] && extra[i].before : SOURCE_NEWLINE_KEPT); });
+        if (!splits && !last) { drawn[match.piece].before = SOURCE_NEWLINE_KEPT; }
       } else {
-        // Vditor splits the text into blocks at blank lines, so those stay as Lute has them.
-        extra.forEach(function (piece) { if (piece.blank || piece === closing) { put(piece.html, piece.before); } });
+        extra.forEach(function (piece) {
+          // A list's spaces on a line of their own that the document doesn't have: the next redraw would take them for its own.
+          // So is the empty line it draws under a rule.
+          if (from && !given.length && piece.blank && (piece.text || /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(lines[from - 1]))) { return; }
+          if (piece.blank || piece === closing) { put(piece.html, piece.before); }
+        });
       }
       if (last) { break; }
       put(match.html, drawn[match.piece].before);
@@ -1984,6 +2087,7 @@
         changeMarks.update();
         postCount(state.value);
         window.__ouroEditor = vditor;   // exposed for headless undo/redo verification
+        try { returnToPlace(); } catch (e) { /* the document is there, at its top */ }
         post("ready", {});
       }
     });
@@ -2004,9 +2108,278 @@
     return inner.lute.VditorIRDOM2Md(given.innerHTML) === now ? state.given : now;
   }
 
+  // --- Keeping your place when the editor is rebuilt ----------------------
+  // The two views hold the same words in a different page, so a place is found again by the words around it.
+
+  var placeToKeep = null;
+
+  // The editor's text, with a line end between blocks, and where each piece of it is in the page.
+  function textPieces(root) {
+    var walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), pieces = [], text = "", words = "", block = null;
+    var source = root.classList.contains("vditor-sv");
+    while (walk.nextNode()) {
+      var node = walk.currentNode, parent = node.parentElement;
+      if (!source) {
+        if (parent.closest(".vditor-ir__preview, .vditor-ir__marker--hide")) { continue; }
+        var now = parent.closest("p, h1, h2, h3, h4, h5, h6, li, td, th, pre, [data-block]");
+        if (block && now !== block) { text += "\n"; words += "\n"; }
+        block = now;
+      }
+      pieces.push({ node: node, start: text.length });
+      text += node.data;
+      // The normal view has an emoji's name and the emoji itself, and Source mode only the name.
+      words += !source && parent.closest("[data-type='emoji'] > [data-render]") ? " ".repeat(node.length) : node.data;
+    }
+    // The normal view draws a list's markers and boxes, so they aren't in its text.
+    if (source) { words = text.replace(/^([ \t>]*)((?:[-*+]|\d{1,9}[.)])(?:[ \t]+\[[ xX]\])?)(?=[ \t])/gm, function (all, indent, marker) {
+      return indent + " ".repeat(marker.length);
+    }); }
+    return { pieces: pieces, text: text, words: words };
+  }
+
+  // The normal view keeps a code block's text hidden beside the coloured copy it shows. Given a spot in one, this is it in the other.
+  function spotInOtherCopy(node, offset) {
+    var el = node.nodeType === 1 ? node : node.parentElement, here = el.closest("pre > code"), pre = here && here.parentElement;
+    var other = pre && (pre.classList.contains("vditor-ir__preview") ? pre.previousElementSibling : pre.nextElementSibling);
+    other = other && other.querySelector("code");
+    if (!other || other.textContent !== here.textContent) { return null; }
+    var before = document.createRange(), walk = document.createTreeWalker(other, NodeFilter.SHOW_TEXT);
+    before.selectNodeContents(here);
+    before.setEnd(node, offset);
+    for (var left = before.toString().length; walk.nextNode(); left -= walk.currentNode.length) {
+      if (left < walk.currentNode.length) { return { node: walk.currentNode, offset: left }; }
+    }
+    return null;
+  }
+
+  // Where a place is drawn. A closed code block's own text can still have a size, so its height doesn't say it's hidden.
+  function drawnSpot(node, offset) {
+    var el = node.nodeType === 1 ? node : node.parentElement, own = el.closest(".vditor-ir__marker--pre");
+    return (own && !own.closest(".vditor-ir__node--expand") && spotInOtherCopy(node, offset)) || { node: node, offset: offset };
+  }
+
+  function offsetInPieces(all, node, offset) {
+    var el = node.nodeType === 1 ? node : node.parentElement, spot = el.closest(".vditor-ir__preview") && spotInOtherCopy(node, offset);
+    if (spot) { node = spot.node; offset = spot.offset; }
+    var same = all.pieces.find(function (piece) { return piece.node === node; });
+    if (same) { return same.start + offset; }
+    // WebKit takes long to compare two places in a long document, so ask it as few times as possible.
+    var caret = document.createRange(), low = 0, high = all.pieces.length;
+    caret.setStart(node, offset);
+    while (low < high) {
+      var middle = (low + high) >> 1;
+      if (caret.comparePoint(all.pieces[middle].node, 0) > 0) { high = middle; } else { low = middle + 1; }
+    }
+    return low ? all.pieces[low - 1].start + all.pieces[low - 1].node.length : 0;
+  }
+
+  function placeInPieces(all, at, beforeWord) {
+    var found = null;
+    for (var i = 0; i < all.pieces.length; i++) {
+      var piece = all.pieces[i], length = piece.node.length;
+      if (beforeWord && at < piece.start + length) {
+        // Typing between an emoji and its hidden name is lost, so go before both.
+        var emoji = at <= piece.start && i && piece.node.parentElement.closest("[data-type='emoji']");
+        if (emoji && emoji.contains(all.pieces[i - 1].node)) { return { node: all.pieces[i - 1].node, offset: 0 }; }
+        return { node: piece.node, offset: Math.max(0, at - piece.start) };
+      }
+      if (piece.start >= at && found) { break; }
+      if (length) { found = { node: piece.node, offset: Math.min(length, Math.max(0, at - piece.start)) }; }
+    }
+    return found;
+  }
+
+  function lettersIn(text) {
+    var found = { letters: [], at: [] };
+    // A picture kept in the text is millions of letters that say nothing about the place.
+    text = text.replace(/;base64,[A-Za-z0-9+\/=]+/g, function (picture) { return " ".repeat(picture.length); });
+    text.replace(/[\p{L}\p{N}\p{Extended_Pictographic}]/gu, function (letter, at) { found.letters.push(letter); found.at.push(at); });
+    return found;
+  }
+
+  // The place in `to` that has the same words around it as `at` has in `from`.
+  function samePlace(from, at, to) {
+    var a = from.found || (from.found = lettersIn(from.words)), b = to.found || (to.found = lettersIn(to.words)), before = 0, reach = 24;
+    while (before < a.at.length && a.at[before] < at) { before += 1; }
+    var alike = function (there) {
+      var count = 0, i;
+      for (i = 1; i <= reach && i <= before && i <= there && a.letters[before - i] === b.letters[there - i]; i++) { count += 1; }
+      for (i = 0; i < reach && before + i < a.at.length && a.letters[before + i] === b.letters[there + i]; i++) { count += 1; }
+      return count;
+    };
+    // A box, an emoji's name or a footnote is in one view only or somewhere else, so the count of letters can be out.
+    var most = Math.min(reach, before) + Math.min(reach, a.at.length - before);
+    var best = Math.min(before, b.at.length);
+    // Of lines that say the same, it's the first, second or later one here and there alike.
+    var allLike = function (letters) {
+      var found = [], i;
+      for (var there = 0; there <= letters.length; there++) {
+        for (i = -reach; i < reach && a.letters[before + i] === letters[there + i]; i++) { /* the same so far */ }
+        if (i === reach) { found.push(there); }
+      }
+      return found;
+    };
+    var here = allLike(a.letters), same = allLike(b.letters);
+    if (here.length === same.length) { best = same[here.indexOf(before)]; }
+    var score = alike(best);
+    for (var away = 1; score < most && away <= Math.max(before, b.at.length); away++) {
+      [before + away, before - away].forEach(function (there) {
+        if (there < 0 || there > b.at.length) { return; }
+        var now = alike(there);
+        if (now > score) { score = now; best = there; }
+      });
+    }
+    var end = before ? a.at[before - 1] + a.letters[before - 1].length : 0;
+    var next = best < b.at.length ? b.at[best] : to.text.length;
+    var between = from.text.slice(end, at), restOfLine = from.text.slice(at).split("\n")[0];
+    if (best < b.at.length && (a.at[before] === at || ((!before || /\n/.test(between)) && /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(restOfLine)))) {
+      // A quote mark or an emoji's name can start the line. Marks that format it stay before the cursor.
+      for (var first = a.at[before]; first > at && from.text.charAt(first - 1) === to.text.charAt(next - 1) && !/[\s*_~`>|=[\]\\$^]/.test(to.text.charAt(next - 1)); first--) { next -= 1; }
+      return { at: next, beforeWord: true };
+    }
+    var place = best ? b.at[best - 1] + b.letters[best - 1].length : 0;
+    Array.from(between.split("\n")[0]).forEach(function (mark) {
+      if (place < next && to.text.startsWith(mark, place)) { place += mark.length; }
+    });
+    // The normal view ends a footnote's number and the like with an empty character, and typing goes after it.
+    if (to.text.charAt(place) === "\u200b") { place += 1; }
+    return { at: place, beforeWord: false };
+  }
+
+  // Where the letter beside a place is drawn. WebKit gives a cursor on an empty line no size.
+  function lineRect(root, node, offset) {
+    var drawnAt = drawnSpot(node, offset);
+    node = drawnAt.node;
+    offset = drawnAt.offset;
+    var letter = document.createRange();
+    if (node.nodeType === 3) {
+      // Vditor splits the text at the cursor a moment after the page is drawn, so the place can be in a later piece.
+      var next = node.nextSibling;
+      while (offset > node.length && next && next.nodeType === 3) { offset -= node.length; node = next; next = node.nextSibling; }
+      while (next && next.nodeType === 3 && !next.length) { next = next.nextSibling; }
+      var sides = [[node, offset - 1], [node, offset]];
+      if (offset === node.length && next && next.nodeType === 3) { sides.push([next, 0]); }
+      for (var i = 0; i < sides.length; i++) {
+        var text = sides[i][0], at = sides[i][1];
+        if (at < 0 || at >= text.length || text.data.charAt(at) === "\n") { continue; }
+        letter.setStart(text, at);
+        letter.setEnd(text, at + 1);
+        var drawn = letter.getBoundingClientRect();
+        if (drawn.height) { return drawn; }
+      }
+    }
+    for (var el = node.nodeType === 1 ? node : node.parentElement; el && el !== root; el = el.parentElement) {
+      var rect = el.getBoundingClientRect();
+      if (rect.height) { return rect; }
+    }
+    return null;
+  }
+
+  // The code block that scrolls by itself and has this line scrolled out of its view.
+  function codeHiding(node, offset, rect) {
+    var drawn = drawnSpot(node, offset).node, code = (drawn.nodeType === 1 ? drawn : drawn.parentElement).closest("pre > code");
+    if (!rect || !code || code.scrollHeight <= code.clientHeight + 1) { return null; }
+    var box = code.getBoundingClientRect();
+    return rect.top >= box.top && rect.bottom <= box.bottom ? null : code;
+  }
+
+  // Vditor gives a code block taller than the window its own scrolling, so bring the line into view in there first.
+  function scrollCodeTo(root, line, top) {
+    var rect = lineRect(root, line.node, line.offset), code = codeHiding(line.node, line.offset, rect);
+    if (!code) { return; }
+    var box = code.getBoundingClientRect();
+    var down = Math.min(top - shownBetween(root).top, code.clientHeight - 2 * rect.height);
+    code.scrollTop += rect.top - box.top - Math.max(0, down);
+  }
+
+  function shownBetween(root) {
+    var side = root.classList.contains("vditor-sv") ? root.getBoundingClientRect() : null;
+    return { top: Math.max(editorViewportTop(), side ? side.top : 0), bottom: Math.min(window.innerHeight, side ? side.bottom : window.innerHeight) };
+  }
+
+  function isShown(root, rect) {
+    var shown = shownBetween(root);
+    return !!rect && rect.top >= shown.top - 1 && rect.bottom <= shown.bottom + 1;
+  }
+
+  function currentPlace() {
+    var root = editingSurface(), selection = window.getSelection();
+    if (!root) { return null; }
+    var all = textPieces(root), place = { from: all };
+    if (selection.rangeCount && root.contains(selection.focusNode)) {
+      var rect = lineRect(root, selection.focusNode, selection.focusOffset);
+      place.cursor = offsetInPieces(all, selection.focusNode, selection.focusOffset);
+      if (isShown(root, rect) && !codeHiding(selection.focusNode, selection.focusOffset, rect)) { place.line = place.cursor; place.top = rect.top; }
+    }
+    var scroller = root.classList.contains("vditor-sv") ? root : document.scrollingElement;
+    place.atTop = scroller.scrollTop < 2;
+    // With the cursor out of view, it's the lines being read that stay.
+    if (place.line === undefined && !place.atTop) {
+      var shown = shownBetween(root), left = root.getBoundingClientRect().left + parseFloat(getComputedStyle(root).paddingLeft) + 4;
+      for (var y = shown.top + 10; y < shown.bottom; y += 10) {
+        var spot = document.caretRangeFromPoint(left, y);
+        if (!spot || !root.contains(spot.startContainer) || spot.startContainer === root) { continue; }
+        var line = lineRect(root, spot.startContainer, spot.startOffset);
+        if (!line || line.top < shown.top - 1) { continue; }
+        place.line = offsetInPieces(all, spot.startContainer, spot.startOffset);
+        place.top = line.top;
+        break;
+      }
+    }
+    return place;
+  }
+
+  function returnToPlace() {
+    var place = placeToKeep, root = editingSurface();
+    placeToKeep = null;
+    if (!place || !root) { return; }
+    var all = textPieces(root);
+    var find = function (at) {
+      if (at === undefined) { return null; }
+      var same = samePlace(place.from, at, all);
+      return placeInPieces(all, same.at, same.beforeWord);
+    };
+    var cursor = find(place.cursor), line = place.line === place.cursor ? cursor : find(place.line);
+    if (cursor) { putCursorIn(root, cursor.node, cursor.offset); } else { root.focus({ preventScroll: true }); }
+    if (!line) { return; }
+    keepLineAt(root, line, place);
+  }
+
+  // Pictures, diagrams and the preview are drawn a little later and move the lines, so put the line back until then,
+  // unless the person or the app has moved since.
+  function keepLineAt(root, line, place) {
+    var scroller = pageScroller(), preview = document.querySelector("#editor .vditor-preview");
+    var put = null, tall = 0, drawn = 0, until = Date.now() + 2000, stopped = false;
+    var moves = ["wheel", "keydown", "mousedown", "paste", "beforeinput"];
+    var stop = function () {
+      stopped = true;
+      moves.forEach(function (type) { window.removeEventListener(type, stop, true); });
+    };
+    moves.forEach(function (type) { window.addEventListener(type, stop, true); });
+    var step = function () {
+      if (stopped || root !== editingSurface() || !root.contains(line.node)) { stop(); return; }
+      var now = scroller.scrollTop;
+      if (put !== null && Math.abs(now - put) > 1 &&
+          (scroller.scrollHeight === tall || now < scroller.scrollHeight - scroller.clientHeight - 1)) { stop(); return; }
+      scrollCodeTo(root, line, place.top);
+      var rect = lineRect(root, line.node, line.offset);
+      if (rect && !(place.atTop && now < 2 && isShown(root, rect))) { scroller.scrollTop += rect.top - place.top; }
+      put = scroller.scrollTop;
+      tall = scroller.scrollHeight;
+      if (state.mode === "sv" && preview && preview.scrollHeight !== drawn) {
+        // Vditor moves the preview along when the typing side scrolls.
+        drawn = preview.scrollHeight;
+        root.dispatchEvent(new Event("scroll"));
+      }
+      if (Date.now() < until) { setTimeout(step, 60); } else { stop(); }
+    };
+    step();
+  }
+
   // Vditor has no live mode switch; recreate while preserving content.
   function rebuild() {
     if (vditor) {
+      if (ready) { try { placeToKeep = currentPlace(); } catch (e) { placeToKeep = null; } }
       try {
         var text = currentText();
         // Undone edits may have been saved in the normal view's version meanwhile, so have the file written again.
@@ -2921,6 +3294,15 @@
     el.addEventListener("input", guard, true);
     // After the guard, which stops the events it holds back from reaching these.
     el.addEventListener("input", keepLineEnds, true);
+    el.addEventListener("input", function (e) {
+      if (!e.isComposing && e.data && /^insert/.test(e.inputType)) { indentListCode(e.data); }
+    }, true);
+    el.addEventListener("compositionend", function (e) { if (e.data && !writingToolsActive) { indentListCode(e.data); } }, true);
+    el.addEventListener("paste", function (e) {
+      // Vditor leaves out a paste with no words in it.
+      var data = e.clipboardData;
+      if (data && !data.files.length && data.getData("text/plain").trim() && !writingToolsActive) { indentListCode(""); }
+    }, true);
     el.addEventListener("input", noteTyping, true);
     el.addEventListener("input", joinFormattingAtCaret, true);
   }
@@ -3438,6 +3820,29 @@
     e.target.dispatchEvent(paste);
   }
 
+  // Vditor reads what's pasted as a document of its own, where a first line of --- starts front matter. Only a
+  // document's own first lines can be that, so anywhere else the rule is written as ***.
+  function pasteRule(e, dt) {
+    var html = dt.getData("text/html"), text = html ? vditor.vditor.lute.HTML2Md(html) : dt.getData("text/plain");
+    var rule = /^((?:\s*\n)? {0,3})---(?=[^\S\n]*(?:\n|$))/, sel = window.getSelection(), root = editingSurface();
+    if (state.mode === "sv" || !rule.test(text) || !sel.rangeCount || !root.contains(sel.focusNode) || copiedAsCode(html)) { return; }
+    var range = sel.getRangeAt(0), at = range.startContainer, near = at.nodeType === 1 ? at : at.parentElement;
+    if (codeAt(range) || near.closest("[data-type$='-block'],[data-type='yaml-front-matter']")) { return; }
+    var ahead = document.createRange(), block = near;
+    ahead.selectNodeContents(root);
+    ahead.setEnd(at, range.startOffset);
+    while (block !== root && block.parentElement !== root) { block = block.parentElement; }
+    while (block && (block = block.previousElementSibling) && block.tagName === "P") { /* a blank line */ }
+    if (!block && !hasWordsIn(ahead) && /^\s*---[^\S\n]*\n(?:[\s\S]*\n)?---[^\S\n]*(?:\n|$)/.test(text)) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var clean = new DataTransfer();
+    // Lute drops the space behind the last words.
+    var space = html ? / *(?=[\r\n]*$)/.exec(dt.getData("text/plain"))[0] : "";
+    clean.setData("text/plain", text.replace(rule, "$1***").replace(/\s*$/, function (end) { return space + end; }));
+    e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean }));
+  }
+
   // Vditor writes a pasted heading's words twice when they're underlined with === or ---, so give it one with #.
   function pasteHeadings(e, dt) {
     var text = dt.getData("text/plain");
@@ -3480,10 +3885,7 @@
     var line = node && node.closest(source ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");
     // The editor itself is a <pre>, so only a code block inside the line counts, such as one in a list.
     if (!line || !line.contains(range.endContainer) || (!source && line.contains(node.closest("pre")))) { return; }
-    // Selected from its first letter, code starts in the hidden backtick in front of it.
-    var end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
-    var code = node.closest("code") || (node.closest(".vditor-ir__marker") && end.closest("code"));
-    var inCode = !source && !!code && line.contains(code) && (code.contains(node) || code.parentElement === node.parentElement);
+    var code = codeAt(range), inCode = !source && !!code && line.contains(code);
     if (inCode || /^ +$/.test(text)) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -3501,9 +3903,7 @@
         part.selectNodeContents(inside);
         if (!after) { part.setEnd(range.startContainer, range.startOffset); }
         else if (inside.contains(range.endContainer)) { part.setStart(range.endContainer, range.endOffset); }
-        part = part.cloneContents();
-        part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
-        return /\S/.test(part.textContent);
+        return hasWordsIn(part);
       };
       // A backslash that's already there, or the last one pasted, stays a word when a bar comes right after it.
       var beside = document.createRange();
@@ -3598,6 +3998,24 @@
     }, 0);
   }
 
+  // Selected from its first letter, code starts in the hidden backtick in front of it.
+  function codeAt(range) {
+    var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    var end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+    var code = node.closest("code") || (node.closest(".vditor-ir__marker") && end.closest("code"));
+    return code && (code.contains(node) || code.parentElement === node.parentElement) ? code : null;
+  }
+
+  // Whether there are words or a picture in it, besides the marks that make them bold, a link and so on.
+  function hasWordsIn(range) {
+    var part = range.cloneContents();
+    // A tag written in the file is all marker. A picture's or a comment stands for something, <kbd> only for its words.
+    part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) {
+      if (!mark.closest("[data-type='html-inline']") || !/^<(!--|(img|input|embed|iframe|video|audio|picture|object|svg)\b)/i.test(mark.textContent)) { mark.remove(); }
+    });
+    return /[^\s\u200b]/.test(part.textContent) || !!part.querySelector("img");
+  }
+
   function isOneParagraph(text, html) {
     var blocks = pastedBlocks(text, html);
     return blocks.length === 1 && blocks[0].tagName === "P";
@@ -3661,8 +4079,21 @@
     return list.nextElementSibling;
   }
 
+  // Vditor's own test for what a code editor or a terminal copied, which it pastes as code, line for line.
+  function copiedAsCode(html) {
+    if (!html) { return false; }
+    var page = document.createElement("template"), body = Lute.Sanitize(new DOMParser().parseFromString(html, "text/html").body.innerHTML);
+    page.innerHTML = body;
+    var only = page.content.childElementCount === 1 && page.content.firstElementChild;
+    return body.indexOf('\n<p class="p1">') === 0 || (!!only && (only.style.fontFamily.indexOf("monospace") > -1 ||
+      page.content.querySelectorAll("pre").length === 1 ||
+      (only.tagName === "TABLE" && !!only.querySelector(".line-number") && !!only.querySelector(".line-content"))));
+  }
+
   function pastedBlocks(text, html) {
     var lute = vditor.vditor.lute;
+    // One line of code goes in among the words, unless its line end came along.
+    if (copiedAsCode(html)) { return blocksOf(/\n/.test(text || html) || /<pre[\s>]/i.test(html) ? "<pre></pre>" : "<p></p>"); }
     return blocksOf(html ? lute.HTML2VditorIRDOM(html) : lute.Md2VditorIRDOM(text));
   }
 
@@ -3719,9 +4150,10 @@
       if (e.type === "drop") { dropInSource(e, dt); }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
+        if (!e.defaultPrevented) { pasteRule(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
         if (!e.defaultPrevented) { pasteTyped(e, dt); }
-        if (!e.defaultPrevented && state.mode !== "sv") { keepAfterList(dt); countPaste(); }
+        if (!e.defaultPrevented && state.mode !== "sv") { makeRoom(dt); keepAfterList(dt); countPaste(); }
       }
       return;
     }
@@ -3761,32 +4193,114 @@
       return;
     }
     if (!sel.isCollapsed) { startPaste(); document.execCommand("delete"); }
-    if (state.mode !== "sv") { splitParagraph(root, text); }
+    if (state.mode !== "sv") { splitParagraph(root, text, ""); }
     var at = window.getSelection().focusNode;
     var plain = new DataTransfer();
     plain.setData("text/plain", text);
     (at.nodeType === 1 ? at : at.parentElement).dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: plain }));
   }
 
+  function makeRoom(dt) {
+    var text = dt.getData("text/plain"), html = dt.getData("text/html"), sel = window.getSelection(), root = editingSurface();
+    var at = sel.rangeCount && root.contains(sel.focusNode) && sel.getRangeAt(0).startContainer;
+    if (!state.editable || !at || !splittableAt(root, at) || !/\S/.test(html || text) || !pastedBlocks(text, html).length || isOneParagraph(text, html)) { return; }
+    if (!sel.isCollapsed) { document.execCommand("delete"); }
+    splitParagraph(root, text, html);
+  }
+
+  // The paragraph at a place, if it stands on its own or in a quote.
+  function splittableAt(root, at) {
+    var line = at && (at.nodeType === 1 ? at : at.parentElement).closest("p"), above = line && line.parentElement;
+    while (above && above !== root && above.tagName === "BLOCKQUOTE") { above = above.parentElement; }
+    return above === root ? line : null;
+  }
+
   // Vditor puts several blocks below the paragraph they're pasted into, so the words behind the caret go below them
   // first. It puts a single paragraph in among the words there and drops the line ends around it.
-  function splitParagraph(root, text) {
-    var sel = window.getSelection(), single = isOneParagraph(text, "");
-    function paragraph() {
-      var at = sel.focusNode, found = at && (at.nodeType === 1 ? at : at.parentElement).closest("p");
-      return found && found.parentElement === root ? found : null;
+  function splitParagraph(root, text, html) {
+    var sel = window.getSelection(), single = isOneParagraph(text, html);
+    var before = single && /^[^\S\r\n]*[\r\n]/.test(text), after = !single || /[\r\n]\s*$/.test(text);
+    if (!before && !after) { return; }
+    function side(within, ahead) {
+      var part = document.createRange();
+      part.selectNodeContents(within);
+      if (ahead) { part.setEnd(sel.focusNode, sel.focusOffset); } else { part.setStart(sel.focusNode, sel.focusOffset); }
+      return hasWordsIn(part);
+    }
+    function putBeside(first, last, wordsAhead) {
+      var beside = document.createRange();
+      if (wordsAhead) { beside.setStartAfter(last); } else { beside.setStartBefore(first); }
+      sel.removeAllRanges();
+      sel.addRange(beside);
     }
     function hasWords(ahead) {
-      var line = paragraph(), side = document.createRange();
-      if (!line) { return false; }
-      side.selectNodeContents(line);
-      if (ahead) { side.setEnd(sel.focusNode, sel.focusOffset); } else { side.setStart(sel.focusNode, sel.focusOffset); }
-      return /[^\s\u200b]/.test(side.toString());
+      var line = splittableAt(root, sel.focusNode);
+      return !!line && side(line, ahead);
     }
-    if (single && /^[^\S\r\n]*[\r\n]/.test(text) && hasWords(true)) { document.execCommand("insertParagraph"); }
-    if ((single && !/[\r\n]\s*$/.test(text)) || !hasWords(false)) { return; }
-    document.execCommand("insertParagraph");
-    var above = paragraph();
+    function texts(within) {
+      var walk = document.createTreeWalker(within, NodeFilter.SHOW_TEXT), found = [];
+      while (walk.nextNode()) { if (/[^\u200b]/.test(walk.currentNode.data)) { found.push(walk.currentNode); } }
+      return found;
+    }
+    // WebKit makes a space at either side of the split non-breaking, which would stay in the file.
+    function split() {
+      var within = splittableAt(root, sel.focusNode), ahead = document.createRange(), behind = document.createRange();
+      ahead.selectNodeContents(within);
+      ahead.setEnd(sel.focusNode, sel.focusOffset);
+      behind.selectNodeContents(within);
+      behind.setStart(sel.focusNode, sel.focusOffset);
+      var spaceAhead = / $/.test(ahead.toString()), spaceBehind = /^ /.test(behind.toString());
+      document.execCommand("insertParagraph");
+      var below = splittableAt(root, sel.focusNode), first = below && texts(below)[0];
+      var last = below && below.previousElementSibling && texts(below.previousElementSibling).pop();
+      if (spaceBehind && first) { first.data = first.data.replace(/^\u00a0/, " "); }
+      if (spaceAhead && last) { last.data = last.data.replace(/\u00a0$/, " "); }
+    }
+    // Split in two, bold text or a link would show its marks, so the paste goes beside it.
+    var line = splittableAt(root, sel.focusNode), at = sel.focusNode, marked = null;
+    for (; line && at !== line; at = at.parentNode) { if (at.nodeType === 1 && at.classList.contains("vditor-ir__node")) { marked = at; } }
+    if (marked) {
+      var ahead = document.createRange();
+      ahead.selectNodeContents(marked);
+      ahead.setEnd(sel.focusNode, sel.focusOffset);
+      putBeside(marked, marked, marked.getAttribute("data-type") === "html-inline" ? !!ahead.toString() : side(marked, true));
+    }
+    // So would the words between two tags, such as <kbd> and </kbd>. The outermost pair around the caret comes last.
+    var open = [], pair = null;
+    (line ? Array.from(line.querySelectorAll("[data-type='html-inline']")) : []).forEach(function (tag) {
+      var name = /^<(\/?)([a-z][\w-]*)/i.exec(tag.textContent.replace(/\u200b/g, ""));
+      if (!name) { return; }
+      if (!name[1]) { open.push({ tag: tag, name: name[2].toLowerCase() }); return; }
+      for (var i = open.length - 1; i >= 0 && open[i].name !== name[2].toLowerCase(); i -= 1) { /* a tag that isn't closed */ }
+      if (i < 0) { return; }
+      var around = document.createRange(), first = open[i].tag;
+      open.length = i;
+      around.setStartAfter(first);
+      around.setEndBefore(tag);
+      if (around.comparePoint(sel.focusNode, sel.focusOffset) === 0) { pair = [first, tag]; }
+    });
+    if (pair) {
+      var inside = document.createRange();
+      inside.setStartAfter(pair[0]);
+      inside.setEnd(sel.focusNode, sel.focusOffset);
+      putBeside(pair[0], pair[1], hasWordsIn(inside));
+    }
+    if (before && hasWords(true)) { split(); }
+    if (!after || !hasWords(false)) { return; }
+    if (!hasWords(true)) {
+      var words = splittableAt(root, sel.focusNode), empty = words.cloneNode(false);
+      empty.appendChild(document.createElement("br"));
+      words.before(empty);
+      sel.collapse(empty, 0);
+      setTimeout(function () {
+        if (!empty.isConnected || /[^\s\u200b]/.test(empty.textContent) || empty.querySelector("img") || empty.contains(sel.focusNode)) { return; }
+        empty.remove();
+        root.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      }, 0);
+      return;
+    }
+    split();
+    var above = splittableAt(root, sel.focusNode);
     above = above && above.previousElementSibling;
     if (above) { sel.selectAllChildren(above); sel.collapseToEnd(); }
   }
