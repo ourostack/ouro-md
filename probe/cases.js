@@ -41,4 +41,6 @@ module.exports=async p=>{
   console.log('   CELL',JSON.stringify((await go(h,{md:T,at:'Green'})).split('\n').slice(2).join('\n')))}
  console.log('=== #501');
  for(const [h,w] of K){const x=(await go(h,{md:'First.\n',at:'First.',after:6})).trim();console.log(x===w?'same':'DIFF '+h+'\n   want '+JSON.stringify(w)+'\n   got  '+JSON.stringify(x))}
+ console.log('=== Source mode');await p.evaluate(()=>window.ouro.setMode('sv'));await p.waitForTimeout(800);
+ for(const h of C)console.log(h+'\n   SV',JSON.stringify(await go(h,{md:'Thefirst.\n',at:'first'})));
 };
