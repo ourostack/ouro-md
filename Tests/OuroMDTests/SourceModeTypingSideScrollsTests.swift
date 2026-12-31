@@ -651,7 +651,7 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         let around = (1...30).map { "Paragraph \($0)." }.joined(separator: "\n\n")
         let alike = Array(repeating: "- :x: No", count: 20).joined(separator: "\n")
         let document = "\(alike)\n\n\(around)\n\nfirst alpha\nsecond beta\nthird gamma\n\n\(around)\n"
-        for (words, nth, expected) in [("No", 18, 18.0), ("third", 0, 83.0)] {
+        for (words, nth, expected) in [("No", 18, 18), ("third", 0, 83)] {
             model.setMode("sv")
             try await waitForMode("sv")
             model.bridge?.setMarkdown(document)
@@ -671,18 +671,24 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             """, arguments: ["words": words, "nth": nth], contentWorld: .page) as? Double
             model.setMode("ir")
             try await waitForMode("ir")
-            try await Task.sleep(for: .milliseconds(1300))
-            let after = try await web.callAsyncJavaScript("""
+            let expectedTop = try XCTUnwrap(before)
+            let settledTop = try await waitForPosition("the line's height in the window", near: expectedTop, within: 15) {
+                try await web.evaluateJavaScript("""
+                const selection = getSelection(), node = selection.focusNode, at = selection.focusOffset;
+                if (!node || node.nodeType !== Node.TEXT_NODE || at >= node.length) return null;
+                const letter = document.createRange();
+                letter.setStart(node, at);
+                letter.setEnd(node, at + 1);
+                return letter.getBoundingClientRect().top;
+                """) as? Double
+            }
+            XCTAssertEqual(settledTop, expectedTop, accuracy: 15, "the line's height in the window: \(words)")
+            let found = try await web.callAsyncJavaScript("""
             document.execCommand('insertText', false, 'X');
-            const typed = getSelection().focusNode, letter = document.createRange(), at = getSelection().focusOffset;
-            letter.setStart(typed, at - 1);
-            letter.setEnd(typed, at);
             const lines = window.__ouroEditor.getValue().split('\\n');
-            return [letter.getBoundingClientRect().top, lines.findIndex((line) => line.includes('X' + words))];
-            """, arguments: ["words": words], contentWorld: .page) as? [Double]
-            let found = try XCTUnwrap(after)
-            XCTAssertEqual(found[1], expected, "the line the cursor is in: \(words)")
-            if words == "third" { XCTAssertEqual(found[0], try XCTUnwrap(before), accuracy: 15, "the line's height in the window") }
+            return lines.findIndex((line) => line.includes('X' + words));
+            """, arguments: ["words": words], contentWorld: .page) as? Int
+            XCTAssertEqual(try XCTUnwrap(found), expected, "the line the cursor is in: \(words)")
         }
     }
 
@@ -754,9 +760,12 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         """, contentWorld: .page) as? Double
         model.setMode("ir")
         try await waitForMode("ir")
-        try await Task.sleep(for: .milliseconds(1300))
-        let after = try await web.callAsyncJavaScript(top + "return letters(side, 'row61 ').getBoundingClientRect().top;", contentWorld: .page) as? Double
-        XCTAssertEqual(try XCTUnwrap(after), try XCTUnwrap(before), accuracy: 25, "the line's height in the window")
+        let expectedTop = try XCTUnwrap(before)
+        let after = try await waitForPosition("the line's height in the window", near: expectedTop, within: 25) {
+            try await web.callAsyncJavaScript(top + "return letters(side, 'row61 ').getBoundingClientRect().top;",
+                                              contentWorld: .page) as? Double
+        }
+        XCTAssertEqual(after, expectedTop, accuracy: 25, "the line's height in the window")
     }
 
     private func waitForMode(_ mode: String) async throws {
@@ -766,6 +775,26 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTFail("the \(mode) view never came")
+    }
+
+    private func waitForPosition(_ what: String, near expected: Double, within accuracy: Double,
+                                 read: () async throws -> Double?) async throws -> Double {
+        var previous: Double?
+        var latest: Double?
+        var steadyReads = 0
+        for _ in 0..<100 {
+            latest = try await read()
+            if let position = latest, abs(position - expected) <= accuracy {
+                steadyReads = previous.map { abs(position - $0) <= 1 } == true ? steadyReads + 1 : 1
+                if steadyReads == 5 { return position }
+            } else {
+                steadyReads = 0
+            }
+            previous = latest
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("timed out waiting for \(what) near \(expected); last position: \(String(describing: latest))")
+        return try XCTUnwrap(latest)
     }
 
     /// ourostack/ouro-md#387: once anything was edited, Vditor's own Backspace still joined the paragraph to the one above.
