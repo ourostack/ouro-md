@@ -701,6 +701,28 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    func testPastingOverWordsInACellKeepsNonBreakingSpaces() async throws {
+        for (text, expected) in [(" \u{a0}x", "a \u{a0}x z"), ("x\u{a0} ", "a x\u{a0} z")] {
+            let saved = try await paste(text, in: inCell("a kg z"), at: "kg", selecting: 2)
+            XCTAssertTrue(saved.contains("| Swift | \(expected) |"), saved.debugDescription)
+        }
+        // The caret can be in another cell before the paste is done.
+        model.bridge?.setMarkdown("| 5 kg | 6\u{a0}kg |\n| --- | --- |\n")
+        try await Task.sleep(for: .milliseconds(300))
+        let saved = try await web.callAsyncJavaScript("""
+        const [first, second] = Array.from(document.querySelectorAll('.vditor-ir th'), cell => cell.firstChild);
+        document.querySelector('.vditor-ir .vditor-reset').focus();
+        getSelection().setBaseAndExtent(first, 0, first, 1);
+        const data = new DataTransfer();
+        data.setData('text/plain', '7');
+        first.parentElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        getSelection().collapse(second, 1);
+        await new Promise(done => setTimeout(done, 300));
+        return window.ouro.getValue();
+        """, contentWorld: .page) as? String
+        XCTAssertTrue(try XCTUnwrap(saved).contains("| 7 kg | 6\u{a0}kg |"), saved.debugDescription)
+    }
+
     func testWordsPastedInACellTakeTheFormattingTheyReplace() async throws {
         for (open, close) in [("**", "**"), ("*", "*"), ("~~", "~~"), ("[", "](https://e.com)")] {
             let saved = try await paste("one\ntwo", in: inCell("a \(open)net\(close) z"), at: "net", selecting: 3)

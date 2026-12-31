@@ -4330,16 +4330,19 @@
     keepSpaces(lettersIn(cell), words.front);
     keepSpaces(lettersIn(cell).reverse(), words.back.reverse());
   }
+  function cellNumber(cell) { return Array.from(editingSurface().querySelectorAll("td,th")).indexOf(cell); }
   // Putting `text` over a selection can leave non-breaking spaces at its ends, which would stay in the file.
   function keepSpacesAround(range, text) {
     var cell = caretCell(), words = cell.contains(range.startContainer) && cell.contains(range.endContainer) && lettersAround(cell, range);
     if (!words) { return; }
     var front = words.front, back = words.back.reverse();
-    if (/\S/.test(front.join(""))) { front = front.concat(/^ */.exec(text)[0].split("")); }
-    if (/\S/.test(back.join(""))) { back = back.concat(/ *$/.exec(text)[0].split("")); }
+    // Vditor drops a pasted end space that comes next to a non-breaking one.
+    if (/\S/.test(front.join("")) && !/^ +\u00a0/.test(text)) { front = front.concat(/^ */.exec(text)[0].split("")); }
+    if (/\S/.test(back.join("")) && !/\u00a0 +$/.test(text)) { back = back.concat(/ *$/.exec(text)[0].split("")); }
+    var place = cellNumber(cell);
     setTimeout(function () {
       cell = caretCell();
-      if (!cell) { return; }
+      if (!cell || cellNumber(cell) !== place) { return; }
       var ahead = keepSpaces(lettersIn(cell), front), behind = keepSpaces(lettersIn(cell).reverse(), back);
       if (ahead || behind) { vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true })); }
     }, 0);
@@ -4406,7 +4409,7 @@
   function placeInCell() {
     var cell = caretCell(), letters = lettersIn(cell), caret = window.getSelection().getRangeAt(0);
     var front = letters.filter(function (one) { return caret.comparePoint(one.node, one.at) < 0; });
-    return { cell: Array.from(editingSurface().querySelectorAll("td,th")).indexOf(cell), front: front.length, words: cellWords(letters) };
+    return { cell: cellNumber(cell), front: front.length, words: cellWords(letters) };
   }
   function caretWherePasted() {
     var step = undoStep(), place = step && step.pastedAt, cell = place && editingSurface().querySelectorAll("td,th")[place.cell];
