@@ -631,7 +631,7 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
     /// A page can't read another window's `application/editor`, so a drop without it is what one from another window or app looks like.
     func testTextDroppedFromElsewhereLeavesTheSelectionAlone() async throws {
         for (dropped, html, expected) in [("Boats", nil, "More Boats below."), ("**a_b**\n\nTwo", nil, "More**a_b**\n\nTwo below."),
-                                          ("one two", "<b>one</b> two", "More**one** two below.")] {
+                                          ("one two", "<b>one </b>two", "More**one** two below.")] {
             try await loadAndEdit()
             let now = try await drag("First", onto: "More below.", after: 4, dropped: dropped, html: html, fromHere: false)
             XCTAssertEqual(now, "Title.\n\nFirst line.\n\n\(expected)\n\nLast wordsX")
@@ -643,10 +643,11 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         let carried = try await inSource("""
         select('line.\\n\\nMore');
         const data = new DataTransfer();
+        data.setData('text/html', 'line.<br><br>More');
         side.firstElementChild.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: data }));
-        return data.getData('text/plain');
+        return data.getData('text/plain') + '|' + data.getData('text/html');
         """)
-        XCTAssertEqual(carried, "line.\n\nMore")
+        XCTAssertEqual(carried, "line.\n\nMore|")
     }
 
     func testUndoRightAfterADragTakesBackTheDragAlone() async throws {
