@@ -4202,7 +4202,7 @@
     side.setEnd(range.startContainer, range.startOffset);
     if (edges[1] && (source || side.toString().trim())) {
       insertAtCursor(edges[1]);
-      breakableSpaces();
+      breakableSpaces("", edges[1].length);
     }
     if (edges[2]) {
       setTimeout(function () {
@@ -4230,14 +4230,17 @@
   }
 
   // In a table cell WebKit types a non-breaking space beside formatted text or at the cell's end, which would stay in
-  // the file. This makes the ones in front of `typed`, the text just before the caret, plain, or only the last `count`.
+  // the file. This makes the ones in front of `typed`, the text just before the caret, plain, or only the last `count`:
+  // of several spaces typed together, WebKit makes every other one non-breaking.
   function breakableSpaces(typed, count) {
     var sel = window.getSelection(), at = sel.anchorNode, end = sel.anchorOffset, from = end - (typed || "").length;
-    if (!at || at.nodeType !== 3 || from < 0 || at.data.slice(from, end) !== (typed || "") || !/\u00a0+$/.test(at.data.slice(0, from))) { return false; }
-    at.data = at.data.slice(0, from).replace(/\u00a0+$/, function (s) {
+    if (!at || at.nodeType !== 3 || from < 0 || at.data.slice(from, end) !== (typed || "")) { return false; }
+    var before = at.data.slice(0, from), plain = before.replace(count ? /[ \u00a0]+$/ : /\u00a0+$/, function (s) {
       var kept = Math.max(0, s.length - (count || s.length));
       return s.slice(0, kept) + " ".repeat(s.length - kept);
-    }) + at.data.slice(from);
+    });
+    if (plain === before) { return false; }
+    at.data = plain + at.data.slice(from);
     sel.collapse(at, end);
     return true;
   }

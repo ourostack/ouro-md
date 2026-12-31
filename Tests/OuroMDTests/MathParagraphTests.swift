@@ -97,8 +97,8 @@ final class MathParagraphTests: XCTestCase {
             let parsed = try XCTUnwrap(result)
             XCTAssertFalse(try XCTUnwrap(parsed["html"]).contains("math-block"), markdown)
             if markdown.hasPrefix("|") {
-                // The editor restores Lute's dropped cell-boundary space before saving.
-                XCTAssertTrue(try XCTUnwrap(parsed["saved"]).contains("The area is$$x^2$$ here."), markdown)
+                // The table's columns are lined up again, so only the cell's words are compared.
+                XCTAssertTrue(try XCTUnwrap(parsed["saved"]).contains("The area is $$x^2$$ here."), markdown)
             } else {
                 XCTAssertEqual(parsed["saved"], markdown, markdown)
             }
