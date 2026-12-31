@@ -608,18 +608,35 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     /// ourostack/ouro-md#518
     func testABarPastedAfterABackslashKeepsBothAndTheirSpace() async throws {
+        try await recordEditsSoon()
         for (cell, text, words, code) in [(#"C:\"#, "| q `a  b` ", #"C:\| q a  b w"#, " <code:a  b>"), (#"C:\"#, "| q `a b` ", #"C:\| q a b w"#, " <code:a b>"),
-                                          (#"C:\"#, " | q\nr", #"C:\ | q<br>rw"#, ""), (#"C:\"#, "| q", #"C:\| qw"#, ""), (#"C:\"#, "| q/r", #"C:\| q/rw"#, ""),
-                                          (#"C:\"#, " | q", #"C:\ | qw"#, ""), (#"`C:\`"#, "| q\nr", #"C:\| q rw"#, #" <code:C:\| q rw>"#), (#"`C:\`"#, "| q", #"C:\| qw"#, #" <code:C:\| qw>"#)] {
+                                          (#"C:\"#, " | q\nr", #"C:\ | q<br>rw"#, ""), (#"C:\"#, "| q", #"C:\| qw"#, "")] {
             _ = try await paste(text, in: inCell(cell), at: #"C:\"#, after: 3)
             try await type("w")
             try await assertSavedCell(shows: words + code)
         }
+    }
+
+    func testMoreWordsPastedWithABarAfterABackslashStay() async throws {
+        try await recordEditsSoon()
+        for (cell, text, words, code) in [(#"C:\"#, "| q/r", #"C:\| q/rw"#, ""), (#"C:\"#, " | q", #"C:\ | qw"#, ""), (#"`C:\`"#, "| q\nr", #"C:\| q rw"#, #" <code:C:\| q rw>"#), (#"`C:\`"#, "| q", #"C:\| qw"#, #" <code:C:\| qw>"#)] {
+            _ = try await paste(text, in: inCell(cell), at: #"C:\"#, after: 3)
+            try await type("w")
+            try await assertSavedCell(shows: words + code)
+        }
+    }
+
+    func testABackslashPastedBeforeABarKeepsBoth() async throws {
+        try await recordEditsSoon()
         for (text, html, words, code) in [(#"C:\"#, nil, #"a C:\| z"#, ""), (#"`q  r` C:\"#, nil, #"a q  r C:\| z"#, " <code:q  r>"), (#"`q r` C:\"#, nil, #"a q r C:\| z"#, " <code:q r>"),
                                           (#"C:\"#, #"<span>C:\</span>"#, #"a C:\| z"#, "")] as [(String, String?, String, String)] {
             _ = try await paste(text, html: html, in: inCell(#"a \| z"#), at: "| z")
             try await assertSavedCell(shows: words + code)
         }
+    }
+
+    func testSpacesPastedBeforeABackslashAndABarStay() async throws {
+        try await recordEditsSoon()
         for (count, kept, rich) in [(1, 1, false), (1, 1, true), (2, 2, true), (3, 3, true), (4, 3, true)] {
             let text = String(repeating: " ", count: count) + #"C:\"#
             _ = try await paste(text, html: rich ? "<span>\(text)</span>" : nil, in: inCell(#"a\| z"#), at: "| z")
@@ -767,46 +784,63 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     func testATypedSpaceInACellIsAPlainOneAfterUndoAndRedo() async throws {
-        let bold = "<b>net</b>"
-        for (cell, html, steps, expected) in [
-            ("1", bold, [" ", "undo", "redo"], "1**net** y"),
-            ("1", bold, [" ", " ", "undo"], "1**net** y"),
-            // Undoing a paste leaves the caret behind the space typed before it.
-            ("1", nil, [" ", "paste", "undo"], "1net y"),
-            ("1", bold, [" ", "paste", "undo"], "1**net** y"),
-            ("$x^2$ 1", bold, [" ", "paste", "undo"], "$x^2$ 1**net** y"),
-            // The formula isn't drawn yet when the space comes back.
-            ("$x^2$ 1", bold, [" ", "undo", "redo"], "$x^2$ 1**net** y"),
-            // Another space, typed on purpose, stood there first.
-            ("1", bold, ["\u{a0}", "delete", " ", "undo", "undo"], "1**net**\u{a0}y"),
-        ] as [(String, String?, [String], String)] {
-            for pastes in expected.contains("\u{a0}") ? [true] : [false, true] {
-                let place = cell == "1" ? "1" : " 1"
-                _ = try await paste("net", html: html, in: inCell(cell), at: place, after: place.count)
-                // Vditor adds an undo step some time after an edit.
-                try await Task.sleep(for: .seconds(2))
-                let undoSteps = "window.__ouroEditor.vditor.undo.ir.undoStack.length"
-                for step in steps {
+        try await assertTypedAfterSteps("1", [" ", "undo", "redo"], "1**net** y")
+        try await assertTypedAfterSteps("1", [" ", " ", "undo"], "1**net** y")
+    }
+
+    func testUndoingAPasteInACellLeavesTheCaretBehindTheSpaceTypedBeforeIt() async throws {
+        try await assertTypedAfterSteps("1", html: nil, [" ", "paste", "undo"], "1net y")
+        try await assertTypedAfterSteps("1", [" ", "paste", "undo"], "1**net** y")
+    }
+
+    func testATypedSpaceInACellWithAFormulaIsAPlainOneAfterUndo() async throws {
+        try await assertTypedAfterSteps("$x^2$ 1", [" ", "paste", "undo"], "$x^2$ 1**net** y")
+        // The formula isn't drawn yet when the space comes back.
+        try await assertTypedAfterSteps("$x^2$ 1", [" ", "undo", "redo"], "$x^2$ 1**net** y")
+    }
+
+    func testANonBreakingSpaceTypedInACellComesBackWithUndo() async throws {
+        try await assertTypedAfterSteps("1", ["\u{a0}", "delete", " ", "undo", "undo"], "1**net**\u{a0}y", ways: [true])
+    }
+
+    /// Pastes "net" behind the 1, takes the steps, then types or pastes a y.
+    private func assertTypedAfterSteps(_ cell: String, html: String? = "<b>net</b>", _ steps: [String], _ expected: String,
+                                       ways: [Bool] = [false, true], line: UInt = #line) async throws {
+        try await recordEditsSoon()
+        let undoSteps = "window.__ouroEditor.vditor.undo.ir.undoStack.length"
+        for pastes in ways {
+            let place = cell == "1" ? "1" : " 1"
+            _ = try await paste("net", html: html, in: inCell(cell), at: place, after: place.count)
+            try await Task.sleep(for: .milliseconds(500))
+            for step in steps {
+                if step == "undo" || step == "redo" {
+                    _ = try await web.evaluateJavaScript("window.ouro.\(step)()")
+                } else {
                     let before = try await web.evaluateJavaScript(undoSteps) as? Int
                     switch step {
-                    case "undo", "redo": _ = try await web.evaluateJavaScript("window.ouro.\(step)()")
                     case "delete": _ = try await web.evaluateJavaScript("document.execCommand('delete')")
                     case "paste": _ = try await pasteAtCaret("x ")
                     default: try await type(step)
                     }
-                    try await Task.sleep(for: .seconds(1))
-                    // On a busy computer the step comes later, and the next edit would join it.
-                    for _ in 0..<50 {
-                        let now = try await web.evaluateJavaScript(undoSteps) as? Int
-                        if now != before { break }
+                    // Until this edit is an undo step of its own, the next one would join it.
+                    var now = before
+                    for _ in 0..<50 where now == before {
                         try await Task.sleep(for: .milliseconds(100))
+                        now = try await web.evaluateJavaScript(undoSteps) as? Int
                     }
+                    XCTAssertNotEqual(now, before, "\(step.debugDescription) in \(steps) never became an undo step", line: line)
                 }
-                if pastes { _ = try await pasteAtCaret("y") } else { try await type("y") }
-                let after = try await saved()
-                XCTAssertTrue(after.contains("| Swift | \(expected) |"), "\(cell) \(steps), pasted: \(pastes): \(after.debugDescription)")
+                try await Task.sleep(for: .milliseconds(300))
             }
+            if pastes { _ = try await pasteAtCaret("y") } else { try await type("y") }
+            let after = try await saved()
+            XCTAssertTrue(after.contains("| Swift | \(expected) |"), "\(cell) \(steps), pasted: \(pastes): \(after.debugDescription)", line: line)
         }
+    }
+
+    /// Vditor waits 800 ms after an edit before it makes an undo step and draws the cell again.
+    private func recordEditsSoon() async throws {
+        _ = try await web.evaluateJavaScript("window.__ouroEditor.vditor.options.undoDelay = 100")
     }
 
     func testUndoGoesToItsOwnEditAfterAPasteThatWasDeletedAgain() async throws {
@@ -843,7 +877,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
     /// Saves, opens what was saved, and saves that again after an edit elsewhere.
     private func assertSavedCell(shows words: String, line: UInt = #line) async throws {
         // Vditor draws the cell again after typing.
-        try await Task.sleep(for: .seconds(1))
+        try await Task.sleep(for: .milliseconds(400))
         let first = try await saved().trimmingCharacters(in: .newlines)
         // Vditor writes one or two empty lines between a paragraph and a table.
         XCTAssertEqual(first.replacingOccurrences(of: "\n\n\n", with: "\n\n").components(separatedBy: "\n").count, 5, first, line: line)
