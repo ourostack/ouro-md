@@ -778,6 +778,26 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    func testUndoGoesToItsOwnEditAfterAPasteThatWasDeletedAgain() async throws {
+        _ = try await paste("net", html: "<b>net</b>", in: inCell("1"), at: "1", after: 1)
+        try await Task.sleep(for: .seconds(1))
+        try await type(" ")
+        try await Task.sleep(for: .seconds(1))
+        let steps = "window.__ouroEditor.vditor.undo.ir.undoStack.length"
+        let before = try await web.evaluateJavaScript(steps) as? Int
+        _ = try await pasteAtCaret("y")
+        _ = try await web.evaluateJavaScript("document.execCommand('delete')")
+        try await Task.sleep(for: .seconds(1))
+        let after = try await web.evaluateJavaScript(steps) as? Int
+        XCTAssertEqual(after, before, "the paste and its deletion made an undo step, so this shows nothing")
+        _ = try await paste("y", in: "", at: "Swift", after: 5, replacingDocument: false)
+        try await Task.sleep(for: .seconds(1))
+        _ = try await web.evaluateJavaScript("window.ouro.undo()")
+        try await type("y")
+        let saved = try await saved()
+        XCTAssertTrue(saved.contains("| Swifty | 1**net**"), saved.debugDescription)
+    }
+
     private func pasteAtCaret(_ text: String) async throws -> String {
         let result = try await web.callAsyncJavaScript("""
         const data = new DataTransfer();

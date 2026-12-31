@@ -385,9 +385,10 @@
     undo.addToUndoStack = function () {
       var before = undoStep();
       add.apply(undo, arguments);
-      if (undoStep() === before) { return; }
-      undoStep().typedSpaces = typedSpaces;
-      if (before) { before.pastedAt = pastedAt; }
+      if (undoStep() !== before) {
+        undoStep().typedSpaces = typedSpaces;
+        if (before) { before.pastedAt = pastedAt; }
+      }
       pastedAt = null;
     };
     ["undo", "redo"].forEach(function (way) {
