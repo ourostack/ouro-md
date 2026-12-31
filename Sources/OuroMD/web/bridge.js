@@ -1634,14 +1634,21 @@
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
   var CELL_SPACE = "\ufdd1";
 
+  // Lute puts a backslash in front of some pasted signs, and doubles one that is already there. This letter becomes one
+  // in front of the others.
+  var PASTED_SLASH = "\ufdd2";
+
   // Lute writes a pasted table's bars as they are when they're in a span.
   function keepPastedBars(engine) {
     var show = engine.HTML2VditorIRDOM, write = engine.HTML2Md;
-    engine.HTML2VditorIRDOM = function (html) { return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " "); };
+    engine.HTML2VditorIRDOM = function (html) {
+      if (html.indexOf(PASTED_SLASH) >= 0) { return engine.Md2VditorIRDOM(engine.HTML2Md(html)); }
+      return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " ");
+    };
     engine.HTML2Md = function (html) {
       // Lute takes that letter for part of a word, and adds invisible spaces to bold beside it.
       return write.call(this, holdBars(html, true)).replace(/((?:\ufdd1|\| *)[*~]+)\u200b/g, "$1").replace(/\u200b(?=[*~]+(?:\ufdd1| *\|))/g, "")
-        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ");
+        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ").replace(/\ufdd2/g, "\\");
     };
   }
 
@@ -3377,8 +3384,8 @@
   // Google Docs, Safari and others put plain text in a <b>, put a <b> around whole paragraphs, and mark real bold and
   // italic by style alone. Then the nearest element that says decides how each word looks, and the marks go around those
   // words inside their own paragraph, cell or link: Markdown's can't go around more.
-  function markPastedWords(body) {
-    var odd = Array.from(body.querySelectorAll("b,strong,i,em")).some(function (element) {
+  function markPastedWords(body, always) {
+    var odd = always || Array.from(body.querySelectorAll("b,strong,i,em")).some(function (element) {
       var kind = /^[BS]/.test(element.tagName) ? "b" : "i";
       return styledAs(element, kind) === false || element.querySelector(PASTED_BLOCKS) ||
         Array.from(element.querySelectorAll("[style]")).some(function (part) { return styledAs(part, kind) === false; });
@@ -3408,36 +3415,15 @@
       if (!element.closest("pre")) { open(element); }
     });
     anchors.forEach(open);
-    // A link's words are one line, and Lute runs a description list's together.
-    body.querySelectorAll("a").forEach(function (link) {
-      if (link.querySelector("table,ul,ol,pre")) { return; }
-      link.querySelectorAll(PASTED_BLOCKS).forEach(function (block) {
-        if (block.previousSibling && !/\s$/.test(block.previousSibling.textContent)) { block.before(" "); }
-        if (block.nextSibling) { block.after(" "); }
-        open(block);
-      });
-    });
-    body.querySelectorAll("dt,dd").forEach(function (part) {
-      var line = document.createElement("p");
-      line.append.apply(line, Array.from(part.childNodes));
-      part.replaceWith(line);
-    });
     body.querySelectorAll("span,font").forEach(function (span) {
       if (!span.closest("pre,code,[class*='math' i],[class*='katex' i],[data-tex]")) { open(span); }
     });
-    // Marks between a letter and a punctuation mark show as stars, so that punctuation stays outside them. A sign that
-    // could then become a tag, a picture, a list, an emoji or the like keeps its marks, or it would be gone from the page.
-    var means = function (signs, text, beside, side) {
-      var next = text.nextSibling, far = beside[side];
-      return /[<>[\]`\\$~|*_&#]/.test(signs) || (signs === text.data && /!$/.test(signs) && next && next.nodeName === "A") ||
-        (side === "previousSibling" && /^[.)]/.test(signs) && /^\s*\d+$/.test(beside.data)) ||
-        (/:/.test(signs) && /^[\w+-]+$/.test(beside.data) && far && (side === "nextSibling" ? /^:/ : /:$/).test(far.textContent));
-    };
+    // Marks between a letter and a punctuation mark show as stars, so that punctuation stays outside them.
     Array.from(words.keys()).forEach(function (text) {
       if (text.nodeType !== 3) { return; }
       [["previousSibling", /^[\p{P}\p{S}]+/u, /[^\s\p{P}\p{S}]$/u], ["nextSibling", /[\p{P}\p{S}]+$/u, /^[^\s\p{P}\p{S}]/u]].forEach(function (edge) {
         var beside = text[edge[0]], look = words.get(text), other = words.get(beside), signs = edge[1].exec(text.data);
-        if (!signs || !other || beside.nodeType !== 3 || !edge[2].test(beside.data) || means(signs[0], text, beside, edge[0])) { return; }
+        if (!signs || !other || beside.nodeType !== 3 || !edge[2].test(beside.data)) { return; }
         var own = { b: look.b && other.b, i: look.i && other.i, blank: false };
         if (own.b === look.b && own.i === look.i) { return; }
         if (signs[0] === text.data) { words.set(text, own); return; }
@@ -3518,14 +3504,6 @@
       }, undefined);
     };
     var reads = function (nodes) { return nodes.map(function (node) { return node.textContent; }).join(""); };
-    // Whether a link or the like has a letter right beside it, or a link has one in the paragraph or the like after it,
-    // which Lute puts on the same line. Marks between the two would show as stars.
-    var touches = function (node, side) {
-      var beside = node[side];
-      return node.nodeType === 1 && beside && (beside.nodeType === 3 || /^[BI]$/.test(beside.tagName) ||
-        (side === "nextSibling" && node.tagName === "A" && !/^(?:A|BR|CODE|DEL|HR|IMG|OL|PRE|S|STRIKE|TABLE|UL)$/.test(beside.tagName))) &&
-        (side === "nextSibling" ? /^[^\s\p{P}\p{S}]/u : /[^\s\p{P}\p{S}]$/u).test(beside.textContent);
-    };
     var mark = function (nodes, kinds) {
       for (var at = 0; at < nodes.length;) {
         var node = nodes[at], end = at, kind = "";
@@ -3550,9 +3528,7 @@
           });
           if (kind === "i") { end = from; }
         });
-        while (end > at + 1 && touches(nodes[end - 1], "nextSibling")) { end--; }
-        if (!kind || (end === at + 1 && node.tagName === "A") || touches(node, "previousSibling") ||
-            (end === at + 1 && touches(node, "nextSibling"))) {
+        if (!kind || (end === at + 1 && node.tagName === "A")) {
           if (node.nodeType === 1 && !words.has(node) && node.tagName !== "PRE") { mark(Array.from(node.childNodes), kinds); }
           at++;
           continue;
@@ -3568,16 +3544,222 @@
     return true;
   }
 
-  // Rich text copied from chat, mail and web pages: emoji sent as pictures become
-  // characters, a blob: picture (it exists only in the app it came from) becomes
-  // its description, a span's hover title goes, bold and italic go to the words that look it, and spaces at the edges
-  // of emphasis move outside it so Lute doesn't put them inside Markdown's emphasis markers.
-  function pasteCleaned(e, dt) {
-    if (e.ouroCleaned) { return; }
-    var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
+  // Lute runs loose words together with the paragraph after them, a link's paragraphs with whatever is beside the link,
+  // and a description list's lines with each other. So each gets a paragraph of its own.
+  function partPastedBlocks(body) {
+    body.querySelectorAll("a").forEach(function (link) {
+      var blocks = link.querySelectorAll(PASTED_BLOCKS);
+      if (!blocks.length || link.querySelector("table,ul,ol,pre")) { return; }
+      // A link's words are one line.
+      blocks.forEach(function (block) {
+        var words = document.createElement("span");
+        if (block.hasAttribute("style")) { words.setAttribute("style", block.getAttribute("style")); }
+        if (block.previousSibling && !/\s$/.test(block.previousSibling.textContent)) { block.before(" "); }
+        if (block.nextSibling) { block.after(" "); }
+        words.append.apply(words, Array.from(block.childNodes));
+        block.replaceWith(words);
+      });
+      if (!link.closest("p,h1,h2,h3,h4,h5,h6,dt,dd")) { paragraphOf([link]); }
+    });
+    body.querySelectorAll("dt,dd").forEach(function (part) {
+      if (part.querySelector(PASTED_BLOCKS)) { part.replaceWith.apply(part, Array.from(part.childNodes)); return; }
+      part.replaceWith(paragraphOf(Array.from(part.childNodes)));
+    });
+    [body].concat(Array.from(body.querySelectorAll("*"))).forEach(function (holder) {
+      if (holder.matches("a,p,pre,table,thead,tbody,tfoot,tr,ul,ol") || !holder.querySelector(PASTED_BLOCKS)) { return; }
+      var loose = [];
+      Array.from(holder.childNodes).forEach(function (node) {
+        if (node.nodeType !== 1 || !(node.matches(PASTED_BLOCKS) || node.querySelector(PASTED_BLOCKS))) { loose.push(node); return; }
+        var last = loose[loose.length - 1];
+        if (last && last.nodeName === "BR") { loose.pop(); }
+        if (!node.matches("h1,h2,h3,h4,h5,h6,ol,pre,table,ul") && loose.some(holdsWords)) {
+          if (last.nodeName === "BR") { last.remove(); }
+          paragraphOf(loose);
+        }
+        loose = [];
+      });
+    });
+  }
+
+  function paragraphOf(nodes) {
+    var line = document.createElement("p");
+    if (nodes.length && nodes[0].parentNode) { nodes[0].before(line); }
+    line.append.apply(line, nodes);
+    return line;
+  }
+
+  function holdsWords(node) {
+    return /[^\s\u200b]/.test(node.textContent) || (node.nodeType === 1 && (node.matches("img") || !!node.querySelector("img")));
+  }
+
+  // What Lute shows for some Markdown, without its marks: all the words, and the bold, italic and struck ones.
+  function shownWords(markdown) {
+    var page = new DOMParser().parseFromString(vditor.vditor.lute.Md2VditorIRDOM(markdown), "text/html").body;
+    page.querySelectorAll(".vditor-ir__marker,.vditor-ir__preview").forEach(function (mark) { mark.remove(); });
+    return lookedWords(page);
+  }
+  function lookedWords(page) {
+    return ["", "b,strong", "i,em", "s,del,strike"].map(function (kind) {
+      var parts = kind ? Array.from(page.querySelectorAll(kind)).filter(function (part) { return !part.parentElement.closest(kind); }) : [page];
+      return parts.map(function (part) { return part.textContent; }).join("").replace(/[\s\u200b\ufdd2]/g, "");
+    });
+  }
+
+  // Copied words can hold signs that Markdown would read as a quote, a heading, a tag, a link or the like, and then they
+  // are gone from the page. A list's "- " or "1. " still makes a list.
+  function keepPastedSigns(body) {
+    var line = "", parts = [], emoji = {};
+    var signs = [/^[^\S\n]*(?=>)/gm, /^[^\S\n]*(?=#{1,6}(?:\s|$))/gm, /^[^\S\n]*(?=<[a-z\/!?])/gim, /(?=<[a-z\/!?][^>]*>)/gi, /(?=&#?\w+;)/g,
+      /(?=\[[^[\]\n]*\]\()/g, /^[^\S\n]*(?=\[[^\]\n]+\]:)/gm, /(?=!\u0001)/g, /\n[^\S\n]*(?=(?:=+|-+)[^\S\n]*$)/gm];
+    var end = function (heading) {
+      var places = new Set();
+      signs.concat(heading ? /(?:^|\s)(?=#+\s*$)/g : []).forEach(function (sign) {
+        for (var found of line.matchAll(sign)) { places.add(found.index + found[0].length); }
+      });
+      for (var name of line.matchAll(/(?=(:[\w+-]+:))/g)) {
+        if (!(name[1] in emoji)) { emoji[name[1]] = shownWords(name[1])[0] !== name[1]; }
+        if (emoji[name[1]]) { places.add(name.index); }
+      }
+      for (var link of line.matchAll(/\u0001([^\u0002]*)\u0002/g)) {
+        var open = 0, even = true;
+        for (var bracket of link[1].matchAll(/[[\]]/g)) { open += bracket[0] === "[" ? 1 : -1; even = even && open >= 0; }
+        if (even && !open) { continue; }
+        for (bracket of link[1].matchAll(/[[\]]/g)) { places.add(link.index + 1 + bracket.index); }
+      }
+      parts.forEach(function (part) {
+        part.text.data = part.text.data.replace(/[^]/g, function (sign, at) { return (places.has(part.from + at) ? PASTED_SLASH : "") + sign; });
+      });
+      line = "";
+      parts = [];
+    };
+    (function visit(node) {
+      if (node.nodeType === 3) { parts.push({ text: node, from: line.length }); line += node.data; return; }
+      if (node.nodeType !== 1 || node.matches("pre,style,script,[class*='math' i],[class*='katex' i],[data-tex]")) { return; }
+      if (node.matches("code,img")) { line += "\ufffc"; return; }
+      if (node.matches("br")) { line += "\n"; return; }
+      var block = node === body || node.matches(PASTED_BLOCKS), link = node.matches("a[href]");
+      if (block) { end(false); }
+      if (link) { line += "\u0001"; }
+      Array.from(node.childNodes).forEach(visit);
+      if (link) { line += "\u0002"; }
+      if (block) { end(/^H[1-6]$/.test(node.tagName)); }
+    })(body);
+  }
+
+  var PASTED_MARKS = "b,strong,i,em,del,s,strike";
+  function markKind(node) {
+    var tag = node.nodeName;
+    return /^(B|STRONG)$/.test(tag) ? "b" : /^(I|EM)$/.test(tag) ? "i" : /^(DEL|S|STRIKE)$/.test(tag) ? "s" : "";
+  }
+
+  // Markdown's marks show as stars between a letter and a sign, and a link's, a picture's, code's or an HTML tag's own
+  // marks count as signs. So signs at such an edge go outside, and links and tags get the marks inside them.
+  // `beside` has the character on each side of the place the words are pasted at.
+  function settlePastedMarks(marks, beside) {
+    var SIGN = /[\p{P}\p{S}\ufdd2]/u, OWN = "a[href],code,img,kbd,mark,sub,sup,u";
+    var RUNS = { nextSibling: /(?:\ufdd2?[\p{P}\p{S}][\p{M}\u200d]*|[\s\u200b])+$/u, previousSibling: /^(?:\ufdd2?[\p{P}\p{S}][\p{M}\u200d]*|[\s\u200b])+/u };
+    var empty = function (node) {
+      return !/[^\u200b]/.test(node.textContent) && (node.nodeType !== 1 || (!node.matches("img,br") && !node.querySelector("img,br")));
+    };
+    var letter = function (text, side) {
+      var all = Array.from(text.replace(/\u200b/g, "")), sign = all[side === "nextSibling" ? 0 : all.length - 1] || " ";
+      return !/\s/.test(sign) && !SIGN.test(sign);
+    };
+    // Whether what comes after the mark, or before it, counts as a letter. Lute takes a ~ for one.
+    var meetsLetter = function (element, side) {
+      var kind = markKind(element), node = element, next;
+      for (;;) {
+        next = node[side];
+        while (next && empty(next)) { next = next[side]; }
+        if (next) { break; }
+        node = node.parentNode;
+        if (!node || node.nodeType !== 1) { return false; }
+        if (node.matches("body," + PASTED_BLOCKS)) {
+          return letter(beside(node, side), side);
+        }
+        if (node.matches(OWN)) { return false; }
+        if (markKind(node) && (kind === "s") !== (markKind(node) === "s")) { return kind !== "s"; }
+      }
+      while (next.nodeType === 1) {
+        if (next.matches("br," + OWN + "," + PASTED_BLOCKS)) { return false; }
+        if (markKind(next) && (kind === "s") !== (markKind(next) === "s")) { return kind !== "s"; }
+        next = next[side === "nextSibling" ? "firstChild" : "lastChild"];
+        while (next && empty(next)) { next = next[side]; }
+        if (!next) { return false; }
+      }
+      return letter(next.data, side);
+    };
+    // The last thing in the mark, or the first, if it counts as a sign.
+    var signAt = function (element, side) {
+      var kind = markKind(element), back = side === "nextSibling" ? "previousSibling" : "nextSibling", node = element;
+      while (node.nodeType === 1) {
+        if (node !== element) {
+          if (node.matches(OWN)) { return node; }
+          if (node.matches("br," + PASTED_BLOCKS) || (markKind(node) && (kind === "s") !== (markKind(node) === "s"))) { return null; }
+        }
+        node = node[side === "nextSibling" ? "lastChild" : "firstChild"];
+        while (node && empty(node)) { node = node[back]; }
+        if (!node) { return null; }
+      }
+      var all = Array.from(node.data.replace(/\u200b/g, ""));
+      return SIGN.test(all[side === "nextSibling" ? all.length - 1 : 0]) ? node : null;
+    };
+    var clear = function (node) {
+      while (node && node.nodeType === 1 && !node.matches("body," + PASTED_BLOCKS) && empty(node)) {
+        var holder = node.parentNode;
+        node.remove();
+        node = holder;
+      }
+    };
+    var settle = function (element, side) {
+      var node = element.parentNode && meetsLetter(element, side) && signAt(element, side);
+      if (!node) { return false; }
+      var put = function (part) { element[side === "nextSibling" ? "after" : "before"](part); }, holder = node.parentNode;
+      if (node.nodeType === 3) {
+        var run = RUNS[side].exec(node.data);
+        if (!run) { return false; }
+        node.data = side === "nextSibling" ? node.data.slice(0, run.index) : node.data.slice(run[0].length);
+        put(document.createTextNode(run[0]));
+      } else {
+        if (!node.matches("code,img") && holdsWords(node) && /[^\s\u200b]/.test(node.textContent)) {
+          for (var around = holder; ; around = around.parentNode) {
+            if (markKind(around) && !node.closest(markKind(around) === "b" ? "a b,a strong" : markKind(around) === "i" ? "a i,a em" : "a s,a del,a strike")) {
+              var inside = document.createElement(around.tagName);
+              inside.append.apply(inside, Array.from(node.childNodes));
+              node.append(inside);
+              marks.push(inside);
+            }
+            if (around === element) { break; }
+          }
+        }
+        put(node);
+      }
+      clear(holder);
+      return true;
+    };
+    marks.forEach(function (element) {
+      var kind = markKind(element), outer = element.parentElement;
+      while (outer && markKind(outer) !== kind && !outer.matches("body," + PASTED_BLOCKS)) { outer = outer.parentElement; }
+      if (outer && markKind(outer) === kind) { element.replaceWith.apply(element, Array.from(element.childNodes)); }
+    });
+    for (var changed = true; changed;) {
+      changed = false;
+      marks.forEach(function (element) {
+        if (!element.parentNode) { return; }
+        // Two of the same kind with nothing between them are one.
+        for (var next = element.nextSibling; next && (empty(next) || markKind(next) === markKind(element)); next = element.nextSibling) {
+          if (markKind(next)) { element.append.apply(element, Array.from(next.childNodes)); }
+          next.remove();
+        }
+        ["previousSibling", "nextSibling"].forEach(function (side) { while (settle(element, side)) { changed = true; } });
+      });
+    }
+  }
+
+  // Spaces at the edges of emphasis go outside it, so Lute doesn't put them inside Markdown's marks.
+  function movePastedSpaces(marks) {
     var spaced = false;
-    var marked = markPastedWords(body);
-    Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
+    marks.slice().reverse().forEach(function (element) {
       if (element.querySelector("table")) { return; }
       function edge(node, side) {
         while (node && node.nodeType === 1 && /^(SPAN|FONT|A|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
@@ -3602,23 +3784,134 @@
         }
       }
     });
-    var pictures = Array.from(body.querySelectorAll("img")).filter(function (img) {
-      return /^blob:/.test(img.getAttribute("src")) || (img.alt && /\/Emoji$/.test(img.getAttribute("itemtype"))) ||
-        /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
+    return spaced;
+  }
+
+  function pastedMarks(root) { return Array.from(root.querySelectorAll(PASTED_MARKS)); }
+
+  // Lute reads some mixes of bold and italic inside a word as other ones, or shows their stars. So check each line that
+  // has marks. One it reads wrong loses its italics, or every mark if that isn't enough. Returns how many lines did.
+  function checkPastedLines(body, beside) {
+    var seen = new Set(), wrong = 0;
+    var apart = function (node) { return !node || (node.nodeType === 1 && (node.matches(PASTED_BLOCKS) || !!node.querySelector(PASTED_BLOCKS))); };
+    pastedMarks(body).forEach(function (element) {
+      var first = element, line = [];
+      if (!element.parentNode || element.closest("pre") || apart(element)) { return; }
+      while (!first.parentNode.matches("body," + PASTED_BLOCKS)) { first = first.parentNode; }
+      var block = first.parentNode;
+      while (!apart(first.previousSibling)) { first = first.previousSibling; }
+      if (seen.has(first)) { return; }
+      seen.add(first);
+      for (var node = first; !apart(node); node = node.nextSibling) { line.push(node); }
+      var ends = ["previousSibling", "nextSibling"].map(function (side) {
+        var sign = beside(block, side);
+        return /[^\s\p{P}\p{S}]/u.test(sign) ? sign : "";
+      });
+      var misread = function (words) {
+        var wanted = lookedWords(words);
+        wanted[0] = ends[0] + wanted[0] + ends[1];
+        var shown = shownWords(ends[0] + vditor.vditor.lute.HTML2Md("<p>" + words.innerHTML + "</p>").replace(/\u200b/g, "").trim() + ends[1]);
+        return shown[0] !== wanted[0] ? 2 : wanted.some(function (part, at) { return part !== shown[at]; }) ? 1 : 0;
+      };
+      var copy = function () {
+        var words = document.createElement("p");
+        words.append.apply(words, line.map(function (node) { return node.cloneNode(true); }));
+        return words;
+      };
+      if (!misread(copy())) { return; }
+      wrong++;
+      ["i,em", PASTED_MARKS].some(function (kinds) {
+        var words = copy();
+        words.querySelectorAll(kinds).forEach(function (mark) { mark.replaceWith.apply(mark, Array.from(mark.childNodes)); });
+        settlePastedMarks(pastedMarks(words), function (_, side) { return beside(block, side); });
+        movePastedSpaces(pastedMarks(words));
+        if (misread(words)) { return false; }
+        line[0].before.apply(line[0], Array.from(words.childNodes));
+        line.forEach(function (node) { node.remove(); });
+        return true;
+      });
     });
-    var titled = body.querySelectorAll("span[title]");
-    if (!pictures.length && !titled.length && !spaced && !marked) { return; }
+    return wrong;
+  }
+
+  // The character on each side of the selection, on its own line.
+  function charactersBesideCaret() {
+    var sel = window.getSelection(), range = sel.rangeCount && sel.getRangeAt(0), found = {};
+    ["previousSibling", "nextSibling"].forEach(function (side) {
+      var before = side === "previousSibling", at = range && (before ? range.startContainer : range.endContainer);
+      var line = at && (at.nodeType === 1 ? at : at.parentElement).closest(state.mode === "sv" ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");
+      found[side] = " ";
+      if (!line) { return; }
+      var part = document.createRange();
+      part.selectNodeContents(line);
+      if (before) { part.setEnd(at, range.startOffset); } else { part.setStart(at, range.endOffset); }
+      part = part.cloneContents();
+      part.querySelectorAll(".vditor-ir__marker").forEach(function (mark) { mark.remove(); });
+      var all = Array.from(part.textContent.replace(/\u200b/g, ""));
+      found[side] = all[before ? all.length - 1 : 0] || " ";
+    });
+    return found;
+  }
+
+  function cleanedPaste(dt, always) {
+    var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body, changed = false;
+    var notes = document.createTreeWalker(body, NodeFilter.SHOW_COMMENT), comments = [];
+    while (notes.nextNode()) { comments.push(notes.currentNode); }
+    comments.forEach(function (comment) {
+      changed = changed || !!(comment.previousSibling && comment.nextSibling);
+      comment.remove();
+    });
+    var was = body.innerHTML;
+    body.querySelectorAll("img").forEach(function (img) {
+      if (/^blob:/.test(img.getAttribute("src")) || (img.alt && /\/Emoji$/.test(img.getAttribute("itemtype"))) ||
+          /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt)) {
+        img.replaceWith(img.alt || "[image]");
+      }
+    });
+    body.querySelectorAll("span[title]").forEach(function (span) { span.removeAttribute("title"); });
+    partPastedBlocks(body);
+    markPastedWords(body, always);
+    keepPastedSigns(body);
+    var spaced = movePastedSpaces(pastedMarks(body)), ends = null, wrong = 0;
+    var holding = pastedMarks(body).filter(function (mark) { return !mark.closest("pre") && !mark.querySelector(PASTED_BLOCKS); });
+    if (holding.length) {
+      // Several paragraphs get lines of their own, except in Source mode and in a table cell.
+      ends = state.mode === "sv" || caretCell() || isOneParagraph(dt.getData("text/plain"), body.innerHTML) ? charactersBesideCaret() : {};
+      var beside = function (block, side) {
+        for (var node = block; node !== body && node.parentNode; node = node.parentNode) {
+          for (var next = node[side]; next; next = next[side]) { if (holdsWords(next)) { return " "; } }
+        }
+        return ends[side] || " ";
+      };
+      settlePastedMarks(holding, beside);
+      spaced = movePastedSpaces(pastedMarks(body)) || spaced;
+      wrong = checkPastedLines(body, beside);
+    }
+    return { body: body, spaced: spaced, wrong: wrong, changed: changed || body.innerHTML !== was };
+  }
+
+  // Rich text copied from chat, mail and web pages: emoji sent as pictures become
+  // characters, a blob: picture (it exists only in the app it came from) becomes
+  // its description, a span's hover title goes, paragraphs stay apart, bold and italic go to the words that look it,
+  // signs that Markdown would read as its own stay on the page, and marks go where they work instead of showing.
+  function pasteCleaned(e, dt) {
+    if (e.ouroCleaned || !dt.getData("text/html")) { return; }
+    var paste = cleanedPaste(dt, false);
+    if (paste.wrong) {
+      // Going by how each word looks can keep more of the formatting.
+      var again = cleanedPaste(dt, true);
+      if (again.wrong < paste.wrong) { paste = again; }
+    }
+    if (!paste.changed) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
-    pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });
-    titled.forEach(function (span) { span.removeAttribute("title"); });
-    var clean = new DataTransfer();
+    var clean = new DataTransfer(), text = dt.getData("text/plain");
     // Without <body>, Vditor loses the line end some apps start with, which it knows copied code by.
-    clean.setData("text/html", "<body>" + body.innerHTML);
-    clean.setData("text/plain", spaced ? dt.getData("text/plain").replace(/\u00a0/g, " ") : dt.getData("text/plain"));
-    var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
-    paste.ouroCleaned = true;
-    e.target.dispatchEvent(paste);
+    clean.setData("text/html", "<body>" + paste.body.innerHTML);
+    clean.setData("text/plain", paste.spaced ? text.replace(/\u00a0/g, " ") : text);
+    var event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
+    event.ouroCleaned = true;
+    e.target.dispatchEvent(event);
   }
 
   // Vditor writes a pasted heading's words twice when they're underlined with === or ---, so give it one with #.
