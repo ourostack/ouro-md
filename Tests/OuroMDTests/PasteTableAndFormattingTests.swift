@@ -743,6 +743,24 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    func testATypedSpaceInACellIsAPlainOneAfterUndoAndRedo() async throws {
+        for (spaces, steps) in [(1, ["undo", "redo"]), (2, ["undo"])] {
+            for pastes in [false, true] {
+                _ = try await paste("net", html: "<b>net</b>", in: inCell("1"), at: "1", after: 1)
+                // Vditor adds an undo step some time after an edit.
+                try await Task.sleep(for: .seconds(1))
+                for _ in 0..<spaces {
+                    try await type(" ")
+                    try await Task.sleep(for: .seconds(1))
+                }
+                for step in steps { _ = try await web.evaluateJavaScript("window.ouro.\(step)()") }
+                if pastes { _ = try await pasteAtCaret("y") } else { try await type("y") }
+                let after = try await saved()
+                XCTAssertTrue(after.contains("| Swift | 1**net** y |"), "\(steps), pasted: \(pastes): \(after.debugDescription)")
+            }
+        }
+    }
+
     private func pasteAtCaret(_ text: String) async throws -> String {
         let result = try await web.callAsyncJavaScript("""
         const data = new DataTransfer();
