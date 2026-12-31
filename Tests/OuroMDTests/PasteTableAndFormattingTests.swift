@@ -631,6 +631,15 @@ final class PasteTableAndFormattingTests: XCTestCase {
                 }
             }
         }
+        for rich in [false, true] {
+            let html = rich ? "<span> x</span>" : nil
+            let bold = try await paste(" x", html: html, in: inCell("**10**\u{a0}kg"), at: "\u{a0}kg")
+            XCTAssertTrue(bold.contains("| Swift | **10** x\u{a0}kg |"), bold.debugDescription)
+            let first = try await paste(" x", html: html, in: "| 10\u{a0}kg | Green |\n| --- | --- |\n| a | b |", at: "10\u{a0}kg", after: 3)
+            XCTAssertTrue(first.contains("| 10\u{a0} xkg | Green |"), first.debugDescription)
+            let part = try await paste(" x", html: html, in: inCell("10\u{a0}kg **net**"), at: "10\u{a0}kg", after: 3, selecting: 2)
+            XCTAssertTrue(part.contains("| Swift | 10\u{a0} x **net** |"), part.debugDescription)
+        }
     }
 
     /// Saves, opens what was saved, and saves that again after an edit elsewhere.

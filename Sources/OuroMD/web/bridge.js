@@ -4201,10 +4201,9 @@
     side.selectNodeContents(line);
     side.setEnd(range.startContainer, range.startOffset);
     if (edges[1] && (source || side.toString().trim())) {
-      var at = range.startContainer, same = at.nodeType === 3 && at === range.endContainer;
-      var kept = same && [at.data.slice(0, range.startOffset), edges[1], at.data.slice(range.endOffset)];
+      var kept = cell && wordsAround(cell, range, edges[1]);
       insertAtCursor(edges[1]);
-      if (!kept || !plainAtCaret(kept)) { breakableSpaces(); }
+      if (!kept || !keepSpaces(caretCell(), kept)) { breakableSpaces(); }
     }
     if (edges[2]) {
       setTimeout(function () {
@@ -4231,15 +4230,36 @@
     return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
   }
 
-  // WebKit picks new kinds for every space beside the one it types, so this puts back the words around it as they were.
-  function plainAtCaret(kept) {
-    var sel = window.getSelection(), at = sel.anchorNode, words = kept.join(""), end = kept[0].length + kept[1].length;
-    var same = function (text) { return text.replace(/\u00a0/g, " "); };
-    if (!at || at.nodeType !== 3 || sel.anchorOffset !== end || same(at.data) !== same(words)) { return false; }
-    if (at.data !== words) {
-      at.data = words;
-      sel.collapse(at, end);
+  // Every character in a cell and where it is. A formula's picture and the hidden mark that holds a caret aren't words.
+  function lettersIn(cell) {
+    var walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT), letters = [];
+    while (walk.nextNode()) {
+      var node = walk.currentNode;
+      if (node.parentElement.closest(".vditor-ir__preview")) { continue; }
+      for (var i = 0; i < node.data.length; i++) {
+        if (node.data[i] !== "\u200b") { letters.push({ node: node, at: i, letter: node.data[i] }); }
+      }
     }
+    return letters;
+  }
+  // What the cell will say once `typed` is in place of the range.
+  function wordsAround(cell, range, typed) {
+    var front = "", back = "";
+    lettersIn(cell).forEach(function (one) {
+      if (range.comparePoint(one.node, one.at) < 0) { front += one.letter; }
+      else if (range.comparePoint(one.node, one.at + 1) > 0) { back += one.letter; }
+    });
+    return front + typed + back;
+  }
+  // WebKit picks new kinds for all the spaces beside the ones it types, so this puts each back to the kind in `words`.
+  function keepSpaces(cell, words) {
+    var letters = cell ? lettersIn(cell) : [], same = function (text) { return text.replace(/\u00a0/g, " "); };
+    if (!cell || same(letters.map(function (one) { return one.letter; }).join("")) !== same(words)) { return false; }
+    var sel = window.getSelection(), caret = sel.anchorNode, offset = sel.anchorOffset;
+    letters.forEach(function (one, i) {
+      if (one.letter !== words[i]) { one.node.replaceData(one.at, 1, words[i]); }
+    });
+    sel.collapse(caret, offset);
     return true;
   }
 
