@@ -4191,9 +4191,14 @@
       var front = /^ /.test(text) && words(false) ? " " : "", behind = / [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : "";
       if (!front && afterBackslash && /^\\*\ufdd0/.test(lines)) { lines = "\\" + lines; }
       if (!behind && beforeBar && odd(lines)) { lines += "\\"; }
-      if (putWords(cell, range, front + lines)) {
+      // Typed over a selection, they take its formatting. At the end of a cell only a typed space is kept.
+      if (range.collapsed) {
+        beside.selectNodeContents(cell);
+        beside.setStart(range.endContainer, range.endOffset);
+        var more = /[^\s\u200b]/.test(beside.toString());
+        putWords(cell, range, front + lines + (more ? behind : ""));
         vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true }));
-        if (behind) { insertAtCursor(behind); }
+        if (behind && !more) { insertAtCursor(behind); }
       } else {
         insertAtCursor(front + lines + behind);
       }
