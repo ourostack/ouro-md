@@ -17,15 +17,44 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A pull request that changes only documents, agent notes and the like runs its checks here on Linux and holds no Mac. The
+  # full set runs for everything else, on every push to main, and whenever this job fails. scripts/needs-mac.py has the list.
+  needs-mac:
+    name: Does this change need a Mac?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.decide.outputs.mac }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # A pull request's checkout is its merge with the base branch, so its first parent is that base.
+          fetch-depth: 2
+      - run: python3 -I scripts/needs-mac.py --selftest
+      - id: decide
+        run: |
+          set -o pipefail
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then echo "mac=true" | tee -a "$GITHUB_OUTPUT"; exit 0; fi
+          git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          python3 -I scripts/needs-mac.py < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+
+  # Always runs, because `main` requires it: on Linux when the change needs no Mac, without the steps that do.
+  # A skipped check would count as passed, so it doesn't depend on needs-mac passing.
   swift-test:
     name: Swift tests
-    runs-on: macos-26
+    needs: needs-mac
+    if: ${{ !cancelled() }}
+    env:
+      MAC: ${{ needs.needs-mac.outputs.mac != 'false' }}
+    runs-on: ${{ needs.needs-mac.outputs.mac == 'false' && 'ubuntu-latest' || 'macos-26' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: Show the toolchain (the free image's default Xcode)
+        if: env.MAC == 'true'
         run: |
           xcodebuild -version
           swift --version
@@ -88,6 +117,7 @@ jobs:
       - name: Verify Apple distribution kit contract
         run: ./scripts/check-apple-distribution-kit.sh
       - name: Verify App Store packaging contract
+        if: env.MAC == 'true'
         run: |
           plutil -lint config/app-store-entitlements.plist
           ./scripts/package-app-store.sh --help >/dev/null
@@ -99,33 +129,37 @@ jobs:
       - name: Verify shared shell boundary
         run: ./scripts/check-shell-boundary.sh
       - name: Check signing and notarization readiness
+        if: env.MAC == 'true'
         run: |
           ./scripts/check-signing-readiness.sh
           ./scripts/check-signing-readiness.sh --selftest
           ./scripts/sign-notarize-app.sh --selftest
           ./scripts/prepare-ci-signing-assets.sh
       - name: Run tests
+        if: env.MAC == 'true'
         run: ./scripts/swift-test-budget.sh
       - name: Test agent-change cue model
         run: node --test scripts/test-change-marks.cjs
       # Pictures of Add to Markdown Document running its declared action (light and dark, 2x), for Ouro UI's
       # adoption ledger. One test, on the build "Run tests" already made.
       - name: Draw Add to Markdown Document
+        if: env.MAC == 'true'
         env:
           OURO_ACTION_SHOTS: "1"
           OURO_ACTION_SHOTS_OUTPUT: .build/action-shots
         run: swift test --skip-build --filter DocumentIntentsTests/testAddToDocumentPromptShots
       - name: Upload the Add to Markdown Document pictures
-        if: always()
+        if: always() && env.MAC == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: action-shots
           path: .build/action-shots/
           if-no-files-found: warn
       - name: Check file watcher concurrency
+        if: env.MAC == 'true'
         run: swift test --sanitize=thread --filter FileWatcher
       - name: Upload Swift test timings
-        if: always()
+        if: always() && env.MAC == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: swift-test-timings
@@ -142,7 +176,8 @@ jobs:
     # behaviour stage (AppIntentsTesting) is a named skip: macOS refuses it for an ad-hoc-signed app (error 800), and CI
     # holds no Apple Development certificate. config/xray-expected.json lists what holds and why the rest is open.
     # next-version.yml's pull request changes only the version, which `Swift tests` checks. `main` runs everything on it.
-    if: github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]'
+    needs: needs-mac
+    if: ${{ !cancelled() && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
     runs-on: macos-26
     timeout-minutes: 35
     steps:
@@ -215,7 +250,8 @@ jobs:
 
   native-scenario-verifier:
     name: Native scenario verifier
-    if: github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]'
+    needs: needs-mac
+    if: ${{ !cancelled() && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
     runs-on: macos-26
     timeout-minutes: 25
     steps:
@@ -252,6 +288,7 @@ jobs:
     # check runs the same binary on macos-15, where it works. (The verifier now
     # runs on macos-26; folding this back in is a later change.)
     needs: native-scenario-verifier
+    if: ${{ !cancelled() && needs.native-scenario-verifier.result == 'success' }}
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -278,7 +315,8 @@ jobs:
 
   coverage:
     name: Coverage
-    if: github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]'
+    needs: needs-mac
+    if: ${{ !cancelled() && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
     runs-on: macos-26
     timeout-minutes: 25
     steps:
