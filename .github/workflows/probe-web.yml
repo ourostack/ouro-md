@@ -1,0 +1,17 @@
+name: Probe pastes in WebKit
+on: { push: { branches: ['probe/493-code-in-cell'] } }
+permissions: { contents: read }
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { check: [code] } }
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - run: |
+          git worktree add ../main origin/main
+          mkdir ../pw && cp .github/probe/*.mjs ../pw/ && cd ../pw && npm init -y >/dev/null && npm i playwright >/dev/null && npx playwright install --with-deps webkit >/dev/null
+          (cd .. && python3 -m http.server 8123 >/dev/null 2>&1 &) ; sleep 2
+          R=$(basename "$GITHUB_WORKSPACE")
+          node ${{ matrix.check }}.mjs http://localhost:8123/main/Sources/OuroMD/web/index.html http://localhost:8123/$R/Sources/OuroMD/web/index.html

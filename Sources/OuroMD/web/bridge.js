@@ -3966,16 +3966,16 @@
     return true;
   }
 
-  function onCellCode(e) {
+  function under(e, selector) {
     var at = e.target.nodeType === 1 ? e.target : e.target.parentElement;
-    return !!at && !!at.closest("td code,th code");
+    return at && at.closest(selector);
   }
 
   // Vditor writes what lands on inline code into it, line ends too, which would split a table's row. Pasted in the
-  // editor instead, it goes where it would from plain words.
+  // editor instead, it stays whole.
   function linesOffCellCode(e, dt) {
     var text = dt.getData("text/plain"), html = dt.getData("text/html");
-    if (state.mode === "sv" || !state.editable || !html || !/[\r\n]/.test(text) || !onCellCode(e)) { return; }
+    if (state.mode === "sv" || !state.editable || !html || !/[\r\n]/.test(text) || !under(e, "td code,th code")) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     var clean = new DataTransfer();
@@ -3987,9 +3987,11 @@
     pasteInEditor(e, paste);
   }
 
-  // Sent to inline code, Vditor would write it in there. A paste replaces what is selected; a drop takes nothing away.
+  // Sent to inline code, Vditor would write it in there. A paste replaces what is selected. A drop takes nothing away,
+  // and on a cell it goes there, though the cursor may be in a paragraph it would cut in two.
   function pasteInEditor(e, paste) {
-    var sel = window.getSelection();
+    var sel = window.getSelection(), cell = e.type === "drop" && under(e, "td,th");
+    if (cell && !(sel.rangeCount && cell.contains(sel.getRangeAt(0).endContainer))) { sel.selectAllChildren(cell); }
     if (e.type === "drop" && sel.rangeCount) { sel.collapseToEnd(); }
     vditor.vditor.ir.element.dispatchEvent(paste);
   }
@@ -4183,7 +4185,7 @@
       if (e.type === "drop") {
         dropInSource(e, dt);
         if (!dt.getData("application/editor")) {
-          if (!e.defaultPrevented && (caretCell() || onCellCode(e))) { codeBelowTable(e, dt); }
+          if (!e.defaultPrevented && (caretCell() || under(e, "td code,th code"))) { codeBelowTable(e, dt); }
           if (!e.defaultPrevented) { linesOffCellCode(e, dt); }
         }
       }
