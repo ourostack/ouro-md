@@ -75,6 +75,34 @@ final class PasteTableAndFormattingTests: XCTestCase {
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
     }
 
+    private func selectCellText(_ target: String, after: Int = 0, selecting: Int = 0,
+                                in markdown: String) async throws {
+        model.bridge?.setMarkdown(markdown + "\n")
+        let selected = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const pause = ms => new Promise(done => setTimeout(done, ms));
+        if (!target) {
+          const cell = page.querySelector('table tbody tr:last-child td:last-child');
+          if (!cell) return false;
+          page.focus();
+          getSelection().collapse(cell, 0);
+          return true;
+        }
+        let node;
+        for (let i = 0; i < 100 && !node; i++) {
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) if (walk.currentNode.data.includes(target)) { node = walk.currentNode; break; }
+          if (!node) await pause(20);
+        }
+        if (!node) return false;
+        page.focus();
+        const offset = node.data.indexOf(target) + after;
+        getSelection().setBaseAndExtent(node, offset, node, offset + selecting);
+        return true;
+        """, arguments: ["target": target, "after": after, "selecting": selecting], contentWorld: .page) as? Bool
+        XCTAssertTrue(selected ?? false, "table-cell selection target not found: \(target)")
+    }
+
     /// ourostack/ouro-md#409
     func testAFileThatStartsWithARuleKeepsItsText() async throws {
         let markdown = "---\n\nBoat harbour here\n\nAfter"
@@ -380,8 +408,48 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(end), ["Boat", "Colour", "Swift **mine** x", "Green"])
     }
 
+    func testTypingAndPastingKeepNonbreakingSpacesOutsideTheSelection() async throws {
+        let nbsp = "\u{a0}"
+        let start = table.replacingOccurrences(of: "Green", with: "")
+        try await selectCellText("", in: start)
+        try await type(nbsp)
+        try await typeAtEndOfCell(" ")
+        try await typeAtEndOfCell("x")
+        let typedInEmptyCell = try await saved()
+        XCTAssertTrue(typedInEmptyCell.contains("\(nbsp) x"), typedInEmptyCell)
+
+        let value = table.replacingOccurrences(of: "Green", with: "10\(nbsp)kg")
+        let pasted = try await paste(" ", in: value, at: "10\(nbsp)kg", after: 3)
+        XCTAssertEqual(cells(pasted), ["Boat", "Colour", "Swift", "10\(nbsp) kg"])
+
+        _ = try await paste(" ", in: value, at: "10\(nbsp)kg", after: 3)
+        try await type("y")
+        XCTAssertEqual(cells(try await saved()), ["Boat", "Colour", "Swift", "10\(nbsp) ykg"])
+
+        try await selectCellText("10\(nbsp)kg", after: 3, in: value)
+        try await type(" ")
+        try await type("y")
+        XCTAssertEqual(cells(try await saved()), ["Boat", "Colour", "Swift", "10\(nbsp) ykg"])
+
+        let before = table.replacingOccurrences(of: "Green", with: "10\(nbsp)kg\(nbsp)z")
+        let replaced = try await paste("x", in: before, at: "kg", selecting: 2)
+        XCTAssertEqual(cells(replaced), ["Boat", "Colour", "Swift", "10\(nbsp)x\(nbsp)z"])
+    }
+
     private func type(_ text: String) async throws {
         _ = try await web.callAsyncJavaScript("document.execCommand('insertText', false, text)", arguments: ["text": text], contentWorld: .page)
+    }
+
+    private func typeAtEndOfCell(_ text: String) async throws {
+        _ = try await web.callAsyncJavaScript("""
+        const cell = document.querySelector('.vditor-ir .vditor-reset table tbody tr:last-child td:last-child');
+        const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+        let node;
+        while (walk.nextNode()) node = walk.currentNode;
+        if (node) getSelection().collapse(node, node.length);
+        document.execCommand('insertText', false, text);
+        await new Promise(done => setTimeout(done, 150));
+        """, arguments: ["text": text], contentWorld: .page)
     }
 
     private func saved() async throws -> String {
