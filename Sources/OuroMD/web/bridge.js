@@ -1650,6 +1650,13 @@
   var STARTS_A_LINE = /^(?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t])*$/;
   var STARTS_A_BLOCK = /^[ \t]*(?:[-+*][ \t]|\d{1,9}[.)][ \t]|#{1,6}[ \t]|\||```|~~~)/;
 
+  var TABLE_RULE = /^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+
+  // A line that starts with a bar is a table's first one only with the table's rule under it.
+  function startsABlock(line, next) {
+    return STARTS_A_BLOCK.test(line) && (!/^[ \t]*\|/.test(line) || TABLE_RULE.test(next || ""));
+  }
+
   // Where the `$$` that ends the formula starting at `from` is, or -1. `\text{if $x$}` may have signs of its own.
   function formulaEnd(text, from, quoted) {
     for (var i = from, depth = 0; i < text.length; i++) {
@@ -1658,8 +1665,9 @@
       else if (c === "{") { depth++; }
       else if (c === "}") { depth--; }
       else if (c === "\n") {
-        var next = text.slice(i + 1, i + 40).replace(quoted ? /^[ \t]*(?:>[ \t]*)*/ : "", "");
-        if (text[i - 1] === "\r" || STARTS_A_BLOCK.test(next) || (!quoted && /^[ \t]*>/.test(next))) { return -1; }
+        var stop = text.indexOf("\n", i + 1), under = stop < 0 ? "" : /^[^\n]*/.exec(text.slice(stop + 1, stop + 400))[0];
+        var next = text.slice(i + 1, stop < 0 ? text.length : stop).replace(quoted ? /^[ \t]*(?:>[ \t]*)*/ : "", "");
+        if (text[i - 1] === "\r" || startsABlock(next, under) || (!quoted && /^[ \t]*>/.test(next))) { return -1; }
       } else if (c === "$") {
         var run = /^\$+/.exec(text.slice(i, i + 3))[0].length;
         if (run === 2) { return /\S/.test(text.slice(from, i)) ? i : -1; }
@@ -1723,14 +1731,21 @@
 
   // What a list item, a quote or a footnote starts with. Its other lines are indented as far, but for a quote's.
   var OPENS = /^ {0,3}(?:>( ?)|(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?=[^ ])| (?= {4})|$)|\[\^[^\]\n]+\]: *)/;
-  var TABLE_RULE = /^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
   var HTML_BLOCK = /^<(?:!--|[?!]|\/?(?:address|article|aside|base|blockquote|body|center|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|iframe|li|link|main|menu|nav|ol|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul|video)\b)/i;
   var HTML_BLOCK_ENDS = [[/^<!--/, /-->/], [/^<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/i]];
+
+  // How many of these pieces of text have words in them and nothing a formula is written with, so are hardly formulas.
+  function wordy(pieces) {
+    return pieces.filter(function (piece) {
+      return /\p{L}{3}/u.test(piece) && !/[\\^_=+*/<>|{}&]/.test(piece.replace(/^[ \t>]+/, ""));
+    }).length;
+  }
 
   // For each of these lines, how many `$$` from there on are left without a partner, when the line is reached in words,
   // in a formula those words `open`, or in a formula block. Infinity: a block never ends, so it takes in all that follows.
   // A `$$` at the start of a line can end a formula in the words above it or open a block, so the better one counts.
-  // A `$$` inside a block's formula has no partner either, and a block that starts with an empty line is as unlikely.
+  // A `$$` inside a block's formula has no partner either, and a block that starts with an empty line is half as unlikely.
+  // A line of words in a formula counts as one more.
   // `outside`: the rows that leave out the marks of the item or quote they are in, which no block in there can reach.
   function signsLeft(rows, outside) {
     var count = rows.length, left = { words: [], open: [], block: [] }, html = [];
@@ -1740,19 +1755,23 @@
     for (var i = count - 1; i >= 0; i--) {
       var row = rows[i], after = i + 1, bare = row.replace(/^[ \t>]+/, ""), text = bare.replace(/^(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)+/, "");
       var fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(text), tag = !fence && HTML_BLOCK.test(text), signs = signsIn(row), odd = signs % 2 > 0;
-      left.block[i] = outside[i] ? Infinity : signs + (/\$\$[ \t]*$/.test(row) ? left.words[after] - 1 : left.block[after]);
-      var opened = left.block[after] + (/^\$\$[ \t]*$/.test(text) && !/[^\s>]/.test(rows[after] || "") ? 1 : 0);
+      var pieces = row.split("$$"), known = pieces.length === signs + 1;
+      // What is a formula on this line, reached in words and reached in a formula.
+      var inWords = known ? wordy(pieces.filter(function (piece, at) { return at % 2; })) : 0;
+      var inFormula = known ? wordy(pieces.filter(function (piece, at) { return at % 2 === 0; })) : 0;
+      left.block[i] = outside[i] ? Infinity : signs + wordy([row.replace(/\$\$/g, " ")]) + (/\$\$[ \t]*$/.test(row) ? left.words[after] - 1 : left.block[after]);
+      var opened = left.block[after] + (/^\$\$[ \t]*$/.test(text) && !/[^\s>]/.test(rows[after] || "") ? 0.5 : 0);
       html[i] = bare ? html[after] : left.words[after];
       if (fence) {
         var ends = new RegExp("^[ \\t>]*\\" + fence[0][0] + "{" + fence[0].length + ",}[ \\t]*$");
         while (after < count && !ends.test(rows[after])) { after++; }
         left.words[i] = after < count ? left.words[after + 1] : Infinity;
       } else {
-        left.words[i] = tag ? html[after] : !odd ? left.words[after] : /^\$\$/.test(text) ? opened : left.open[after];
+        left.words[i] = tag ? html[after] : !odd ? inWords + left.words[after] : /^\$\$/.test(text) ? opened : inWords + left.open[after];
       }
-      left.open[i] = fence || tag || !bare || STARTS_A_BLOCK.test(bare) ? 1 + left.words[i] :
-        odd ? Math.min(left.words[after], /^\$\$/.test(text) ? 1 + opened : Infinity) :
-        Math.min(left.open[after], WHOLE_BLOCK.test(text) ? 1 + left.words[after] : Infinity);
+      left.open[i] = fence || tag || !bare || startsABlock(bare, rows[after]) ? 1 + left.words[i] :
+        odd ? Math.min(inFormula + left.words[after], /^\$\$/.test(text) ? 1 + opened : Infinity) :
+        Math.min(inFormula + left.open[after], WHOLE_BLOCK.test(text) ? 1 + left.words[after] : Infinity);
     }
     return left;
   }
@@ -1766,22 +1785,43 @@
   var WHOLE_BLOCK = /^\$\$(?!\$\$)(?:(?!\$\$).)+\$\$[ \t]*$/;
 
   // Whether the `$$` that `rows[at]` starts with opens a block, though a formula in the words above could end there.
-  function opensBlock(rows, at, left) {
+  // `formula`: what that formula would be.
+  function opensBlock(rows, at, left, formula) {
     var line = rows[at], after = at + 1, whole = WHOLE_BLOCK.test(line);
-    var block = 1 + (whole ? left.words : left.block)[after], words = (signsIn(line) % 2 ? left.words : left.open)[after];
+    var block = 1 + (whole ? left.words : left.block)[after], words = (signsIn(line) % 2 ? left.words : left.open)[after] + wordy(formula.split("\n"));
     if (!whole && line.indexOf("$$", 2) >= 0) { return false; }
     if (block === Infinity || words === Infinity) { return block < Infinity; }
     if (whole) { return block <= words; }
     var last = after;
     while (!/\$\$[ \t]*$/.test(rows[last])) { last++; }
     if (/^\$\$[ \t]*$/.test(line)) {
-      // A block's formula starts right under its sign, so an empty line or a sign there means words.
-      if (/^[ \t]*(?:$|\$\$)/.test(rows[after])) { return false; }
+      if (/^[ \t]*\$\$/.test(rows[after])) { return false; }
+      // A block's formula starts right under its sign, so with an empty line there it has to be the likelier of the two.
+      if (!/\S/.test(rows[after])) { return block + 0.5 < words; }
     } else if (/^\$\$[\s.,;:!?)]/.test(line)) { return false; }
     if (block !== words) { return block < words; }
     if (/^\$\$[ \t]*$/.test(line) && /^[ \t]*\$\$[ \t]*$/.test(rows[last])) { return true; }
     return !/\$\$.*\$\$/.test(rows[last]) &&
-      !rows.slice(after, last + 1).some(function (row) { return !/\S/.test(row) || STARTS_A_BLOCK.test(row); });
+      !rows.slice(after, last + 1).some(function (row, i) { return !/\S/.test(row) || startsABlock(row, rows[after + i + 1]); });
+  }
+
+  // Lute takes every line straight under a table for a row, but a formula that goes on over lines, or that has bars of its
+  // own in pairs, can't be in one. The first row from `from` on whose sentence has such a formula, or -1.
+  function sentenceUnder(rows, from) {
+    var text = rows.slice(from).join("\n"), start = 0;
+    for (var i = from; i < rows.length; start += rows[i].length + 1, i++) {
+      var row = rows[i], at = row.indexOf("$$"), quoted = /^[ \t]*>/.test(row);
+      if (at < 0 || !/[^\s>]/.test(row.slice(0, at)) || row.split("$$").length !== signsIn(row) + 1) { continue; }
+      while (at >= 0 && at < row.length && !/\|/.test(row.slice(0, at))) {
+        var end = formulaEnd(text, start + at + 2, quoted);
+        if (end < 0) { break; }
+        var formula = text.slice(start + at + 2, end), bars = formula.replace(/\\[\s\S]/g, "").split("|").length - 1;
+        var paired = bars % 2 === 0 && !/(?:^|\s)\|(?:\s|$)/.test(formula);
+        if (paired && (bars || /\n/.test(formula)) && !/\|/.test(/^[^\n]*/.exec(text.slice(end + 2))[0])) { return i; }
+        at = row.indexOf("$$", end + 2 - start);
+      }
+    }
+    return -1;
   }
 
   // A Markdown file, a paragraph or a cell at a time. Code, HTML and formula blocks stay as they are.
@@ -1796,9 +1836,13 @@
       var rule = tableRule();
       if (rule > 0) {
         if (rule > 1) { out.push(holdSignsIn(words.slice(0, rule - 1).join("\n"), false, oneLine, FILE_BREAK)); }
-        words.slice(rule - 1).forEach(function (row) {
+        var below = sentenceUnder(words, rule + 1);
+        words.slice(rule - 1, below < 0 ? words.length : below).forEach(function (row) {
           out.push(row.split(/((?:\\[\s\S]|[^\\|])*\|)/).map(function (cell) { return holdSignsIn(cell, true, oneLine); }).join(""));
         });
+        if (below > 0) {
+          out.push(/^(?:[ \t]*>)*/.exec(words[below])[0], holdSignsIn(words.slice(below).join("\n"), false, oneLine, FILE_BREAK));
+        }
       } else {
         out.push(holdSignsIn(words.join("\n"), false, oneLine, FILE_BREAK));
       }
@@ -1828,26 +1872,27 @@
       return /\S/.test(rest) && !OPENS.test(rest) && !STARTS_A_BLOCK.test(rest) && !HTML_BLOCK.test(rest.trim());
     };
     // Whether the `$$` that this line starts with is the end of a formula in the words above. The line can leave out the
-    // marks of the quote or item those are in: a block there would be outside it, `held` deep, so that is where to look.
-    var endsAFormula = function (lines, index, rest, held) {
-      var rule = tableRule(), under = words.slice(rule + 1), bar = /^[ \t]*\|/.test(words[rule]) ? /^[ \t]*\|/ : /\|/;
-      while (rule >= 0 && under.length && bar.test(under[0])) { under.shift(); }
+    // marks of the quote or item those are in: a block there would be outside it, `depth` deep, so that is where to look.
+    var endsAFormula = function (lines, index, rest, depth) {
+      var rule = tableRule(), under = words.slice(rule + 1), bar = /^[ \t>]*\|/;
+      while (rule >= 0 && bar.test(words[rule]) && under.length && bar.test(under[0])) { under.shift(); }
       if (!under.length) { return false; }
       var above = under.join("\n") + "\n", line = lines[index];
-      if (holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] !== SIGN) { return false; }
-      var key = holders.slice(0, held).join(), part = parts[key];
+      var held = holdSignsIn(above + line, false, oneLine), end = above.length + line.indexOf("$$");
+      if (held[end] !== SIGN) { return false; }
+      var key = holders.slice(0, depth).join(), part = parts[key];
       if (!part || index >= part.start + part.rows.length) {
         part = parts[key] = { start: index, rows: [rest.trim()] };
         var outside = [];
         for (var i = 1, row; index + i < lines.length; i++) {
-          row = within(lines[index + i], held);
-          outside[i] = row.held < held;
+          row = within(lines[index + i], depth);
+          outside[i] = row.held < depth;
           if (outside[i] && (!/\S/.test(part.rows[i - 1]) || !carriesOn(row.rest))) { break; }
           part.rows.push(row.rest);
         }
         part.left = signsLeft(part.rows, outside);
       }
-      return !opensBlock(part.rows, index - part.start, part.left);
+      return !opensBlock(part.rows, index - part.start, part.left, above.slice(held.lastIndexOf(SIGN, end - 1) + 1));
     };
     text.replace(/\r\n/g, "\n").split("\n").forEach(function (line, index, lines) {
       if (!index && /^---[ \t]*$/.test(line)) { properties = lines.findIndex(function (row, i) { return i && /^---[ \t]*$/.test(row); }); }
