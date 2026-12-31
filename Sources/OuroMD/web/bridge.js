@@ -3825,20 +3825,54 @@
     });
   }
 
-  // Lute drops a line break at the edge of a piece of text, and the words on each side of it would join.
+  // Lute drops a line break at the edge of a piece of text, and the words on each side of it would join. So it becomes
+  // one space, as on the page it came from, and none at either end of a line. Links and code don't start or end with it.
   function keepPastedBreaks(body) {
-    var texts = document.createTreeWalker(body, NodeFilter.SHOW_TEXT), text;
-    var meetsWords = function (side) {
-      var node = text;
-      while (!node[side] && !node.parentNode.matches("body," + PASTED_BLOCKS)) { node = node.parentNode; }
-      node = node[side];
-      return !!node && (node.nodeType !== 1 || (!node.matches("br," + PASTED_BLOCKS) && !node.querySelector(PASTED_BLOCKS)));
+    var line = [];
+    var put = function (text, side) {
+      var node = text, holder = null;
+      while (!node[side] && !node.parentNode.matches("body," + PASTED_BLOCKS)) {
+        node = node.parentNode;
+        if (node.matches("a,code")) { holder = node; }
+      }
+      if (holder) { holder[side === "previousSibling" ? "before" : "after"](" "); }
+      return !!holder;
     };
-    while ((text = texts.nextNode())) {
-      if (!/^[ \t]*\n|\n[ \t]*$/.test(text.data) || text.parentNode.closest("pre,style,script")) { continue; }
-      if (meetsWords("previousSibling")) { text.data = text.data.replace(/^[ \t]*\n\s*/, " "); }
-      if (meetsWords("nextSibling")) { text.data = text.data.replace(/\s*\n[ \t]*$/, " "); }
-    }
+    var end = function () {
+      var spaced = true, next = line.map(function () { return " "; });
+      for (var at = line.length - 2; at >= 0; at--) {
+        var after = line[at + 1];
+        next[at] = after.nodeType !== 3 ? "x" : after.data[0] || next[at + 1];
+      }
+      line.forEach(function (text, at) {
+        if (text.nodeType !== 3) { spaced = false; return; }
+        var first = /^[ \t\r\f]*\n[ \t\n\r\f]*/.exec(text.data), words = first ? text.data.slice(first[0].length) : text.data;
+        var trimmed = words.replace(/[ \t\n\r\f]+$/, ""), last = words.slice(trimmed.length).indexOf("\n") >= 0;
+        var more = !/[ \t\n\r\f]/.test(next[at]);
+        if (!first && !last) { spaced = text.data ? /[ \t\n\r\f]$/.test(text.data) : spaced; return; }
+        if (last) { words = trimmed; }
+        text.data = words;
+        if (first && !spaced && (words || more)) {
+          if (!put(text, "previousSibling") && (words || !put(text, "nextSibling"))) { text.data = " " + words; }
+          spaced = true;
+        }
+        if (words) { spaced = /[ \t\n\r\f]$/.test(words); }
+        if (last && more) {
+          if (!put(text, "nextSibling")) { text.data += " "; }
+          spaced = true;
+        }
+      });
+      line = [];
+    };
+    (function visit(node) {
+      if (node.nodeType === 3) { line.push(node); return; }
+      if (node.nodeType !== 1 || node.matches("style,script")) { return; }
+      if (node.matches("img")) { line.push(node); return; }
+      var block = node === body || node.matches("br," + PASTED_BLOCKS);
+      if (block) { end(); }
+      if (!node.matches("pre")) { Array.from(node.childNodes).forEach(visit); }
+      if (block) { end(); }
+    })(body);
   }
 
   function pastedMarks(root) { return Array.from(root.querySelectorAll(PASTED_MARKS)); }
@@ -3852,18 +3886,25 @@
     // line, so that is left out.
     var misread = function (page, before, after) {
       page = page.cloneNode(true);
-      (page.nodeName === "P" ? [page] : []).concat(Array.from(page.querySelectorAll("p,p br"))).forEach(function (start) {
-        var line = start.closest("p"), rest = document.createRange();
-        rest.selectNodeContents(line);
-        if (start !== line) { rest.setStartAfter(start); }
-        var sign = /^\s*(?:[-+]|\d{1,9}[.)])\s+/.exec(rest.toString()), left = sign && !(before && start === line) ? sign[0].length : 0;
-        var texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT), text;
-        texts.currentNode = start;
-        while (left && (text = texts.nextNode()) && !text.parentElement.closest(PASTED_MARKS)) {
-          var part = Math.min(left, text.length);
-          text.deleteData(0, part);
-          left -= part;
+      (page.nodeName === "P" ? [page] : page.querySelectorAll("p")).forEach(function (line) {
+        var nodes = document.createTreeWalker(line, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT), node, all = "", texts = [];
+        while ((node = nodes.nextNode())) {
+          if (node.nodeName === "BR") { all += "\u0001"; }
+          if (node.nodeType === 1 && node.matches("img," + PASTED_MARKS)) { all += "\u0002"; }
+          if (node.nodeType === 3) { texts.push({ node: node, from: all.length }); all += node.data; }
         }
+        var signs = Array.from(all.matchAll(/(^|\u0001)\s*(?:[-+]|\d{1,9}[.)])\s+/g)).filter(function (sign) { return sign.index || !before; });
+        texts.reverse().forEach(function (text) {
+          while (signs.length) {
+            var sign = signs[signs.length - 1], from = sign.index + sign[1].length, to = sign.index + sign[0].length, size = text.node.length;
+            if (from < text.from + size && to > text.from) {
+              var start = Math.max(from - text.from, 0);
+              text.node.deleteData(start, Math.min(to - text.from, size) - start);
+            }
+            if (from < text.from) { return; }
+            signs.pop();
+          }
+        });
       });
       var wanted = lookedWords(page), html = page.nodeName === "P" ? page.outerHTML : page.innerHTML;
       wanted[0] = before + wanted[0] + after;

@@ -485,6 +485,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("<ul><li><a href=\"https://e.com\">2019<!-- -->. Next</a></li></ul>", "First.\n\n* [2019\\. Next](https://e.com)"),
             ("<ol><li><a href=\"https://e.com\">1. a</a></li></ol>", "First.\n\n1. [a](https://e.com)"),
             ("<p>a <b>x</b>\nthree\n<i>four</i></p><p>five</p>", "First.\n\na **x** three *four*\n\nfive"),
+            ("<p>see\n<a href=\"https://e.com\">\n Text\n</a>\n<b>\n x\n</b> ok</p>", "First.\n\nsee [Text](https://e.com) **x** ok"),
             ("<ul><li>2019.<b> Year</b></li></ul>", "First.\n\n* 2019\\. **Year**"),
             ("<p>--- Original message ---</p><p>one</p>", "First.\n\n\\--- Original message ---\n\none")
         ] {
