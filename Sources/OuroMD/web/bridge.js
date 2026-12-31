@@ -1996,9 +1996,6 @@
   var BAR_SIGN = "\u203b" + CELL_BAR + "\u203b";
   var SPACE_THEN_MARKUP = /([^ \t\n\r|] *(?: |\u00a0|&nbsp;))(?=[*_~`\[<$\\&!:\x11\x12\ufdd4])/g;
 
-  // A link's address and title have to stay as they are.
-  var LINK_END = /(\]\([ \t]*(?:<[^<>\n]*>|[^\s()<]*(?:\([^\s()]*\)[^\s()]*)*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*\))/;
-
   function holdCellSpaces(text) {
     return text.replace(/^.*\|.*$/gm, function (line) {
       // What makes a line a list item, a quote or a heading has to stay right in front of its words.
@@ -2081,6 +2078,8 @@
      ["VditorIRDOM2Md", holdCellSpacesOnPage], ["VditorIRDOM2HTML", holdCellSpacesOnPage]].forEach(function (way) {
       var call = engine[way[0]];
       engine[way[0]] = function (text) {
+        // The document has the mark's own letter in it.
+        if (/\ufdd5/.test(text)) { return call.call(this, text); }
         var said = call.call(this, signed(way[1](text)));
         return plain(way[0] === "VditorIRDOM2Md" ? padWithoutMarks(said) : said);
       };
@@ -2214,16 +2213,16 @@
   }
 
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
-  var CELL_SPACE = "\ufdd1";
+  var CELL_SPACE = "\ufdd1", CELL_HARD_SPACE = "\ufdd6";
 
   // Lute writes a pasted table's bars as they are when they're in a span.
   function keepPastedBars(engine) {
     var show = engine.HTML2VditorIRDOM, write = engine.HTML2Md;
-    engine.HTML2VditorIRDOM = function (html) { return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " "); };
+    engine.HTML2VditorIRDOM = function (html) { return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " ").replace(/\ufdd6/g, "\u00a0"); };
     engine.HTML2Md = function (html) {
       // Lute takes that letter for part of a word, and adds invisible spaces to bold beside it.
       return write.call(this, holdBars(html, true)).replace(/((?:\ufdd1|\| *)[*~]+)\u200b/g, "$1").replace(/\u200b(?=[*~]+(?:\ufdd1| *\|))/g, "")
-        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ");
+        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ").replace(/\ufdd6/g, "\u00a0");
     };
   }
 
@@ -2264,7 +2263,7 @@
         });
       }
       if (cell && pasted && !code) {
-        part = part.replace(/[ \n\t\u00a0](?=\\)/g, CELL_SPACE);
+        part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)(?=\\)/g, function (space) { return /[ \n\t]/.test(space) ? CELL_SPACE : CELL_HARD_SPACE; });
         if (inline.test(tag)) { part = part.replace(/^(?:[ \n\t\u00a0]|&nbsp;)+/, CELL_SPACE); }
         if (inline.test(html.slice(at + length, at + length + 12))) { part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)+$/, CELL_SPACE); }
       }
@@ -4117,7 +4116,19 @@
       beside.selectNodeContents(cell);
       beside.setStart(range.endContainer, range.endOffset);
       var beforeBar = /^\|/.test(beside.toString());
-      lines = linesForCell(text, html, beforeBar && odd(text));
+      if (beforeBar && odd(text) && isOneParagraph(text, html)) {
+        var typed = html ? vditor.vditor.lute.HTML2Md(html).trim() : text;
+        if (odd(typed) && !/[\r\n\u2028\u2029]/.test(typed.trim())) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          // Pasted, not typed: typing would put a non-breaking space where code has two together.
+          var whole = new DataTransfer();
+          whole.setData("text/plain", typed + "\\");
+          e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: whole }));
+          return;
+        }
+      }
+      lines = linesForCell(text, html);
     }
     if (lines) {
       e.preventDefault();
@@ -4325,20 +4336,20 @@
 
   // Lines of ordinary text stay in the table cell they're pasted into, as Markdown. Null for anything a cell can't
   // hold, such as a list, code or rows from a spreadsheet, which Vditor puts below the table, and for one line of text,
-  // which Vditor puts in the cell itself, unless it's asked for.
-  function linesForCell(text, html, oneLine) {
+  // which Vditor puts in the cell itself.
+  function linesForCell(text, html) {
     // TextEdit ends a line inside a paragraph with U+2028.
     var lute = vditor.vditor.lute, plain = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^\n+|\s+$/g, "");
     // A leading tab is indentation in Markdown, but text pasted into a cell cannot be an indented code block.
     var leadingTab = /^\t/.test(plain);
-    if (!oneLine && !leadingTab && !/\n/.test(plain)) { return null; }
+    if (!leadingTab && !/\n/.test(plain)) { return null; }
     if (html) {
       var body = new DOMParser().parseFromString(html, "text/html").body;
       if (body.querySelector("table,pre,ul,ol,blockquote,h1,h2,h3,h4,h5,h6,hr") || /monospace/.test(html) ||
           (/<p class="p1">/.test(html) && /^[^\S\n]/m.test(plain))) { return null; }
       // Lute drops a space or tab that has a tag to itself.
       plain = lute.HTML2Md(html.replace(/<span[^>]*>[ \t]+<\/span>/g, " ").replace(/[\u2028\u2029]/g, "<br>")).trim();
-      if (!oneLine && !leadingTab && !/\n/.test(plain)) { return null; }
+      if (!leadingTab && !/\n/.test(plain)) { return null; }
     }
     if (leadingTab) { plain = plain.replace(/^\t+/gm, ""); }
     if (!blocksOf(lute.Md2VditorIRDOM(plain)).every(function (block) { return block.tagName === "P"; })) { return null; }
