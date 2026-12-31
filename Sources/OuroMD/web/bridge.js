@@ -1991,21 +1991,30 @@
   // text, a tag, a link or a backslash. So a mark goes behind each such space, and is taken out of what Lute returns. It
   // ends in a space, which Markdown reads as it would the real one. From the page, Lute drops that space before it reads
   // the text, so in front of a tag it ends in a sign, which leaves the formatting behind it as it is.
-  var AFTER_SPACE = "\ufdd5\u2003", BEFORE_TAG = "\ufdd5\u203b";
+  var AFTER_SPACE = "\u2003", BEFORE_TAG = "\u203b";
+
+  // A letter for a mark that the text doesn't have, as it is or by its number.
+  function freeLetter(text) {
+    return Array.from("\ufdd5\ufdd6\ufdd7\ufdd8\ufdd9\ufdda\ufddb\ufddc\ufddd\ufdde\ufddf").find(function (letter) {
+      var code = letter.charCodeAt(0);
+      return text.indexOf(letter) < 0 && !new RegExp("#(?:x0*" + code.toString(16) + "|0*" + code + ")", "i").test(text);
+    }) || "\ufdd5";
+  }
+
   // Markdown doesn't take the letter in a bar's place for a sign, which formatting right beside the bar needs.
   var BAR_SIGN = "\u203b" + CELL_BAR + "\u203b";
   var SPACE_THEN_MARKUP = /([^ \t\n\r|] *(?: |\u00a0|&nbsp;))(?=[*_~`\[<$\\&!:\x11\x12\ufdd4])/g;
 
-  function holdCellSpaces(text) {
+  function holdCellSpaces(text, mark) {
     return text.replace(/^.*\|.*$/gm, function (line) {
       // What makes a line a list item, a quote or a heading has to stay right in front of its words.
       var lead = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)]|#{1,6}|\[[ xX]\]|\[\^[^\]]+\]:)(?=[ \t]))*/.exec(line)[0];
       if (/#/.test(lead)) { return line; }
-      return lead + line.slice(lead.length).replace(SPACE_THEN_MARKUP, "$1" + AFTER_SPACE);
+      return lead + line.slice(lead.length).replace(SPACE_THEN_MARKUP, "$1" + mark + AFTER_SPACE);
     });
   }
 
-  function holdCellSpacesOnPage(html) {
+  function holdCellSpacesOnPage(html, mark) {
     if (!/<t[dh][ >]/.test(html)) { return html; }
     var cell = false, words = false, link = false;
     return html.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[^<]+/g, function (part, at) {
@@ -2018,15 +2027,15 @@
       if (!cell || link) { return part; }
       var behind = /^(?:<wbr>)?<(?!\/|wbr>|span class="vditor-ir__marker vditor-ir__marker--title")/.test(html.slice(at + part.length, at + part.length + 70));
       words = words || /\S/.test(part);
-      part = part.replace(SPACE_THEN_MARKUP, "$1" + AFTER_SPACE);
-      return behind && words ? part.replace(/(?: |\u00a0|&nbsp;)$/, "$&" + BEFORE_TAG) : part;
+      part = part.replace(SPACE_THEN_MARKUP, "$1" + mark + AFTER_SPACE);
+      return behind && words ? part.replace(/(?: |\u00a0|&nbsp;)$/, "$&" + mark + BEFORE_TAG) : part;
     });
   }
 
   // Lute pads a table's columns to its widest cell with the marks in it, and counts each of their letters as two. This
   // pads the same way without them. A table Lute wouldn't have written is left alone.
-  function padWithoutMarks(text) {
-    if (!/\ufdd5|\u203b\ufdd0/.test(text)) { return text; }
+  function padWithoutMarks(text, plain) {
+    if (plain(text) === text) { return text; }
     var lines = text.split("\n");
     var rows = lines.map(function (line) {
       var pieces = [""];
@@ -2036,10 +2045,7 @@
       return pieces;
     });
     var width = function (words) { return Array.from(words).reduce(function (sum, letter) { return sum + (letter > "\u007f" ? 2 : 1); }, 0); };
-    var padded = function (table, plain) {
-      var bare = function (cell) {
-        return plain ? cell.replace(/\u203b\ufdd0\u203b/g, "\ufdd0").replace(/\ufdd5[\u2003\u203b]?/g, "") : cell;
-      };
+    var padded = function (table, bare) {
       var cells = table.map(function (row) { return row.slice(1, -1).map(function (cell) { return cell.replace(/^ +| +$/g, ""); }); });
       var widths = cells[0].map(function (_, column) {
         return Math.max.apply(null, cells.map(function (row, index) { return index === 1 ? 0 : width(bare(row[column])); }));
@@ -2059,32 +2065,26 @@
       var end = rule + 1;
       while (end < lines.length && rows[end].length === count) { end++; }
       var table = rows.slice(rule - 1, end), written = lines.slice(rule - 1, end).join("\n");
-      if (/\ufdd5|\u203b\ufdd0/.test(written) && padded(table, false).join("\n") === written) {
-        lines.splice.apply(lines, [rule - 1, table.length].concat(padded(table, true)));
+      if (plain(written) !== written && padded(table, String).join("\n") === written) {
+        lines.splice.apply(lines, [rule - 1, table.length].concat(padded(table, plain)));
       }
       rule = end;
     }
     return lines.join("\n");
   }
 
-  // Whether the document has this letter of its own, as it is or as HTML writes it.
-  function hasLetter(text, letter) {
-    var code = letter.charCodeAt(0);
-    return text.indexOf(letter) >= 0 || new RegExp("&#(?:x0*" + code.toString(16) + "|0*" + code + ")(?![0-9a-f])", "i").test(text);
-  }
-
   function keepCellWords(engine) {
     var signed = function (text) { return text.replace(/\ufdd0/g, BAR_SIGN); };
-    var plain = function (text) {
-      return text.replace(/\ufdd5[\u2003\u203b]?/g, "").replace(/\u203b\ufdd0\u203b/g, CELL_BAR).replace(/%E2%80%BB%EF%B7%90%E2%80%BB/g, "%EF%B7%90");
-    };
     [["Md2VditorIRDOM", holdCellSpaces], ["SpinVditorIRDOM", holdCellSpacesOnPage],
      ["VditorIRDOM2Md", holdCellSpacesOnPage], ["VditorIRDOM2HTML", holdCellSpacesOnPage]].forEach(function (way) {
       var call = engine[way[0]];
       engine[way[0]] = function (text) {
-        if (hasLetter(text, "\ufdd5")) { return call.call(this, text); }
-        var said = call.call(this, signed(way[1](text)));
-        return plain(way[0] === "VditorIRDOM2Md" ? padWithoutMarks(said) : said);
+        var mark = freeLetter(text), marks = new RegExp(mark + "[\u2003\u203b]?", "g");
+        var plain = function (words) {
+          return words.replace(marks, "").replace(/\u203b\ufdd0\u203b/g, CELL_BAR).replace(/%E2%80%BB%EF%B7%90%E2%80%BB/g, "%EF%B7%90");
+        };
+        var said = call.call(this, signed(way[1](text, mark)));
+        return plain(way[0] === "VditorIRDOM2Md" ? padWithoutMarks(said, plain) : said);
       };
     });
   }
@@ -2216,16 +2216,16 @@
   }
 
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
-  var CELL_SPACE = "\ufdd1", CELL_HARD_SPACE = "\ufdd6";
+  var CELL_SPACE = "\ufdd1";
 
   // Lute writes a pasted table's bars as they are when they're in a span.
   function keepPastedBars(engine) {
     var show = engine.HTML2VditorIRDOM, write = engine.HTML2Md;
-    engine.HTML2VditorIRDOM = function (html) { return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " ").replace(hasLetter(html, CELL_HARD_SPACE) ? /(?!)/ : /\ufdd6/g, "\u00a0"); };
+    engine.HTML2VditorIRDOM = function (html) { return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " ").split(freeLetter(html)).join("\u00a0"); };
     engine.HTML2Md = function (html) {
       // Lute takes that letter for part of a word, and adds invisible spaces to bold beside it.
       return write.call(this, holdBars(html, true)).replace(/((?:\ufdd1|\| *)[*~]+)\u200b/g, "$1").replace(/\u200b(?=[*~]+(?:\ufdd1| *\|))/g, "")
-        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ").replace(hasLetter(html, CELL_HARD_SPACE) ? /(?!)/ : /\ufdd6/g, "\u00a0");
+        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ").split(freeLetter(html)).join("\u00a0");
     };
   }
 
@@ -2267,7 +2267,7 @@
       }
       if (cell && pasted && !code) {
         part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)+(?=\\)/g, function (spaces) {
-          return spaces.replace(/[ \n\t]+/g, CELL_SPACE).replace(/\u00a0|&nbsp;/g, hasLetter(html, CELL_HARD_SPACE) ? CELL_SPACE : CELL_HARD_SPACE);
+          return spaces.replace(/[ \t]*\n[ \t\n]*|[ \t]/g, CELL_SPACE).replace(/\u00a0|&nbsp;/g, freeLetter(html));
         });
         if (inline.test(tag)) { part = part.replace(/^(?:[ \n\t\u00a0]|&nbsp;)+/, CELL_SPACE); }
         if (inline.test(html.slice(at + length, at + length + 12))) { part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)+$/, CELL_SPACE); }
@@ -4128,7 +4128,7 @@
           e.stopImmediatePropagation();
           // Pasted, not typed: typing would put a non-breaking space where code has two together.
           var whole = new DataTransfer();
-          whole.setData("text/plain", / *$/.exec(text.slice(0, text.search(/\S/)))[0] + typed + "\\");
+          whole.setData("text/plain", / {0,3}$/.exec(text.slice(0, text.search(/\S/)))[0] + typed + "\\");
           e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: whole }));
           return;
         }
