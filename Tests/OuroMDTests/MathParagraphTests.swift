@@ -506,6 +506,17 @@ final class MathParagraphTests: XCTestCase {
         }
     }
 
+    func testASignThatEndsALineOfCodeLeavesTheFormulaAboveItAlone() async throws {
+        for (text, formula) in [
+            ("The sum is $$\nx\n$$\n\nPID=$$\nprints the number.", "\nx\n"),
+            ("The speed is $$\nspeed of light\n$$\n\nTotal = 5 $$", "\nspeed of light\n")
+        ] {
+            let typed = try await typing(["1"], after: "First", in: "First\n\n\(text)\n\nLast\n")
+            XCTAssertEqual(typed.formulas, [formula])
+            XCTAssertEqual(typed.saved, "First1\n\n\(text)\n\nLast\n")
+        }
+    }
+
     func testAFormulaWithWordsInItEndsWhereItsSignIs() async throws {
         for last in ["Last", "Last $$"] {
             let original = "First\n\nIt is $$\nlargest of a,\nsmallest of b\n$$\nif a = b.\n\nThe size is $$x + 1\n$$\n\n\(last)\n"
