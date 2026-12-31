@@ -225,11 +225,6 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
     /// ourostack/ouro-md#350: a picture gets its height only once it has loaded, after the preview was put at its end.
     func testThePreviewShowsWhatYouTypeBelowAPicture() async throws {
         try await putCursorAtTheEnd()
-        func picture(_ height: Int) throws -> String {
-            let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 20, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
-                                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-            return "data:image/png;base64," + (try XCTUnwrap(image.representation(using: .png, properties: [:])).base64EncodedString())
-        }
         NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "![boat](\(try picture(1))) Lantern")
         for _ in 0..<60 {
             try await Task.sleep(for: .milliseconds(50))
@@ -256,6 +251,37 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         })()
         """) as? Double
         XCTAssertEqual(moved ?? -1, 0, accuracy: 1, "a preview you've scrolled up stays there when a picture loads")
+    }
+
+    /// ourostack/ouro-md#350: typed by hand, a picture is drawn while its closing bracket is still after the cursor.
+    func testThePreviewShowsWhatYouTypeBelowAPictureTypedByHand() async throws {
+        try await putCursorAtTheEnd()
+        NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: "![boat]()")
+        NSApp.sendAction(#selector(NSResponder.moveBackward(_:)), to: web, from: nil)
+        NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: try picture(400))
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript("(document.querySelector('.vditor-preview img') || {}).offsetHeight > 300") as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        NSApp.sendAction(#selector(NSResponder.moveForward(_:)), to: web, from: nil)
+        NSApp.sendAction(#selector(NSResponder.insertText(_:)), to: web, from: " Lantern")
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(50))
+            if try await lineInPreview("Lantern").first ?? 0 > 0 { break }
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        let shown = try await lineInPreview("Lantern")
+        let height = try await web.evaluateJavaScript("document.querySelector('.vditor-preview img').offsetHeight") as? Int ?? 0
+        XCTAssertGreaterThan(height, 300, "the picture is drawn")
+        XCTAssertGreaterThan(shown.first ?? 0, 0, "the preview has the line: \(shown)")
+        XCTAssertGreaterThanOrEqual(shown.last ?? -1, 0, "the line is on screen in the preview: \(shown)")
+    }
+
+    private func picture(_ height: Int) throws -> String {
+        let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 20, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        return "data:image/png;base64," + (try XCTUnwrap(image.representation(using: .png, properties: [:])).base64EncodedString())
     }
 
     private func putCursorAtTheEnd() async throws {
