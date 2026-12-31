@@ -461,9 +461,52 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(only, "The |first line.")
     }
 
-    func testParagraphsOfTheirOwnLeaveYourWordAlone() async throws {
+    func testParagraphsOfTheirOwnGoWhereTheCursorIs() async throws {
         let two = try await paste(" one\n\ntwo ", after: "The fi")
-        XCTAssertTrue(two.hasPrefix("The first line."), two)
+        XCTAssertEqual(two, "The fi\n\none\n\ntwo |\n\nrst line.")
+        // Splitting at a space leaves no non-breaking one behind, and one typed on purpose stays.
+        let spaced = try await paste("one\n\ntwo", after: "The ", typing: "")
+        XCTAssertEqual(spaced, "The \n\none\n\ntwo\n\nfirst line.")
+        let typed = try await paste("one\n\ntwo", after: "The\u{a0}", in: "The\u{a0}first line.", typing: "")
+        XCTAssertEqual(typed, "The\u{a0}\n\none\n\ntwo\n\nfirst line.")
+        let besideBold = try await paste("one\n\ntwo", after: " ", in: "**Boat** harbour", at: " harbour", typing: "")
+        XCTAssertEqual(besideBold, "**Boat** \n\none\n\ntwo\n\nharbour")
+    }
+
+    func testParagraphsPastedBesideAPictureTagStayOnTheirSideOfIt() async throws {
+        let before = try await paste("one\n\ntwo", after: "left", in: "left<img src=\"a.png\">", typing: "")
+        XCTAssertEqual(before, "left\n\none\n\ntwo\n\n<img src=\"a.png\">")
+        let after = try await paste("one\n\ntwo", after: "", in: "<img src=\"a.png\">right", at: "right", typing: "")
+        XCTAssertEqual(after, "<img src=\"a.png\">\n\none\n\ntwo\n\nright")
+    }
+
+    func testParagraphsPastedBetweenTwoTagsLeaveThePairWhole() async throws {
+        let line = "Press <kbd>Cmd</kbd> now"
+        let after = try await paste("one\n\ntwo", after: "Cmd", in: line, typing: "")
+        XCTAssertEqual(after, "Press <kbd>Cmd</kbd>\n\none\n\ntwo\n\n now")
+        let before = try await paste("one\n\ntwo", after: "", in: line, at: "Cmd", typing: "")
+        XCTAssertEqual(before, "Press \n\none\n\ntwo\n\n<kbd>Cmd</kbd> now")
+        let end = try await paste("one\n\ntwo", after: "Cmd", in: "Press <kbd>Cmd</kbd>", typing: "")
+        XCTAssertEqual(end, "Press <kbd>Cmd</kbd>\n\none\n\ntwo")
+    }
+
+    func testCopiedCodeStaysCodeAndLeavesTheWordsBehindItOut() async throws {
+        func vsCode(_ code: String) -> String {
+            "<div style=\"font-family: Menlo, monospace; white-space: pre;\">" +
+                code.split(separator: "\n").map { "<div><span>\($0)</span></div>" }.joined() + "</div>"
+        }
+        func xcode(_ code: String) -> String {
+            "<html><body>\n" + code.split(separator: "\n").map { "<p class=\"p1\">\($0)</p>" }.joined(separator: "\n") + "</body></html>"
+        }
+        let yaml = "---\ntitle: zebra\nnested:\n  deep: 1\n---"
+        for copied in [vsCode, xcode] {
+            let block = try await paste(yaml, html: copied(yaml), after: "The first", typing: "")
+            XCTAssertEqual(block, "The first\n\n```\n\(yaml)\n```\n\n line.")
+            let line = try await paste("one()\n", html: copied("one()"), after: "The first", typing: "")
+            XCTAssertEqual(line, "The first\n\n```\none()\n\n```\n\n line.")
+            let word = try await paste("one()", html: copied("one()"), after: "The first", typing: "")
+            XCTAssertEqual(word, "The first`one()` line.")
+        }
     }
 
     func testAPasteIntoInlineCodeIsAnEditAndIsSaved() async throws {
@@ -476,7 +519,8 @@ final class PasteKeepsSpacesTests: XCTestCase {
     }
 
     func testASpaceBehindSeveralBlocksIsKept() async throws {
-        for (text, html) in [("one\n\ntwo ", nil), ("- one\n- two ", nil), ("one\n\ntwo ", "<p>one</p><p>two </p>")] as [(String, String?)] {
+        for (text, html) in [("one\n\ntwo ", nil), ("- one\n- two ", nil), ("one\n\ntwo ", "<p>one</p><p>two </p>"),
+                             ("---\n\ntwo ", "<hr><p>two </p>")] as [(String, String?)] {
             let pasted = try await paste(text, html: html, after: "The first line.", typing: "next")
             XCTAssertTrue(pasted.contains("two next"), pasted)
         }

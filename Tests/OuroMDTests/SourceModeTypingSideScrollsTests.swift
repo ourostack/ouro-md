@@ -27,9 +27,11 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
         }
         host.layoutSubtreeIfNeeded()
-        for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
         web = try XCTUnwrap(editor(in: host))
+        // Before the page loads: WebKit slows a hidden page, its loading included.
         web.configuration.preferences.inactiveSchedulingPolicy = .none
+        for _ in 0..<1200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
+        guard model.isReady else { throw EditorNeverLoaded() }
         model.bridge?.setMarkdown(text)
         try await wait("the text") { $0.length > 3 * $0.height && $0.preview.length > 3 * $0.height }
     }
@@ -38,6 +40,8 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         model.teardown()
         window.close()
     }
+
+    private struct EditorNeverLoaded: Error {}
 
     private struct Place {
         var top = 0.0, length = 0.0, height = 0.0, page = 0.0
