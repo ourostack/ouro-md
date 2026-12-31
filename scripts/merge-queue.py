@@ -76,7 +76,7 @@ def judge(failed, results, going, now):
 
 def decide(builds, main_fails=False):
     """What to do next, as (action, place) or None. builds, front first: `state` is passed, failed, going or none (its run
-    was replaced before it started), and `failures` is how often it failed.
+    was replaced before it started), `failures` is how often it failed, and `fix` whether it says it repairs main. main_fails: what failed fails on main too.
 
     The newest one waiting is replaced when a run is started again, which is what makes room for the one that's asked for."""
     good = max((i for i, b in enumerate(builds) if b["state"] == "passed"), default=-1)
@@ -88,9 +88,15 @@ def decide(builds, main_fails=False):
     if main_fails:
         # Only the newest is worth a run now: if a fix for main is queued, that build has it.
         last = builds[-1]
-        if any(b["state"] == "going" for b in builds) or last["failures"] >= TRIES:
+        if any(b["state"] == "going" for b in builds):
             return None
-        return "retry" if last["state"] == "failed" else "test", len(builds) - 1
+        if last["failures"] < TRIES:
+            return "retry" if last["state"] == "failed" else "test", len(builds) - 1
+        # Something else may be broken behind the fix, or ahead of it.
+        fix = max((i for i, b in enumerate(builds) if b["fix"]), default=None)
+        if fix is None or builds[fix]["failures"] >= TRIES:
+            return None if fix is None else decide(builds[:fix + 1])
+        return "retry" if builds[fix]["state"] == "failed" else "test", fix
     ahead, behind = range(good + 1, bad), builds[bad + 1:]
     if any(builds[i]["state"] == "going" for i in ahead):
         return None
@@ -180,7 +186,7 @@ def state(run, failed=()):
 def removals(pull):
     """This pull request's removals from the queue since its branch last changed or this last wrote on it, and whether the newest
     is where it stands."""
-    noted = max((c["createdAt"] for c in pull["comments"]["nodes"] if MARK in c["body"] and c["author"]
+    noted = max((c["createdAt"] for c in pull["comments"]["nodes"] if MARK.partition("{")[0] in c["body"] and c["author"]
                  and (c["author"]["login"], c["author"]["__typename"]) == (OURS, "Bot")), default="")
     since = []
     for item in pull["timelineItems"]["nodes"]:
@@ -199,7 +205,8 @@ def left_over(runs, builds, landed, now):
     return [r for r in runs if r["status"] != "completed" and r["head_sha"] not in here and now - seconds(r["created_at"]) > SETTLED]
 
 
-MARK = "<!-- ouro-merge-queue -->"
+# scripts/automation-pr.sh looks for this too.
+MARK = "<!-- ouro-merge-queue: {head} -->"
 AGAIN = "Then queue it again with `gh ouro-pr merge {number}`."
 NOTES = {
     "failed": """This left the merge queue because its checks fail there. {job} failed {failures} with this change in, and passed on `main` before and after: [the last failed run]({url}) shows what broke.
@@ -214,9 +221,6 @@ Take that line out of the branch's commit messages and push it with `--force-wit
     "refused": """The merge queue dropped this, and it doesn't look like its fault. This workflow couldn't put it back, because GitHub said: {why}
 
 Queue it again with `gh ouro-pr merge {number}`. If GitHub refuses that too, settle what it says first.""",
-    "norun": """This left the merge queue because its checks didn't finish there, {left}. If it changes `ci.yml`, check that it still runs on `merge_group`.
-
-Queue it again with `gh ouro-pr merge {number}`.""",
     "other": """GitHub took this out of the merge queue and gave `{reason}` as the reason.
 
 Bring the branch up to date with `main` and settle whatever this page shows as unfinished. """ + AGAIN,
@@ -224,8 +228,8 @@ Bring the branch up to date with `main` and settle whatever this page shows as u
 GITHUB, OURS = "github-merge-queue", "github-actions"
 
 
-def note(pull, kind, **facts):
-    return NOTES[kind].format(number=pull, **facts) + "\n\nWritten by `merge-queue.yml`.\n" + MARK
+def note(pull, head, kind, **facts):
+    return NOTES[kind].format(number=pull, **facts) + "\n\nWritten by `merge-queue.yml`.\n" + MARK.format(head=head)
 
 
 def times(count):
@@ -237,11 +241,9 @@ def why_left(gone, failed):
     def by(removal):
         return (removal["actor"] or {}).get("login")
 
-    def undecided(removal):
-        return removal["reason"] in ("failed_checks", "checks_timed_out") or by(removal) == OURS
     last = gone[-1]
-    if undecided(last):
-        return "judge" if failed else "again" if sum(map(undecided, gone)) < TRIES else "norun"
+    if last["reason"] in ("failed_checks", "checks_timed_out") or by(last) == OURS:
+        return "judge" if failed else "again"  # with no failure of its own it only ran out of time, waiting for its turn
     if by(last) != GITHUB or last["reason"] == "merged":
         return None  # somebody's own choice
     return last["reason"] if last["reason"] in NOTES else "other"
@@ -338,8 +340,7 @@ def look(dry_run, lost):
         print(f"{', '.join(broken)} fails on main too.")
         if any(control(*on_main(job), now) for job in broken):
             ask_main()
-    # A fix for main that says so is looked for among the rest, in case one of them is broken too.
-    todo = decide(builds, bool(broken) and not any(b["fix"] for b in builds))
+    todo = decide(builds, bool(broken))
     if todo:
         action, b = todo[0], builds[todo[1]]
         if action == "remove":
@@ -375,14 +376,15 @@ def look(dry_run, lost):
                 mine = [t for t in failed if job in t["jobs"]]
                 results, going = on_main(job)
                 answers.setdefault(judge(mine, results, going, now), (job, mine))
-                since = max([since] + [r["ended"] for r in results[-1:]])
+                # It can go back since main first passed after it failed.
+                since = max([since] + [r["ended"] for r in results if r["ok"] and r["began"] >= mine[-1]["ended"]][:1])
             said = next(a for a in ("blame", "control", None, "retry") if a in answers)
             if said == "blame":
                 job, mine = answers[said]
                 said, facts = "failed", {"job": job, "failures": times(len(mine)), "url": mine[-1]["url"]}
 
-        def tell(kind, number=number, **facts):
-            do(f"telling #{number} why it left", "pr", "comment", str(number), "--repo", REPO, "--body", note(number, kind, **facts))
+        def tell(kind, number=number, head=pull["headRefOid"], **facts):
+            do(f"telling #{number} why it left", "pr", "comment", str(number), "--repo", REPO, "--body", note(number, head, kind, **facts))
 
         def refused(why, tell=tell, since=since):
             print(f"::warning::GitHub said: {why}")
@@ -397,7 +399,7 @@ def look(dry_run, lost):
         elif said == "control":
             ask_main()
         elif said:
-            tell(said, **facts, **({} if facts else {"reason": gone[-1]["reason"], "left": times(len(gone))}))
+            tell(said, **facts, **({} if facts else {"reason": gone[-1]["reason"]}))
     if do.idle:
         print("Nothing to do.")
     return do.wrong, wait, no_run
@@ -407,7 +409,7 @@ def selftest():
     def queue(text):
         """A letter a build, front first: p passed, f failed once, F failed twice, g going, r going again after a failure, . no run."""
         states = {"p": ("passed", 0), "f": ("failed", 1), "F": ("failed", 2), "g": ("going", 0), "r": ("going", 1), ".": ("none", 0)}
-        return [dict(zip(("state", "failures"), states[c])) for c in text]
+        return [{"state": states[c][0], "failures": states[c][1], "fix": False} for c in text]
     cases = {
         "": None, "g": None, "g...g": None, "p": None, "..p": None,
         "....": ("test", 3), "p..": ("test", 2),      # the newest one's run was lost
@@ -426,6 +428,12 @@ def selftest():
     for text, want in {"f": ("retry", 0), "F": None, "..F": None, "F..": ("test", 2), "F.g": None, "F.f": ("retry", 2), "F.F": None, "..": ("test", 1)}.items():
         if (got := decide(queue(text), True)) != want:
             wrong.append(f"{text!r} with main failing: got {got}, want {want}")
+    for text, fix, want in [("..F", 1, ("test", 1)), (".fF", 1, ("retry", 1)), ("g.F", 1, None), (".FF", 1, ("test", 0)), ("FFF", 1, ("remove", 0)),
+                            ("..F", 2, ("test", 0)), ("FF", 0, ("remove", 0))]:
+        builds = queue(text)
+        builds[fix]["fix"] = True
+        if (got := decide(builds, True)) != want:
+            wrong.append(f"{text!r} with main failing and a fix at {fix}: got {got}, want {want}")
 
     hour, now = 60 * 60, 100 * 60 * 60
 
@@ -470,18 +478,18 @@ def selftest():
 
     for removed, failed, want in [
         ([(GITHUB, "failed_checks")], True, "judge"), ([(OURS, "manual")], True, "judge"), ([(OURS, "manual")], False, "again"),
-        ([(GITHUB, "checks_timed_out")], False, "again"), ([(OURS, "manual"), (GITHUB, "checks_timed_out")], False, "norun"),
+        ([(GITHUB, "checks_timed_out")], False, "again"), ([(OURS, "manual"), (GITHUB, "checks_timed_out")], False, "again"),
         ([("somebody", "manual")], True, None), ([(GITHUB, "merge_conflict")], False, "merge_conflict"),
         ([(GITHUB, "invalid_merge_commit")], False, "other"), ([(GITHUB, "something new")], True, "other"),
     ]:
         if (got := why_left([{"actor": {"login": who}, "reason": reason} for who, reason in removed], failed)) != want:
             wrong.append(f"removed {removed}: got {got}, want {want}")
     for kind in NOTES:
-        note(1, kind, failures="twice", url="u", job="j", why="w", left="twice", reason="r")
+        note(1, "abc", kind, failures="twice", url="u", job="j", why="w", reason="r")
 
     push, add = {"__typename": "PullRequestCommit"}, {"__typename": "AddedToMergeQueueEvent"}
     drop, later = ({"__typename": "RemovedFromMergeQueueEvent", "createdAt": f"2026-01-0{day}T00:00:00Z"} for day in (1, 3))
-    noted = lambda who, kind: [{"createdAt": "2026-01-02T00:00:00Z", "body": note(1, "other", reason="x"), "author": {"login": who, "__typename": kind}}]
+    noted = lambda who, kind: [{"createdAt": "2026-01-02T00:00:00Z", "body": note(1, "abc", "other", reason="x"), "author": {"login": who, "__typename": kind}}]
     ours = noted(OURS, "Bot")
     for what, items, queued, comments, want in [
         ("dropped", [push, add, drop], False, [], (1, True)), ("dropped twice", [push, add, drop, add, later], False, [], (2, True)),

@@ -1362,7 +1362,18 @@ SH
     current "auto-merge never turned on" "$off" false
     current "in conflict with main" '{"autoMergeRequest":{},"mergeable":"CONFLICTING"}' false
     failed='{"autoMergeRequest":{},"mergeable":"MERGEABLE","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}}'
-    removed='{"autoMergeRequest":null,"mergeable":"MERGEABLE","headRefOid":"abc","comments":{"nodes":[{"author":{"login":"github-actions","__typename":"Bot"},"body":"Why.\n<!-- ouro-merge-queue: abc -->"}]}}'
+    # The queue's own notes, one of each kind.
+    notes="$(python3 -I - "$ROOT/scripts/merge-queue.py" <<'NOTES'
+import json, runpy, sys
+queue = runpy.run_path(sys.argv[1])
+for kind in queue["NOTES"]:
+    body = queue["note"](1, "abc", kind, job="j", failures="twice", url="u", why="w", reason="r")
+    print(json.dumps({"autoMergeRequest": None, "mergeable": "MERGEABLE", "headRefOid": "abc",
+                      "timelineItems": {"nodes": [{"reason": "failed_checks"}]},
+                      "comments": {"nodes": [{"author": {"login": "github-actions", "__typename": "Bot"}, "body": body}]}}))
+NOTES
+)"
+    removed="$(head -1 <<<"$notes" | jq -c 'del(.timelineItems)')"
     judged='{"autoMergeRequest":null,"mergeable":"MERGEABLE","timelineItems":{"nodes":[{"reason":"failed_checks"}]}}'
     current "dropped, and not judged yet" "$judged" true
     current "taken out, and not judged yet" "$(sed 's/"failed_checks"/"manual","actor":{"login":"github-actions"}/' <<<"$judged")" true
@@ -1393,6 +1404,8 @@ SH
     published "$armed" 3 pushed
     git checkout -q --detach origin/main && commit_as a@example.test && git push -q origin HEAD:main
     current "main moved since a check failed on it" "$failed" false
+    current "main moved while it was judged" "$judged" true
+    while read -r told; do current "main moved since the queue wrote on it" "$told" false; done <<<"$notes"
     published "$removed" 3 pushed
     git checkout -q --detach origin/x
     commit_as someone@example.test && git push -q origin HEAD:x
