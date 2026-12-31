@@ -45,8 +45,5 @@ licensing and paid-hosting decisions.
 
 ## Current Non-Goals
 
-- Developer-ID signing and notarization.
 - Paid hosting, team sync, accounts, or cloud storage.
 - Multi-megabyte live-editor roundtrip guarantees.
-- Displaying pre-existing relative-path local images in the editor.
-- Paginated print-quality PDF layout.
