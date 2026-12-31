@@ -18,14 +18,14 @@ module.exports=async p=>{
   for(let i=0;i<COUNT;i++){
    const wrap=rnd(3)===0;let h='';for(let n=1+rnd(3);n--;)h+=blk();if(rnd(2))h=`<p>${inl(0)}</p>`;if(wrap)h+='<p><b style="font-weight:normal">q</b></p>';
    const src=new DOMParser().parseFromString(h,'text/html').body;const plain=src.textContent;if(!plain.trim())continue;t.n++;
-   const dt={getData:k=>k==='text/html'?h:plain};let md,ir,out;
+   const dt={getData:k=>k==='text/html'?h:plain};let md,page,want,got;
    const at=performance.now();
-   try{let o=window.__clean(dt,false);if(o.wrong){const a=window.__clean(dt,true);if(a.wrong<o.wrong)o=a}out=o;if(o.wrong)t.wrong++;
+   try{let o=window.__clean(dt,false);if(o.wrong){const a=window.__clean(dt,true);if(a.wrong<o.wrong)o=a}if(o.wrong)t.wrong++;
     let saved=l.HTML2Md('<body>'+o.body.innerHTML).replace(/\u200b/g,'').trim();
     const one=caret&&words(src).length===1&&src.querySelectorAll('li,h3,blockquote').length===0;
     if(one)saved='left'+saved+'right';
-    md=saved;const page=new DOMParser().parseFromString(l.Md2VditorIRDOM(saved),'text/html').body;page.querySelectorAll('.vditor-ir__marker,.vditor-ir__preview').forEach(x=>x.remove());ir=page;
-    var want=words(src),got=words(page);if(one){want[0]='left'+want[0]+'right'}
+    md=saved;page=new DOMParser().parseFromString(l.Md2VditorIRDOM(saved),'text/html').body;page.querySelectorAll('.vditor-ir__marker,.vditor-ir__preview').forEach(x=>x.remove());
+    want=words(src);got=words(page);if(one){want[0]='left'+want[0]+'right'}
    }catch(e){t.R.push(h+' '+e.message);continue}
    t.ms=Math.max(t.ms,performance.now()-at);
    const strip=a=>a.map(x=>x.replace(/^(?:[-+]|\d+[.)])(?!$)/,''));
