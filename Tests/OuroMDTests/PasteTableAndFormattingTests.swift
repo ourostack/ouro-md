@@ -759,19 +759,35 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     func testATypedSpaceInACellIsAPlainOneAfterUndoAndRedo() async throws {
-        for (spaces, steps) in [(1, ["undo", "redo"]), (2, ["undo"])] {
-            for pastes in [false, true] {
-                _ = try await paste("net", html: "<b>net</b>", in: inCell("1"), at: "1", after: 1)
+        let bold = "<b>net</b>"
+        for (cell, html, steps, expected) in [
+            ("1", bold, [" ", "undo", "redo"], "1**net** y"),
+            ("1", bold, [" ", " ", "undo"], "1**net** y"),
+            // Undoing a paste leaves the caret behind the space typed before it.
+            ("1", nil, [" ", "paste", "undo"], "1net y"),
+            ("1", bold, [" ", "paste", "undo"], "1**net** y"),
+            // The formula isn't drawn yet when the space comes back.
+            ("$x^2$ 1", bold, [" ", "undo", "redo"], "$x^2$ 1**net** y"),
+            // Another space, typed on purpose, stood there first.
+            ("1", bold, ["\u{a0}", "delete", " ", "undo", "undo"], "1**net**\u{a0}y"),
+        ] as [(String, String?, [String], String)] {
+            for pastes in expected.contains("\u{a0}") ? [true] : [false, true] {
+                let place = cell == "1" ? "1" : " 1"
+                _ = try await paste("net", html: html, in: inCell(cell), at: place, after: place.count)
                 // Vditor adds an undo step some time after an edit.
                 try await Task.sleep(for: .seconds(1))
-                for _ in 0..<spaces {
-                    try await type(" ")
+                for step in steps {
+                    switch step {
+                    case "undo", "redo": _ = try await web.evaluateJavaScript("window.ouro.\(step)()")
+                    case "delete": _ = try await web.evaluateJavaScript("document.execCommand('delete')")
+                    case "paste": _ = try await pasteAtCaret("x ")
+                    default: try await type(step)
+                    }
                     try await Task.sleep(for: .seconds(1))
                 }
-                for step in steps { _ = try await web.evaluateJavaScript("window.ouro.\(step)()") }
                 if pastes { _ = try await pasteAtCaret("y") } else { try await type("y") }
                 let after = try await saved()
-                XCTAssertTrue(after.contains("| Swift | 1**net** y |"), "\(steps), pasted: \(pastes): \(after.debugDescription)")
+                XCTAssertTrue(after.contains("| Swift | \(expected) |"), "\(cell) \(steps), pasted: \(pastes): \(after.debugDescription)")
             }
         }
     }
