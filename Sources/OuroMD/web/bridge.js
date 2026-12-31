@@ -4125,6 +4125,17 @@
     var text = dt.getData("text/plain"), html = dt.getData("text/html"), source = state.mode === "sv";
     var sel = window.getSelection();
     if (!text || !state.editable || !sel.rangeCount) { return; }
+    if (caretCell() && /\S/.test(text)) {
+      var from = sel.anchorNode, at = sel.anchorOffset, to = sel.focusNode, until = sel.focusOffset;
+      if (sel.isCollapsed) {
+        if (plainSpaces) { breakableSpaces("", plainSpaces); }
+      } else {
+        // WebKit deletes a space along with a word that was double-clicked, but not along with letters selected one by one.
+        sel.collapse(from, at);
+        sel.setBaseAndExtent(from, at, to, until);
+      }
+      plainSpaces = 0;
+    }
     var range = sel.getRangeAt(0);
     var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
     var line = node && node.closest(source ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");

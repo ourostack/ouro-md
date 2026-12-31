@@ -654,6 +654,58 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    func testPastingOverADoubleClickedWordInACellKeepsTheSpacesAroundIt() async throws {
+        for (cell, text, expected) in [("10\u{a0}kg z", " x", "10\u{a0} x z"), ("a kg z", " x", "a  x z"), ("a kg z", "x", "a x z")] {
+            model.bridge?.setMarkdown(inCell(cell) + "\n")
+            try await Task.sleep(for: .milliseconds(300))
+            let place = try await web.callAsyncJavaScript("""
+            const walk = document.createTreeWalker(document.querySelector('.vditor-ir td:last-child'), NodeFilter.SHOW_TEXT);
+            while (walk.nextNode() && !walk.currentNode.data.includes('kg'));
+            const word = document.createRange(), at = walk.currentNode.data.indexOf('kg');
+            word.setStart(walk.currentNode, at); word.setEnd(walk.currentNode, at + 2);
+            const box = word.getBoundingClientRect();
+            return [box.left + box.width / 2, box.top + box.height / 2];
+            """, contentWorld: .page) as? [Double]
+            let middle = try XCTUnwrap(place)
+            let point = web.convert(NSPoint(x: middle[0], y: web.isFlipped ? middle[1] : web.bounds.height - middle[1]), to: nil)
+            for clicks in 1...2 {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                 windowNumber: window.windowNumber, context: nil, eventNumber: clicks, clickCount: clicks, pressure: 1))
+                    if type == .leftMouseDown { web.mouseDown(with: event) } else { web.mouseUp(with: event) }
+                }
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            let selected = try await web.evaluateJavaScript("getSelection().toString()") as? String
+            XCTAssertEqual(selected, "kg", "The double-click has to select the word")
+            let saved = try await pasteAtCaret(text)
+            XCTAssertTrue(saved.contains("| Swift | \(expected) |"), "\(cell), \(text): " + saved.debugDescription)
+        }
+    }
+
+    func testASpaceTypedBeforeAPasteInACellIsAPlainOne() async throws {
+        for (text, expected) in [("x", "10 x"), (" x", "10  x")] {
+            _ = try await paste("0", in: inCell("1"), at: "1", after: 1)
+            try await type(" ")
+            let saved = try await pasteAtCaret(text)
+            XCTAssertTrue(saved.contains("| Swift | \(expected) "), text + ": " + saved.debugDescription)
+        }
+        _ = try await paste("a ", in: inCell("1"), at: "1", after: 1)
+        let twice = try await pasteAtCaret(" b")
+        XCTAssertTrue(twice.contains("| Swift | 1a  b "), twice.debugDescription)
+    }
+
+    private func pasteAtCaret(_ text: String) async throws -> String {
+        let result = try await web.callAsyncJavaScript("""
+        const data = new DataTransfer();
+        data.setData('text/plain', text);
+        getSelection().anchorNode.parentElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        await new Promise(done => setTimeout(done, 300));
+        return window.ouro.getValue();
+        """, arguments: ["text": text], contentWorld: .page)
+        return result as? String ?? ""
+    }
+
     /// Saves, opens what was saved, and saves that again after an edit elsewhere.
     private func assertSavedCell(shows words: String, line: UInt = #line) async throws {
         // Vditor draws the cell again after typing.
