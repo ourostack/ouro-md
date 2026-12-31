@@ -453,6 +453,125 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(end), ["Boat", "Colour", "Swift **mine** x", "Green"])
     }
 
+    private func inCell(_ cell: String) -> String { "First\n\n| Boat | Colour |\n| --- | --- |\n| Swift | \(cell) |" }
+
+    /// The cell's words and formatting on the page and in what is printed or exported, without the marks Vditor folds away.
+    private func shown(_ markdown: String) async throws -> [String: String] {
+        model.bridge?.setMarkdown(markdown + "\n")
+        let found = try await web.callAsyncJavaScript("""
+        const last = root => Array.from(root.querySelectorAll('td')).pop();
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        for (let i = 0; i < 100 && window.ouro.getValue().trim() !== '' && !last(page); i++) await new Promise(done => setTimeout(done, 20));
+        const read = cell => {
+          cell = cell.cloneNode(true);
+          cell.querySelectorAll('.vditor-ir__marker, .vditor-ir__preview').forEach(mark => mark.remove());
+          const bold = Array.from(cell.querySelectorAll('strong,em')).map(word => word.localName + ':' + word.textContent);
+          return cell.textContent.replace(/[\\u200b\\n]/g, '').replace(/\\u00a0/g, ' ').trim() + (bold.length ? ' <' + bold.join(',') + '>' : '');
+        };
+        const printed = document.createElement('template');
+        printed.innerHTML = window.ouro.getHTML();
+        return { page: read(last(page)), printed: read(last(printed.content)), html: last(printed.content).innerHTML };
+        """, contentWorld: .page) as? [String: String]
+        return try XCTUnwrap(found)
+    }
+
+    /// ourostack/ouro-md#514
+    func testASpaceBesideAnythingInlineInATableCellIsSaved() async throws {
+        for cell in ["k <b>y</b>", "k <i>y</i> z", "H <sub>2</sub> O", "k **y** z", "k `y` z", "k [y](https://e.com) z", "k $y$ z", "k $$y$$ z", #"k \* y"#, "k ~~y~~ z"] {
+            let elsewhere = try await paste("x", in: inCell(cell), at: "First", after: 5)
+            XCTAssertTrue(elsewhere.hasPrefix("Firstx\n") && elsewhere.hasSuffix("| Swift | \(cell) |"), elsewhere)
+            let first = String(cell.prefix(1))
+            let inside = try await paste("Q", in: inCell(cell), at: "\(first) ")
+            XCTAssertTrue(inside.hasSuffix("| Swift | Q\(cell) |"), inside)
+        }
+    }
+
+    /// The columns stay as wide as their words.
+    func testSavedTableColumnsLineUp() async throws {
+        let grid = """
+        | Name             |   Mid   | B      |
+        | ---------------- | :-----: | ------ |
+        | see the **y** z  |  k `y`  | a \\| b |
+        | longer than that | 漢 *y* |        |
+        """
+        let edited = try await paste("x", in: "First\n\n" + grid, at: "First", after: 5)
+        XCTAssertEqual(edited, "Firstx\n\n" + grid)
+    }
+
+    /// ourostack/ouro-md#515
+    func testTypingBeforeAFormulaInATableCellKeepsTheSpace() async throws {
+        for (cell, result) in [("k $x$ z", "k Q$x$ z"), ("k $x$", "k Q$x$"), ("k $$x$$ z", "k Q$$x$$ z"), ("a **b** k $x$", "a **b** k Q$x$")] {
+            model.bridge?.setMarkdown(inCell(cell) + "\n")
+            _ = try await web.callAsyncJavaScript("""
+            for (let i = 0; i < 100; i++) {
+              const math = document.querySelector('.vditor-ir td [data-type="math-inline"], .vditor-ir td [data-type="inline-math"], .vditor-ir td .vditor-ir__node .language-math');
+              const node = math && math.closest('.vditor-ir__node');
+              if (node) {
+                document.querySelector('.vditor-ir .vditor-reset').focus();
+                const range = document.createRange();
+                range.setStartBefore(node);
+                range.collapse(true);
+                getSelection().removeAllRanges();
+                getSelection().addRange(range);
+                document.execCommand('insertText', false, 'Q');
+                return true;
+              }
+              await new Promise(done => setTimeout(done, 20));
+            }
+            throw new Error('No formula: ' + document.querySelector('.vditor-ir td:last-child')?.outerHTML);
+            """, contentWorld: .page)
+            let kept = try await saved().trimmingCharacters(in: .newlines)
+            XCTAssertTrue(kept.hasSuffix("| Swift | \(result) |"), kept)
+        }
+    }
+
+    /// ourostack/ouro-md#516
+    func testFormattingTouchingABarInATableCellIsRead() async throws {
+        for (cell, words) in [(#"_b_\| c"#, "b| c <em:b>"), (#"\|**"b"**"#, "|\"b\" <strong:\"b\">"), (#"a \|_b_\| c"#, "a |b| c <em:b>")] {
+            let seen = try await shown(inCell(cell))
+            XCTAssertEqual(seen["page"], words)
+            XCTAssertEqual(seen["printed"], words)
+            let edited = try await paste("x", in: inCell(cell), at: "First", after: 5)
+            let row = cell.replacingOccurrences(of: "_b_", with: "*b*")
+            XCTAssertTrue(edited.hasSuffix("| Swift | \(cell) |") || edited.hasSuffix("| Swift | \(row) |"), edited)
+        }
+    }
+
+    /// ourostack/ouro-md#517
+    func testEveryEscapedCharacterKeepsItsSpaceInPrint() async throws {
+        for sign in ##"!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~"## {
+            let seen = try await shown(inCell("a \\\(sign) b"))
+            XCTAssertEqual(seen["page"], "a \(sign) b")
+            XCTAssertEqual(seen["printed"], "a \(sign) b")
+            XCTAssertNil(seen["html"]?.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{203b}\u{2003}")), "\(seen)")
+        }
+        for cell in ["see <b>x</b> y", "see `x` y", "see &amp; y"] {
+            let seen = try await shown(inCell(cell))
+            XCTAssertEqual(seen["page"], seen["printed"], cell)
+        }
+    }
+
+    /// ourostack/ouro-md#518
+    func testABarPastedAfterABackslashKeepsBothAndTheirSpace() async throws {
+        for (cell, text, words) in [(#"C:\"#, " | q\nr", #"C:\ | qr"#), (#"C:\"#, "| q", #"C:\| q"#), (#"`C:\`"#, "| q\nr", #"C:\| q r"#),
+                                    (#"C:\"#, " | q", #"C:\ | q"#), (#"`C:\`"#, "| q", #"C:\| q"#)] {
+            _ = try await paste(text, in: inCell(cell), at: #"C:\"#, after: 3)
+            try await type("w")
+            // Vditor draws the cell again after typing.
+            try await Task.sleep(for: .seconds(1))
+            let first = try await saved().trimmingCharacters(in: .newlines)
+            XCTAssertEqual(first.components(separatedBy: "\n").count, 5, first)
+            let seen = try await shown(first)
+            let want = words + "w"
+            XCTAssertEqual(seen["page"], want, first)
+            XCTAssertEqual(seen["printed"], want, first)
+            let again = try await paste("x", in: first, at: "First", after: 5)
+            XCTAssertEqual(again, "Firstx" + first.dropFirst(5))
+        }
+        let bar = try await paste(#"C:\"#, in: inCell(#"a \| z"#), at: "| z")
+        XCTAssertTrue(bar.hasSuffix(#"| Swift | a C:\\\| z |"#), bar)
+    }
+
     private func type(_ text: String) async throws {
         _ = try await web.callAsyncJavaScript("document.execCommand('insertText', false, text)", arguments: ["text": text], contentWorld: .page)
     }
