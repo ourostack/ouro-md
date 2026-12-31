@@ -1994,28 +1994,34 @@
   var AFTER_SPACE = "\ufdd5\u2003", BEFORE_TAG = "\ufdd5\u203b";
   // Markdown doesn't take the letter in a bar's place for a sign, which formatting right beside the bar needs.
   var BAR_SIGN = "\u203b" + CELL_BAR + "\u203b";
-  var SPACE_THEN_MARKUP = /([^\s|] *(?: |\u00a0|&nbsp;))(?=[*_~`\[<$\\&!:\x11\x12\ufdd4])/g;
+  var SPACE_THEN_MARKUP = /([^ \t\n\r|] *(?: |\u00a0|&nbsp;))(?=[*_~`\[<$\\&!:\x11\x12\ufdd4])/g;
+
+  // A link's address and title have to stay as they are.
+  var LINK_END = /(\]\([ \t]*(?:<[^<>\n]*>|[^\s()<]*(?:\([^\s()]*\)[^\s()]*)*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*\))/;
 
   function holdCellSpaces(text) {
     return text.replace(/^.*\|.*$/gm, function (line) {
       // What makes a line a list item, a quote or a heading has to stay right in front of its words.
       var lead = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)]|#{1,6}|\[[ xX]\]|\[\^[^\]]+\]:)(?=[ \t]))*/.exec(line)[0];
       if (/#/.test(lead)) { return line; }
-      return lead + line.slice(lead.length).replace(SPACE_THEN_MARKUP, "$1" + AFTER_SPACE);
+      return lead + line.slice(lead.length).split(LINK_END).map(function (part, index) {
+        return index % 2 ? part : part.replace(SPACE_THEN_MARKUP, "$1" + AFTER_SPACE);
+      }).join("");
     });
   }
 
   function holdCellSpacesOnPage(html) {
     if (!/<t[dh][ >]/.test(html)) { return html; }
-    var cell = false, words = false;
+    var cell = false, words = false, link = false;
     return html.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[^<]+/g, function (part, at) {
       if (part[0] === "<") {
         if (/^<t[dh][ >]/.test(part)) { words = false; }
         cell = inCell(part, cell);
+        if (part !== "<wbr>") { link = /vditor-ir__marker--(?:link|title)"/.test(part); }
         return part;
       }
-      if (!cell) { return part; }
-      var behind = /^(?:<wbr>)?<(?!\/|wbr>)/.test(html.slice(at + part.length, at + part.length + 12));
+      if (!cell || link) { return part; }
+      var behind = /^(?:<wbr>)?<(?!\/|wbr>|span class="vditor-ir__marker vditor-ir__marker--title")/.test(html.slice(at + part.length, at + part.length + 70));
       words = words || /\S/.test(part);
       part = part.replace(SPACE_THEN_MARKUP, "$1" + AFTER_SPACE);
       return behind && words ? part.replace(/(?: |\u00a0|&nbsp;)$/, "$&" + BEFORE_TAG) : part;
@@ -2069,7 +2075,7 @@
   function keepCellWords(engine) {
     var signed = function (text) { return text.replace(/\ufdd0/g, BAR_SIGN); };
     var plain = function (text) {
-      return text.replace(/\ufdd5[\u2003\u203b]?|%EF%B7%95(?:%E2%80%(?:83|BB))?/g, "").replace(/\u203b\ufdd0\u203b/g, CELL_BAR).replace(/%E2%80%BB%EF%B7%90%E2%80%BB/g, "%EF%B7%90");
+      return text.replace(/\ufdd5[\u2003\u203b]?/g, "").replace(/\u203b\ufdd0\u203b/g, CELL_BAR).replace(/%E2%80%BB%EF%B7%90%E2%80%BB/g, "%EF%B7%90");
     };
     [["Md2VditorIRDOM", holdCellSpaces], ["SpinVditorIRDOM", holdCellSpacesOnPage],
      ["VditorIRDOM2Md", holdCellSpacesOnPage], ["VditorIRDOM2HTML", holdCellSpacesOnPage]].forEach(function (way) {
@@ -2258,6 +2264,7 @@
         });
       }
       if (cell && pasted && !code) {
+        part = part.replace(/[ \n\t\u00a0](?=\\)/g, CELL_SPACE);
         if (inline.test(tag)) { part = part.replace(/^(?:[ \n\t\u00a0]|&nbsp;)+/, CELL_SPACE); }
         if (inline.test(html.slice(at + length, at + length + 12))) { part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)+$/, CELL_SPACE); }
       }
@@ -4110,7 +4117,7 @@
       beside.selectNodeContents(cell);
       beside.setStart(range.endContainer, range.endOffset);
       var beforeBar = /^\|/.test(beside.toString());
-      lines = linesForCell(text, html, (afterBackslash && /^\\*\|/.test(text)) || (beforeBar && odd(text)));
+      lines = linesForCell(text, html, beforeBar && odd(text));
     }
     if (lines) {
       e.preventDefault();
@@ -4144,6 +4151,8 @@
       return;
     }
     var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
+    // Vditor puts this line in the cell, where a bar would take the backslash that's already there.
+    if (cell && afterBackslash && /^\\*\|/.test(text)) { insertAtCursor("\\"); }
     // Source mode keeps plain text as it is.
     if (!edges || !(edges[1] || edges[2]) || (source && !html)) { return; }
     var side = document.createRange();

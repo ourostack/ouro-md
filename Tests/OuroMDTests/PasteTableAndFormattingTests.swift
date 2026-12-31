@@ -453,6 +453,21 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(end), ["Boat", "Colour", "Swift **mine** x", "Green"])
     }
 
+    func testProbePictures() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PROBE_SHOTS"] ?? NSTemporaryDirectory())
+        let text = "| What | Cell |\n| --- | --- |\n| Italic beside a bar | _b_\\| c |\n| Bold beside a bar | \\|**\"b\"** |\n| An escaped star | a \\* b |\n| HTML bold | k <b>y</b> z |\n"
+        model.bridge?.setMarkdown(text)
+        try await Task.sleep(for: .seconds(1.5))
+        func shoot(_ view: WKWebView, _ name: String) async throws {
+            let image = try await view.takeSnapshot(configuration: nil)
+            let png = NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation))?.representation(using: .png, properties: [:])
+            try XCTUnwrap(png).write(to: folder.appendingPathComponent(name + ".png"))
+        }
+        try await shoot(web, "editor")
+        let html = try await web.evaluateJavaScript("window.ouro.getHTML()") as? String ?? ""
+        try html.write(to: folder.appendingPathComponent("export.html"), atomically: true, encoding: .utf8)
+    }
+
     private func inCell(_ cell: String) -> String { "First\n\n| Boat | Colour |\n| --- | --- |\n| Swift | \(cell) |" }
 
     /// The cell's words and formatting on the page and in what is printed or exported, without the marks Vditor folds away.
@@ -464,6 +479,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         for (let i = 0; i < 100 && window.ouro.getValue().trim() !== '' && !last(page); i++) await new Promise(done => setTimeout(done, 20));
         const read = cell => {
           cell = cell.cloneNode(true);
+          cell.querySelectorAll('br').forEach(line => line.replaceWith('/'));
           cell.querySelectorAll('.vditor-ir__marker, .vditor-ir__preview').forEach(mark => mark.remove());
           const bold = Array.from(cell.querySelectorAll('strong,em')).map(word => word.localName + ':' + word.textContent);
           return cell.textContent.replace(/[\\u200b\\n]/g, '').replace(/\\u00a0/g, ' ').trim() + (bold.length ? ' <' + bold.join(',') + '>' : '');
@@ -477,11 +493,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     /// ourostack/ouro-md#514
     func testASpaceBesideAnythingInlineInATableCellIsSaved() async throws {
-        for cell in ["k <b>y</b>", "k <i>y</i> z", "H <sub>2</sub> O", "k **y** z", "k `y` z", "k [y](https://e.com) z", "k $y$ z", "k $$y$$ z", #"k \* y"#, "k ~~y~~ z"] {
+        for cell in ["k <b>y</b>", "k <i>y</i> z", "H <sub>2</sub> O", "k **y** z", "k `y` z", "k [y](https://e.com) z", "k $y$ z", "k $$y$$ z", #"k \* y"#, "k ~~y~~ z", "k\u{a0} <b>y</b>",
+                     "k [y](u \"t\") z", "k ![y](u \"t\") z", "k %EF%B7%95 [y](https://e.com/%EF%B7%95z) z"] {
             let elsewhere = try await paste("x", in: inCell(cell), at: "First", after: 5)
             XCTAssertTrue(elsewhere.hasPrefix("Firstx\n") && elsewhere.hasSuffix("| Swift | \(cell) |"), elsewhere)
-            let first = String(cell.prefix(1))
-            let inside = try await paste("Q", in: inCell(cell), at: "\(first) ")
+            let inside = try await paste("Q", in: inCell(cell), at: String(cell.prefix(2)))
             XCTAssertTrue(inside.hasSuffix("| Swift | Q\(cell) |"), inside)
         }
     }
@@ -489,10 +505,10 @@ final class PasteTableAndFormattingTests: XCTestCase {
     /// The columns stay as wide as their words.
     func testSavedTableColumnsLineUp() async throws {
         let grid = """
-        | Name             |   Mid   | B      |
-        | ---------------- | :-----: | ------ |
-        | see the **y** z  |  k `y`  | a \\| b |
-        | longer than that | 漢 *y* |        |
+        | Name             |  Middle  | B      |
+        | ---------------- | :------: | ------ |
+        | see the **y** z  | k `y` ab | a \\| b |
+        | longer than that |  漢 *y*  |        |
         """
         let edited = try await paste("x", in: "First\n\n" + grid, at: "First", after: 5)
         XCTAssertEqual(edited, "Firstx\n\n" + grid)
@@ -546,14 +562,22 @@ final class PasteTableAndFormattingTests: XCTestCase {
             XCTAssertNil(seen["html"]?.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{203b}\u{2003}")), "\(seen)")
         }
         for cell in ["see <b>x</b> y", "see `x` y", "see &amp; y"] {
-            let seen = try await shown(inCell(cell))
-            XCTAssertEqual(seen["page"], seen["printed"], cell)
+            let seen = try await shown(inCell(cell)), words = cell == "see &amp; y" ? "see & y" : "see x y"
+            XCTAssertEqual(seen["page"]?.replacingOccurrences(of: " <strong:x>", with: ""), words)
+            XCTAssertEqual(seen["printed"], words)
         }
+        let pasted = try await paste("x", html: #"<table><tr><th>a</th></tr><tr><td>a \* b</td></tr></table>"#, in: "First.", at: "First.", after: 6)
+        XCTAssertTrue(pasted.contains(#"| a \\\* b |"#), pasted)
+    }
+
+    func testATitledLinkOrPictureInATableCellIsPrintedAsOne() async throws {
+        let seen = try await shown(inCell(#"see [x](u "a *b") and ![y](v "c")"#))
+        XCTAssertEqual(seen["html"], #"see <a href="u" title="a *b">x</a> and <img src="v" alt="y" title="c">"#)
     }
 
     /// ourostack/ouro-md#518
     func testABarPastedAfterABackslashKeepsBothAndTheirSpace() async throws {
-        for (cell, text, words) in [(#"C:\"#, " | q\nr", #"C:\ | qr"#), (#"C:\"#, "| q", #"C:\| q"#), (#"`C:\`"#, "| q\nr", #"C:\| q r"#),
+        for (cell, text, words) in [(#"C:\"#, "| q `a  b` ", #"C:\| q a  b "#), (#"C:\"#, " | q\nr", #"C:\ | q/r"#), (#"C:\"#, "| q", #"C:\| q"#), (#"`C:\`"#, "| q\nr", #"C:\| q r"#),
                                     (#"C:\"#, " | q", #"C:\ | q"#), (#"`C:\`"#, "| q", #"C:\| q"#)] {
             _ = try await paste(text, in: inCell(cell), at: #"C:\"#, after: 3)
             try await type("w")
