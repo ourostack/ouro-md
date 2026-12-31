@@ -331,6 +331,175 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertTrue(spaced.contains("**Note:** text"), spaced)
     }
 
+    /// ourostack/ouro-md#372
+    func testNormalWeightBoldWrappersPasteAsPlainText() async throws {
+        for tag in ["b", "strong"] {
+            for weight in ["normal", "400"] {
+                for marker in ["", " id=\"docs-internal-guid-1\""] {
+                    let html = "<\(tag)\(marker) style=\"font-weight:\(weight)\"><p>one <b>bold</b></p><p>two <span style=\"font-weight:700\">bright</span></p></\(tag)>"
+                    let label = "\(tag) \(weight) \(marker)"
+                    let page = try await paste("one bold\ntwo bright", html: html, in: "First.", at: "First.", after: 6)
+                    XCTAssertEqual(page, "First.\n\none **bold**\n\ntwo **bright**", label)
+                    let cell = try await paste("one bold\ntwo bright", html: html, in: table, at: "Green", selecting: 5)
+                    XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "one **bold**<br />two **bright**"], label)
+                }
+            }
+        }
+    }
+
+    func testSafariStyleNormalWeightWrapperPastesAsPlainText() async throws {
+        let html = """
+        <html><body><b style="font-weight: normal;"><p>one <span style="font-weight: bold;">bold</span></p>\
+        <p>two</p></b></body></html>
+        """
+        let page = try await paste("one bold\ntwo", html: html, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(page, "First.\n\none **bold**\n\ntwo")
+        let cell = try await paste("one bold\ntwo", html: html, in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "one **bold**<br />two"])
+    }
+
+    func testNormalWeightWrapperInsideBoldTextStaysPlain() async throws {
+        let html = "<p><b>before <strong style=\"font-weight:normal\">plain</strong> after</b></p><p>two</p>"
+        let page = try await paste("before plain after\ntwo", html: html, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(page, "First.\n\n**before** plain **after**\n\ntwo")
+        let cell = try await paste("before plain after\ntwo", html: html, in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**before** plain **after**<br />two"])
+        let multiple = "<b>one <b style=\"font-weight:normal\">two</b> three <strong style=\"font-weight:400\">four</strong> five</b>"
+        let separated = try await paste("one two three four five", html: multiple, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(separated, "First.**one** two **three** four **five**")
+        let italic = "<b><i>one <strong style=\"font-weight:normal\">two</strong> three</i></b>"
+        let keptItalic = try await paste("one two three", html: italic, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(keptItalic, "First.***one** two **three***")
+        let link = "<p><b>go <a href=\"https://e.com\">to <b style=\"font-weight:normal\">the</b> place</a> now</b></p>"
+        let splitLink = try await paste("go to the place now", html: link, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(splitLink, "First.**go** [**to** the **place**](https://e.com) **now**")
+        let styled = "<p><span style=\"font-weight:700\">before <strong style=\"font-weight:normal\">plain</strong> after</span></p><p>two</p>"
+        let styledPage = try await paste("before plain after\ntwo", html: styled, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(styledPage, "First.\n\n**before** plain **after**\n\ntwo")
+        let styledCell = try await paste("before plain after\ntwo", html: styled, in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(styledCell), ["Boat", "Colour", "Swift", "**before** plain **after**<br />two"])
+        let styledRuns = "<span style=\"font-weight:700\">one <b style=\"font-weight:normal\">two</b> three <strong style=\"font-weight:400\">four</strong> five</span>"
+        let separatedStyled = try await paste("one two three four five", html: styledRuns, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(separatedStyled, "First.**one** two **three** four **five**")
+    }
+
+    func testBoldStaysOnItsOwnWordsWithoutBreakingWhatHoldsThem() async throws {
+        let plain = { (words: String) in "<b style=\"font-weight:normal\">\(words)</b>" }
+        for (html, saved) in [
+            ("<b><table><tr><td>H</td><td>K</td></tr><tr><td>a \(plain("x")) z</td><td>c</td></tr></table></b>",
+             "First.\n\n\n| **H**         | **K** |\n| ------------- | ----- |\n| **a** x **z** | **c** |"),
+            ("<b><ol><li>one</li><li>\(plain("two"))</li><li>three</li></ol></b>", "First.\n\n1. **one**\n2. two\n3. **three**"),
+            ("<b><h2>a \(plain("x")) z</h2></b>", "First.\n\n## a x z"),
+            ("<b><p>one</p><p>two</p></b>", "First.\n\n**one**\n\n**two**"),
+            ("<span style=\"font-weight:700\"><p>one \(plain("two")) three</p><p>four</p></span>",
+             "First.\n\n**one** two **three**\n\n**four**"),
+            ("<p><b>go <del>\(plain("old"))</del> now</b></p>", "First.**go** ~~old~~ **now**"),
+            ("<p><b><span style=\"font-weight:400\">a \(plain("b")) c</span> d</b></p>", "First.a b c **d**"),
+            ("<p><b><i>one\(plain(", two"))</i></b></p>", "First.***one**, two*"),
+            ("<p>a <b style=\"font-weight:normal;font-style:italic\">b</b> c</p>", "First.a *b* c")
+        ] {
+            let page = try await paste("one two\nthree", html: html, in: "First.", at: "First.", after: 6)
+            XCTAssertEqual(page, saved, html)
+        }
+        let cell = try await paste("one\ntwo", html: "<b><p>one</p><p>two</p></b>", in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**one**<br />**two**"])
+    }
+
+    func testMarksSitWhereBoldMeetsOtherFormatting() async throws {
+        let plain = { (words: String) in "<b style=\"font-weight:normal\">\(words)</b>" }
+        for (html, saved) in [
+            ("<p>Press <strong style=\"font-weight:500\">Save</strong> now</p>", "First.Press **Save** now"),
+            ("<p><b><span>one \(plain("two")) three</span>, four</b></p>", "First.**one** two **three, four**"),
+            ("<p><b><i>one \(plain("two")) three</i>, four</b></p>", "First.***one** two* ***three*, four**"),
+            ("<p><b>Note:\(plain("text"))</b></p>", "First.**Note**:text"),
+            ("<strong><a href=\"https://e.com\"><div>Title</div><div>Sub</div></a></strong>", "First.[**Title Sub**](https://e.com)"),
+            ("<h2>a <strong><span style=\"font-weight:700\">x</span></strong></h2><p>\(plain("q"))</p>", "First.\n\n## a **x**\n\nq"),
+            ("<p>run <code>\(plain("ls -l"))</code> now</p>", "First.run `ls -l` now"),
+            ("<p><i><span style=\"font-style:normal\">plain</span> it</i></p>", "First.plain *it*"),
+            ("<p>\(plain("<b><i>one</i></b><i>two</i><b><i>three</i></b>"))</p>", "First.**one**two**three**"),
+            ("<p>\(plain("<b><i>one</i></b><i> two</i><b><i>three</i></b>"))</p>", "First.***one*** two**three**"),
+            ("<p>\(plain("<b>one</b><i>two</i>"))</p>", "First.**one***two*"),
+            ("<strong><a href=\"https://e.com\"><h3>Title</h3><p>Sub</p></a></strong>", "First.[**Title Sub**](https://e.com)"),
+            ("<p>\(plain("<a name=\"top\">one</a>"))</p>", "First.one"),
+            ("<p>one <a name=\"top\">two</a> three</p>", "First.one two three"),
+            ("<a href=\"https://e.com\"><h3>One</h3></a><p>\(plain("q"))</p>", "First.\n\n[One](https://e.com)\n\nq"),
+            ("<strong><a href=\"https://e.com\"><h3 style=\"font-weight:400\">One</h3></a></strong>", "First.[One](https://e.com)"),
+            ("<p>\(plain("<i><b>one</b> <a href=\"https://e.com\">two</a> three<b>four</b></i>"))</p>", "First.***one** [two](https://e.com)* three**four**"),
+            ("<p>\(plain("<i>これは<b>重要</b>な本で<b>注意</b>してください。</i>"))</p>", "First.*これ*は**重要**な*本*で**注意**し*てください。*"),
+            ("<p>\(plain("<i>これは<b>重要</b>な「本」で<b>注意</b>して</i>"))</p>", "First.*これ*は**重要**な「本」で**注意**し*て*"),
+            ("<p>\(plain("<i><b>東京</b>は「首都」で、<b>大阪</b>は違う。</i>"))</p>", "First.**東京**は「首都」で、**大阪**は*違う。*"),
+            ("<p>\(plain("<i>我们<b>必须</b>在《合同》中<b>注明</b>日期。</i>"))</p>", "First.*我*们**必须**在《合同》中**注明**日*期。*"),
+            ("<p>\(plain("<i>มากครับ<b>ระวัง</b>ด้วย<b>ระวัง</b></i>"))</p>", "First.*มากครั*บ**ระวัง**ด้*ว*ย**ระวัง**"),
+            ("<p>\(plain("<i>น้ำ<b>ดื่ม</b>ได้ เก่า<b>น้ำ</b>ำมาก</i>"))</p>", "First.น้ำ**ดื่ม**ไ*ด้ เก่*า**น้ำ**ำ*มาก*"),
+            ("<p>Type <b><code>git</code></b><code>status</code> \(plain("q"))</p>", "First.Type **`git`**`status` q"),
+            ("<h3>Usage</h3><b><code>npm i</code></b> \(plain("works"))", "First.\n\n### Usage\n\n**`npm i`** works"),
+            ("<p>\(plain("Look<b>!</b><a href=\"https://e.com\">here</a>"))</p>", "First.Look\\![here](https://e.com)"),
+            ("<p><span style=\"font-weight:600\">By <a href=\"https://e.com\">One</a></span><small>3h</small> \(plain("q"))</p>",
+             "First.**By** [**One**](https://e.com)3h q"),
+            ("<p>\(plain("use <b>&lt;</b>div<b>&gt;</b>."))</p>", "First.use \\<div>."),
+            ("<a href=\"https://e.com\"><h3><b>One</b></h3></a><a href=\"https://e.com\"><h3><b>Two</b></h3></a><p>text \(plain("q"))</p>",
+             "First.\n\n[**One**](https://e.com)\n\n[**Two**](https://e.com)\n\ntext q")
+        ] {
+            let page = try await paste("one two\nthree", html: html, in: "First.", at: "First.", after: 6)
+            XCTAssertEqual(page, saved, html)
+        }
+        let cell = try await paste("one two three, four", html: "<p><b><span>one \(plain("two")) three</span>, four</b></p>",
+                                   in: table, at: "Green", selecting: 5)
+        XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**one** two **three, four**"])
+    }
+
+    /// ourostack/ouro-md#521: every copied word and sign is still there, with no marks showing.
+    func testBoldThatEndsInASignPastesBesideALetter() async throws {
+        let plain = { (words: String) in "<b style=\"font-weight:normal\">\(words)</b>" }
+        let link = { (words: String) in "<a href=\"https://e.com\">\(words)</a>" }
+        for (html, text, onPage, inCell) in [
+            ("<p><b>注意：</b>文字</p>", "注意：文字", "The**注意**：文字first.", "**注意**：文字Green"),
+            ("<p><b>Note:</b>text</p>", "Note:text", "The**Note**:textfirst.", "**Note**:textGreen"),
+            ("<p><b>Note:</b> </p>", "Note: ", "The**Note:** first.", "**Note:** Green"),
+            ("<p>one<b>:two</b></p>", "one:two", "Theone:**two**first.", "one:**two**Green"),
+            ("<p>\(plain("<b>&gt;</b>quote"))</p>", ">quote", "The\\>quotefirst.", "\\>quoteGreen"),
+            ("<p>use <b>&lt;</b>div<b>&gt;</b>.</p>", "use <div>.", "Theuse \\<div>.first.", "use \\<div>.Green"),
+            ("<p>~<b>\(link("One"))</b><del>:</del><b>two</b></p>", "~One:two", "The\\~[**One**](https://e.com):**two**first.",
+             "\\~[**One**](https://e.com):**two**Green"),
+            ("<p><b>By \(link("One"))</b><del>old</del> x</p>", "By One old x", "The**By** [**One**](https://e.com)~~old~~ xfirst.",
+             "**By** [**One**](https://e.com)~~old~~ xGreen"),
+            ("<p><b>By \(link("One"))</b><!-- x -->text</p>", "By Onetext", "The**By** [**One**](https://e.com)textfirst.",
+             "**By** [**One**](https://e.com)textGreen"),
+            ("<p><code>a</code><code>b</code> [b](c) &lt;:x&gt;</p>", "ab [b](c) <:x>", "The`ab` [b\\](c) \\<:x>first.",
+             "`ab` [b\\](c) \\<:x>Green"),
+            ("<p><b>-</b></p>", "-", "The\\-first.", "\\-Green"),
+            ("<p><b>-</b> none</p>", "- none", "The\\- nonefirst.", "**\\-** noneGreen"),
+            ("<p><b>Price:</b> $5</p>", "Price: $5", "The**Price:** \\$5first.", "**Price:** \\$5Green")
+        ] {
+            let page = try await paste(text, html: html, in: "Thefirst.", at: "first")
+            XCTAssertEqual(page, onPage, html)
+            let cell = try await paste(text, html: html, in: table, at: "Green")
+            XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", inCell], html)
+        }
+        for (html, saved) in [
+            ("<b>\(link("One"))</b><b>\(link("Two"))</b><p>text</p>", "First.\n\n**[One](https://e.com)[Two](https://e.com)**\n\ntext"),
+            ("<p>&gt; quote</p><p># one</p>", "First.\n\n\\> quote\n\n\\# one"),
+            ("<ul><li>x<b>1. y:</b>z</li></ul>", "First.\n\n* x**1\\. y**:z"),
+            ("<ul><li>2019. Year</li></ul>", "First.\n\n* 2019\\. Year"),
+            ("<ul><li>2019<!-- -->. Year</li></ul>", "First.\n\n* 2019\\. Year"),
+            ("<ul><li><a href=\"https://e.com\">2019<!-- -->. Next</a></li></ul>", "First.\n\n* [2019\\. Next](https://e.com)"),
+            ("<ol><li><a href=\"https://e.com\">1. a</a></li></ol>", "First.\n\n1. [a](https://e.com)"),
+            ("<p>a <b>x</b>\nthree\n<i>four</i></p><p>five</p>", "First.\n\na **x** three *four*\n\nfive"),
+            ("<p>see\n<a href=\"https://e.com\">\n Text\n</a>\n<b>\n x\n</b> ok</p>", "First.\n\nsee [Text](https://e.com) **x** ok"),
+            ("<ul><li>2019.<b> Year</b></li></ul>", "First.\n\n* 2019\\. **Year**"),
+            ("<p>--- Original message ---</p><p>one</p>", "First.\n\n\\--- Original message ---\n\none")
+        ] {
+            let page = try await paste("one\n\ntwo", html: html, in: "First.", at: "First.", after: 6)
+            XCTAssertEqual(page, saved, html)
+        }
+        // A cell that was saved with a space and a backslash after its bold still opens as bold.
+        let row = "**Price:** \\$5"
+        let opened = try await paste("x", in: table.replacingOccurrences(of: "Swift", with: row), at: "Green")
+        XCTAssertEqual(cells(opened), ["Boat", "Colour", row, "xGreen"])
+        let bold = try await web.evaluateJavaScript("document.querySelector('.vditor-ir td strong')?.textContent ?? ''") as? String
+        XCTAssertEqual(bold, "Price:")
+    }
+
     /// ourostack/ouro-md#373
     func testAnUnderlinedHeadingIsPastedOnce() async throws {
         for (plain, heading) in [("Title\n===", "# Title"), ("Two\n**Title**\n---", "## Two **Title**"), ("C #\n===", "# C \\#")] {
@@ -347,6 +516,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let code = try await paste("let x = 1\nlet y = 2", html: "<html><body>\n<p class=\"p1\"><b>let </b>x = 1</p>\n<p class=\"p1\"><b>let </b>y = 2</p></body></html>",
                                    in: "Thefirst line.", at: "first")
         XCTAssertTrue(code.contains("```\nlet x = 1\nlet y = 2\n```"), code)
+        let plain = try await paste("let x = 1\n    y = b_c * d", html: "<html><body>\n<p class=\"p1\">let x = 1</p>\n<p class=\"p1\">    y = b_c * d</p></body></html>",
+                                    in: "Thefirst line.", at: "first")
+        XCTAssertTrue(plain.contains("```\nlet x = 1\n    y = b_c * d\n```"), plain)
     }
 
     /// This used to expect the split row that ourostack/ouro-md#359 reports.
