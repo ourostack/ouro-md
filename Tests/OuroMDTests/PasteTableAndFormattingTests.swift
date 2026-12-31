@@ -48,7 +48,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     private func paste(_ plain: String, html: String? = nil, in markdown: String,
-                       at target: String, after: Int = 0, selecting: Int = 0,
+                       at target: String, after: Int = 0, selecting: Int = 0, through last: String? = nil,
                        replacingDocument: Bool = true) async throws -> String {
         if replacingDocument { model.bridge?.setMarkdown(markdown + "\n") }
         let result = try await web.callAsyncJavaScript("""
@@ -64,6 +64,14 @@ final class PasteTableAndFormattingTests: XCTestCase {
         page.focus();
         const offset = node.data.indexOf(target) + after;
         getSelection().setBaseAndExtent(node, offset, node, offset + selecting);
+        if (last) {
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          walk.currentNode = node;
+          while (walk.nextNode() && !walk.currentNode.data.includes(last));
+          const end = walk.currentNode;
+          if (!end.data.includes(last)) throw new Error('Selection end not found: ' + last);
+          getSelection().extend(end, end.data.indexOf(last) + last.length);
+        }
         const data = new DataTransfer();
         data.setData('text/plain', plain);
         if (html) data.setData('text/html', html);
@@ -71,7 +79,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         await pause(300);
         return window.ouro.getValue();
         """, arguments: ["plain": plain, "html": html ?? NSNull(), "target": target,
-                           "after": after, "selecting": selecting], contentWorld: .page)
+                           "after": after, "selecting": selecting, "last": last ?? NSNull()], contentWorld: .page)
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
     }
 
@@ -637,13 +645,26 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     func testPastedSpacesLeaveTheOnesAlreadyInTheCellAlone() async throws {
-        for (front, back) in [("10", "\u{a0}kg"), ("10\u{a0}", "kg"), ("a", " b"), ("a", "\u{a0}b"), ("a", "b")] {
+        for (front, back) in [("10", "\u{a0}kg"), ("10\u{a0}", "kg"), ("a", " b"), ("a", "\u{a0}b"), ("a", "b"), ("a ", " b"), ("10\u{a0} ", " kg")] {
             for count in 1...3 {
                 for rich in [false, true] {
                     let text = String(repeating: " ", count: count) + "x"
                     let saved = try await paste(text, html: rich ? "<span>\(text)</span>" : nil, in: inCell(front + back), at: front + back, after: front.count)
                     XCTAssertTrue(saved.contains("| Swift | \(front)\(text)\(back) "), "\(front)|\(back), \(count), \(rich): " + saved.debugDescription)
                 }
+            }
+        }
+        for rich in [false, true] {
+            let html = rich ? "<span> x</span>" : nil
+            let bold = try await paste(" x", html: html, in: inCell("**10**\u{a0}kg"), at: "\u{a0}kg")
+            XCTAssertTrue(bold.contains("| Swift | **10** x\u{a0}kg |"), bold.debugDescription)
+            let first = try await paste(" x", html: html, in: "| 10\u{a0}kg | Green |\n| --- | --- |\n| a | b |", at: "10\u{a0}kg", after: 3)
+            XCTAssertTrue(first.contains("| 10\u{a0} xkg | Green |"), first.debugDescription)
+            let part = try await paste(" x", html: html, in: inCell("10\u{a0}kg **net**"), at: "10\u{a0}kg", after: 3, selecting: 2)
+            XCTAssertTrue(part.contains("| Swift | 10\u{a0} x **net** |"), part.debugDescription)
+            for (cell, last, kept) in [("10\u{a0}kg **net**", "net", ""), ("10\u{a0}kg **net**", "ne", "**t**"), ("10\u{a0}kg [net](u)", "ne", "[t](u)")] {
+                let across = try await paste(" x", html: html, in: inCell(cell), at: "10\u{a0}kg", after: 3, through: last)
+                XCTAssertTrue(across.contains("| Swift | 10\u{a0} x\(kept) "), "\(cell), \(last): " + across.debugDescription)
             }
         }
     }

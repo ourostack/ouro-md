@@ -4201,10 +4201,10 @@
     side.selectNodeContents(line);
     side.setEnd(range.startContainer, range.startOffset);
     if (edges[1] && (source || side.toString().trim())) {
-      var at = range.startContainer, same = at.nodeType === 3 && at === range.endContainer;
-      var kept = same && [at.data.slice(0, range.startOffset), edges[1], at.data.slice(range.endOffset)];
-      insertAtCursor(edges[1]);
-      if (!kept || !plainAtCaret(kept)) { breakableSpaces(); }
+      if (!cell || !putSpaces(cell, range, edges[1])) {
+        insertAtCursor(edges[1]);
+        breakableSpaces();
+      }
     }
     if (edges[2]) {
       setTimeout(function () {
@@ -4231,16 +4231,52 @@
     return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
   }
 
-  // WebKit picks new kinds for every space beside the one it types, so this puts back the words around it as they were.
-  function plainAtCaret(kept) {
-    var sel = window.getSelection(), at = sel.anchorNode, words = kept.join(""), end = kept[0].length + kept[1].length;
-    var same = function (text) { return text.replace(/\u00a0/g, " "); };
-    if (!at || at.nodeType !== 3 || sel.anchorOffset !== end || same(at.data) !== same(words)) { return false; }
-    if (at.data !== words) {
-      at.data = words;
-      sel.collapse(at, end);
+  // Every character in a cell and where it is. A formula's picture and the hidden mark that holds a caret aren't words.
+  function lettersIn(cell) {
+    var walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT), letters = [];
+    while (walk.nextNode()) {
+      var node = walk.currentNode;
+      if (node.parentElement.closest(".vditor-ir__preview")) { continue; }
+      for (var i = 0; i < node.data.length; i++) {
+        if (node.data[i] !== "\u200b") { letters.push({ node: node, at: i, letter: node.data[i] }); }
+      }
     }
+    return letters;
+  }
+  // Puts spaces in a cell in place of the range, as the rest of the paste will be. Typed, they'd make WebKit pick new
+  // kinds for all the spaces beside them, and it still does that around a selection it deletes.
+  function putSpaces(cell, range, spaces) {
+    var sel = window.getSelection(), ir = vditor.vditor.ir;
+    if (!range.collapsed) {
+      var front = [], back = [];
+      lettersIn(cell).forEach(function (one) {
+        if (range.comparePoint(one.node, one.at) < 0) { front.push(one.letter); }
+        else if (range.comparePoint(one.node, one.at + 1) > 0) { back.push(one.letter); }
+      });
+      // As Vditor's own paste does, or it would draw the cell again and drop a space that's now at the end.
+      ir.preventInput = true;
+      document.execCommand("delete");
+      ir.preventInput = false;
+      cell = caretCell();
+      if (!sel.isCollapsed || !cell) { return false; }
+      keepSpaces(lettersIn(cell), front);
+      keepSpaces(lettersIn(cell).reverse(), back.reverse());
+    }
+    var typed = document.createTextNode(spaces);
+    sel.getRangeAt(0).insertNode(typed);
+    sel.collapse(typed, spaces.length);
     return true;
+  }
+  // Goes only as far as the words are the same: formatting's own marks can change when part of it is deleted.
+  function keepSpaces(letters, words) {
+    var sel = window.getSelection(), caret = sel.anchorNode, offset = sel.anchorOffset;
+    for (var i = 0; i < words.length && letters[i]; i++) {
+      var now = letters[i].letter;
+      if (now === words[i]) { continue; }
+      if (!/[ \u00a0]/.test(now) || !/[ \u00a0]/.test(words[i])) { break; }
+      letters[i].node.replaceData(letters[i].at, 1, words[i]);
+    }
+    sel.collapse(caret, offset);
   }
 
   // In a table cell WebKit types a non-breaking space beside formatted text or at the cell's end, which would stay in
