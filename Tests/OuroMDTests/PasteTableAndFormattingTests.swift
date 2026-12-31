@@ -481,6 +481,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("<p>&gt; quote</p><p># one</p>", "First.\n\n\\> quote\n\n\\# one"),
             ("<ul><li>x<b>1. y:</b>z</li></ul>", "First.\n\n* x**1\\. y**:z"),
             ("<ul><li>2019. Year</li></ul>", "First.\n\n* 2019\\. Year"),
+            ("<ul><li>2019<!-- -->. Year</li></ul>", "First.\n\n* 2019\\. Year"),
             ("<ul><li>2019.<b> Year</b></li></ul>", "First.\n\n* 2019\\. **Year**"),
             ("<p>--- Original message ---</p><p>one</p>", "First.\n\n\\--- Original message ---\n\none")
         ] {

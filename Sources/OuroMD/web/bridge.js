@@ -3636,11 +3636,13 @@
         if (even && !open && !/\]\(/.test(link[1])) { continue; }
         for (bracket of link[1].matchAll(/[[\]]/g)) { places.add(link.index + 1 + bracket.index); }
       }
-      var starts = line.search(/\S/);
+      // Inside a list item, Lute takes a number at the start of any words for the list's own and leaves it out.
+      var item = parts.length && parts[0].text.parentElement.closest("li"), starts = line.search(/\S/);
+      var number = item && /^[\s\p{P}\p{S}]*(\d+)(?=\.\s)/u.exec(line);
+      if (number && !(item.matches("ol > li") && +number[1] === placeInList(item))) { places.add(number[0].length); }
       parts.forEach(function (part) {
-        // Inside a list item, Lute takes a number like this for the list's own and leaves it out.
-        var item = part.text.parentElement.closest("li"), number = item && /^[\s\p{P}\p{S}]*(\d+)(?=\.)/u.exec(part.text.data);
-        if (number && /\s/.test(line[part.from + number[0].length + 1] || "") && (part.from > starts || !item.matches("ol > li") || +number[1] !== placeInList(item))) { places.add(part.from + number[0].length); }
+        number = item && part.from > starts && /^[\s\p{P}\p{S}]*\d+(?=\.)/u.exec(part.text.data);
+        if (number && /\s/.test(line[part.from + number[0].length + 1] || "")) { places.add(part.from + number[0].length); }
         // A bold dash is one of the words. Beside a letter it loses its bold, and would then start a list.
         var dash = part.text.parentElement.closest(PASTED_MARKS) && /^\s*(?=[-+](?:\s|$))/.exec(part.text.data);
         if (dash && /(?:^|\n)\s*$/.test(line.slice(0, part.from))) { places.add(part.from + dash[0].length); }
@@ -3828,28 +3830,45 @@
   function checkPastedLines(body, beside, alone) {
     var seen = new Set(), wrong = 0, doubted = null;
     var apart = function (node) { return !node || (node.nodeType === 1 && (node.matches(PASTED_BLOCKS) || !!node.querySelector(PASTED_BLOCKS))); };
+    // Whether Lute shows other words, or other looks, than these. A typed list's sign becomes a list, so it isn't one of
+    // the words.
+    var misread = function (page, before, after) {
+      page = page.cloneNode(true);
+      (page.nodeName === "P" ? [page] : page.querySelectorAll("p")).forEach(function (line) {
+        var text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT).nextNode();
+        if (text) { text.data = text.data.replace(/^\s*(?:[-+]|\d{1,9}[.)])\s+/, ""); }
+      });
+      var wanted = lookedWords(page), html = page.nodeName === "P" ? page.outerHTML : page.innerHTML;
+      wanted[0] = before + wanted[0] + after;
+      var shown = shownWords(before + vditor.vditor.lute.HTML2Md(html).replace(/\u200b/g, "").trim() + after);
+      return wanted.some(function (part, at) { return part !== shown[at]; });
+    };
     // Asking Lute about every line of a long page takes seconds. So ask about all of it, then about each half of what it
     // doesn't read right.
     var unitsOf = function (holder) {
       var units = [], loose = null;
       holder.childNodes.forEach(function (node) {
-        if (apart(node)) { units.push([node]); loose = null; return; }
+        if (apart(node)) {
+          loose = null;
+          units = units.concat(node.matches("article,div,main,section") ? unitsOf(node) : [[node]]);
+          return;
+        }
         if (!loose) { units.push(loose = []); }
         loose.push(node);
       });
       return units;
     };
     var ask = function (units) {
-      var page = document.createElement("div"), node = units.length && units[0][0];
-      units.forEach(function (unit) { unit.forEach(function (part) { page.append(part.cloneNode(true)); }); });
-      if (!page.querySelector(PASTED_MARKS)) { return; }
-      var wanted = lookedWords(page), shown = shownWords(vditor.vditor.lute.HTML2Md(page.innerHTML).replace(/\u200b/g, ""));
-      if (wanted.every(function (part, at) { return part === shown[at]; })) { return; }
+      var page = document.createElement("div");
+      units.forEach(function (unit) {
+        var copies = unit.map(function (part) { return part.cloneNode(true); }), line = apart(unit[0]) ? page : document.createElement("p");
+        line.append.apply(line, copies);
+        if (line !== page) { page.append(line); }
+      });
+      if (!page.querySelector(PASTED_MARKS) || !misread(page, "", "")) { return; }
       if (units.length > 1) {
         ask(units.slice(0, units.length >> 1));
         ask(units.slice(units.length >> 1));
-      } else if (apart(node) && node.matches("article,div,main,section")) {
-        ask(unitsOf(node));
       } else { units[0].forEach(function (part) { doubted.push(part); }); }
     };
     if (alone) { doubted = []; ask(unitsOf(body)); }
@@ -3866,18 +3885,16 @@
         var sign = beside(block, side);
         return /[^\s\p{P}\p{S}]/u.test(sign) ? sign : "";
       });
-      var misread = function (words) {
-        var wanted = lookedWords(words), text = words.textContent, before = /^\s/.test(text) ? "" : ends[0], after = /\s$/.test(text) ? "" : ends[1];
-        wanted[0] = before + wanted[0] + after;
-        var shown = shownWords(before + vditor.vditor.lute.HTML2Md("<p>" + words.innerHTML + "</p>").replace(/\u200b/g, "").trim() + after);
-        return shown[0] !== wanted[0] ? 2 : wanted.some(function (part, at) { return part !== shown[at]; }) ? 1 : 0;
+      var wrongly = function (words) {
+        var text = words.textContent;
+        return misread(words, /^\s/.test(text) ? "" : ends[0], /\s$/.test(text) ? "" : ends[1]);
       };
       var copy = function () {
         var words = document.createElement("p");
         words.append.apply(words, line.map(function (node) { return node.cloneNode(true); }));
         return words;
       };
-      if (!misread(copy())) { return; }
+      if (!wrongly(copy())) { return; }
       wrong++;
       ["i,em", PASTED_MARKS].some(function (kinds) {
         var words = copy();
@@ -3885,7 +3902,7 @@
         settlePastedMarks(pastedMarks(words), function (_, side) { return beside(block, side); });
         joinPastedCode(words);
         movePastedSpaces(pastedMarks(words));
-        if (misread(words)) { return false; }
+        if (wrongly(words)) { return false; }
         line[0].before.apply(line[0], Array.from(words.childNodes));
         line.forEach(function (node) { node.remove(); });
         return true;
