@@ -64,7 +64,12 @@ run "from another window, undo" "$L" "${X[@]}" "click:$F" "${S[@]}" two "click:B
 OTHER='Boats **a_b** sail.\n\nOther end\n'
 run "marks from another window's Source mode" "$F" "${S[@]}" two "click:Boats" "k:cmd+left shift+cmd+right" "move:Boats|Bo|More below.|Mor" w:1 save othersame "click:Title." save full 'has:Title.\n\nFirst line.\n\nMoBoats **a_b** sail.re below.'
 SRC2=; run "marks from another window's normal view" "$F" "${S[@]}" two "click:Boats" "k:cmd+left shift+cmd+right" "move:Boats|Bo|More below.|Mor" w:1 save othersame "click:Title." save full 'has:Title.\n\nFirst line.\n\nMoBoats **a_b** sail.re below.'
-SRC2=1; OTHER=
+SRC2=1
+run "two paragraphs from another window" "$F" "${S[@]}" two "click:Boats" "k:cmd+left shift+down*2 shift+cmd+right" "move:Boats|Bo|More below.|Mor" w:1 save othersame "click:Title." save full 'has:First line.\n\nMo\n\nBoats **a_b** sail.\n\nOther end\n\nre below.'
+OTHER=
+TEXT='Title.\n\nFirst line.\n\n```\nsome code here\n```\n\nLast words\n'
+run "onto a code block" "$F" "${S[@]}" "move:$F|Fi|some code here|some c" save full same
+run "from another window onto a code block" "$F" "${S[@]}" two "click:Boats sail." "k:cmd+left shift+right*5" "move:Boats sail.|Bo|some code here|some c" w:1 save othersame "click:Title." save full same
 TEXT='Title.\n\nOne two three four.\n\nLast words\n'
 run "within its paragraph" "One two" "k:cmd+left opt+right right shift+opt+right" selis:two "move:One two three four.|One tw|One two three four.|One two three" save full 'hasnt:One two'
 finish
