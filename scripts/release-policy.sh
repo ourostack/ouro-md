@@ -565,6 +565,14 @@ resolve_pr_base_ref() {
   fail "could not resolve PR base ref '$base_ref' (tried '$candidate')"
 }
 
+# Prints the version where this branch left its base. In CI that is the main the pull request was merged with for the run.
+version_before_pr() {
+  local resolved_base fork
+  resolved_base="$(resolve_pr_base_ref "$1")" || return 1
+  fork="$(git merge-base "$resolved_base" HEAD)" || return 1
+  git show "$fork:Sources/OuroMDCore/OuroMDRelease.swift" | sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' | head -1
+}
+
 changed_files_for_pr() {
   local base_ref="$1"
   local resolved_base committed
@@ -659,6 +667,16 @@ freshness_mode() {
       else
         ancestry_status=$?
         [[ "$ancestry_status" == "1" ]] || fail "could not check ancestry of latest release $latest_tag"
+      fi
+    fi
+    if [[ "$mode" == "pr" ]]; then
+      # A release came out while this pull request waited for its checks (#528). It has to catch up with main before it
+      # merges, and that brings main's version. One that lowers the version itself still stops here.
+      local before
+      before="$(version_before_pr "$base_ref")" || fail "could not read the version this pull request started from"
+      if [[ "$version" == "$before" ]]; then
+        echo "release freshness: $latest_tag came out while this waited; catching up with $base_ref brings its version"
+        return 0
       fi
     fi
     fail "source version $version is older than latest published release $latest_tag"
@@ -786,13 +804,27 @@ SH
     PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode main --repo ourostack/ouro-md >/dev/null 2>&1 \
       || fail "needs-version selftest: main must stay green while the next version is on its way"
 
-    # A pull request whose number was released while it waited passes too (#344). One that goes back a version doesn't.
+    # A pull request whose number was released while it waited passes too (#344), and so does one that later releases have
+    # passed (#528). One that goes back a version doesn't.
     pr_check() { PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --mode pr --base-ref "$released" --allow-overtaken --repo ourostack/ouro-md >"$tmp/log" 2>&1; }
     pr_check || { cat "$tmp/log" >&2; fail "needs-version selftest: a pull request under the released version must pass"; }
     grep -q 'Next version workflow gives it' "$tmp/log" \
       || { cat "$tmp/log" >&2; fail "needs-version selftest: the pull request check must say who raises the version"; }
     printf '[{"tagName":"v999.0.0","isDraft":false,"isPrerelease":false}]\n' > "$tmp/releases.json"
-    if pr_check; then fail "needs-version selftest: a pull request older than the release must fail"; fi
+    pr_check || { cat "$tmp/log" >&2; fail "needs-version selftest: a pull request that waited through a release must pass"; }
+    grep -q 'came out while this waited' "$tmp/log" \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: the pull request check must say a release came out meanwhile"; }
+    waited="$(git rev-parse HEAD)"
+    # README carries the version too, and the two have to match.
+    lower="0.0.1"
+    for file in Sources/OuroMDCore/OuroMDRelease.swift README.md distribution/apple-distribution.json; do
+      LC_ALL=C sed "s/${version//./\\.}/$lower/g" "$file" > "$tmp/lowered" && cat "$tmp/lowered" > "$file"
+    done
+    commit "a pull request that lowers the version"
+    if pr_check; then fail "needs-version selftest: a pull request that lowers the version must fail"; fi
+    grep -q "source version $lower is older than latest published release" "$tmp/log" \
+      || { cat "$tmp/log" >&2; fail "needs-version selftest: expected the lowered version's error"; }
+    git checkout -q --detach "$waited"
 
     # What ci.yml runs on a push to main. The scratch repository has no Actions event of its own.
     main_check() { GITHUB_EVENT_NAME=push PATH="$tmp/bin:$PATH" ./scripts/release-policy.sh freshness --allow-overtaken --repo ourostack/ouro-md >"$tmp/log" 2>&1; }
@@ -802,7 +834,6 @@ SH
     git -c user.name=selftest -c user.email=selftest@example.test tag -a v999.0.0 -m "later release"
     git checkout -q --detach "$older"
     main_check || { cat "$tmp/log" >&2; fail "needs-version selftest: a commit contained in a newer release must pass"; }
-    if pr_check; then fail "needs-version selftest: a pull request contained in a newer release must still fail"; fi
     if release_check; then fail "needs-version selftest: a release run must not publish over a newer release"; fi
     grep -q 'is older than latest published release' "$tmp/log" \
       || { cat "$tmp/log" >&2; fail "needs-version selftest: expected the release run's older-version error"; }
