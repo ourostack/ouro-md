@@ -431,6 +431,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
         try await type("y")
         XCTAssertEqual(cells(try await saved()), ["Boat", "Colour", "Swift", "10\(nbsp) ykg"])
 
+        _ = try await paste(" ", in: value, at: "10\(nbsp)kg", after: 3)
+        let pastedY = try await paste("y", in: "10\(nbsp) kg", at: "kg",
+                                      replacingDocument: false)
+        XCTAssertEqual(cells(pastedY), ["Boat", "Colour", "Swift", "10\(nbsp) ykg"])
+
         let before = table.replacingOccurrences(of: "Green", with: "10\(nbsp)kg\(nbsp)z")
         let replaced = try await paste("x", in: before, at: "kg", selecting: 2)
         XCTAssertEqual(cells(replaced), ["Boat", "Colour", "Swift", "10\(nbsp)x\(nbsp)z"])

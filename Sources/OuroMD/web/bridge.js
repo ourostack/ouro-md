@@ -1620,9 +1620,9 @@
   // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,
   // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways.
   var CELL_BAR = "\ufdd0";
-  var CELL_NBSP = "\ue000";
-  var CELL_PLAIN_SPACE = "\ue001";
-  var CELL_BREAKABLE_SPACE = "\ue002";
+  var CELL_NBSP = "\ufdd2";
+  var CELL_PLAIN_SPACE = "\ufdd3";
+  var CELL_BREAKABLE_SPACE = "\ufdd4";
 
   function keepBarsInCells(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
@@ -1633,15 +1633,15 @@
       });
       if (held === text) { return read.apply(this, arguments); }
       var cell = false;
-      return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[\ufdd0\ue000]/g, function (part) {
+      return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[\ufdd0\ufdd2]/g, function (part) {
         cell = inCell(part, cell);
-        return part.replace(/\ufdd0/g, cell ? "|" : "\\|").replace(/\ue000/g, cell ? "\u00a0" : CELL_NBSP);
+        return part.replace(/\ufdd0/g, cell ? "|" : "\\|").replace(/\ufdd2/g, cell ? "\u00a0" : CELL_NBSP);
       });
     };
     engine.SpinVditorIRDOM = function (html) { return redraw.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
     engine.VditorIRDOM2Md = function (html) {
       return write.call(this, holdBars(html, false, true)).replace(/\ufdd0/g, "\\|")
-        .replace(/\ue000|\ue001/g, "\u00a0").replace(/\ue002/g, " ");
+        .replace(/\ufdd2|\ufdd3/g, "\u00a0").replace(/\ufdd4/g, " ");
     };
   }
 
@@ -4030,7 +4030,7 @@
       }
       var marked = inserted.replace(/\u00a0/g, CELL_NBSP);
       if (data.indexOf("\u00a0") !== -1) { typed = true; }
-      else if (plainSpaces && /[\u00a0\ue000]/.test(existing)) {
+      else if (plainSpaces && /[\u00a0\ufdd2]/.test(existing)) {
         var spaces = /[ \u00a0]+$/.exec(inserted)[0];
         var pending = !/\S/.test(cell.textContent.slice(cellStart + data.length));
         marked = marked.slice(0, -spaces.length) + (pending ? CELL_PLAIN_SPACE : CELL_BREAKABLE_SPACE).repeat(spaces.length);
@@ -4082,7 +4082,7 @@
     while (walk.nextNode()) {
       var node = walk.currentNode;
       if (node.parentElement.closest("td,th")) {
-        node.data = node.data.replace(/\ue000|\ue001/g, "\u00a0").replace(/\ue002/g, " ");
+        node.data = node.data.replace(/\ufdd2|\ufdd3/g, "\u00a0").replace(/\ufdd4/g, " ");
       }
     }
     var selection = window.getSelection(), cell;
@@ -4105,7 +4105,7 @@
         return;
       }
       var point = cellTextPosition(cell, space.offset);
-      if (point && /[\u00a0\ue000\ue001]/.test(point.node.data.charAt(point.offset))) {
+      if (point && /[\u00a0\ufdd2\ufdd3]/.test(point.node.data.charAt(point.offset))) {
         point.node.replaceData(point.offset, 1, " ");
       }
     });
