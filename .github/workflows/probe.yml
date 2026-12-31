@@ -11,9 +11,16 @@ jobs:
       - run: ./scripts/fetch-packages.sh
       - name: Old and new code
         run: |
+          set -o pipefail
           show() { grep -E "error:|Test Case.*(passed|failed)|Executed|PROBE" || true; }
+          swift build --build-tests 2>&1 | tail -40
           cp Sources/OuroMD/web/bridge.js /tmp/new.js
-          git show da2d182:Sources/OuroMD/web/bridge.js > Sources/OuroMD/web/bridge.js
-          for i in 1 2; do echo "== OLD $i"; swift test --filter "TypingCountsAtOnceTests" 2>&1 | show; done
+          git show origin/main:Sources/OuroMD/web/bridge.js > Sources/OuroMD/web/bridge.js
+          seen=
+          for i in 1 2; do echo "== OLD $i"; swift test --filter "TypingCountsAtOnceTests" 2>&1 | show || seen=1; done
           cp /tmp/new.js Sources/OuroMD/web/bridge.js
-          for i in 1 2 3; do echo "== NEW $i"; swift test --filter "TypingCountsAtOnceTests|SourceMode|ChangeHighlight|OpeningRule" 2>&1 | show; done
+          bad=
+          for i in 1 2 3; do echo "== NEW $i"; swift test --filter "TypingCountsAtOnceTests|SourceMode|ChangeHighlight|OpeningRule" 2>&1 | show || bad=1; done
+          [ -n "$seen" ] || echo "The old code passed, so this run didn't show the fault"
+          [ -z "$bad" ] || echo "The new code failed"
+          [ -n "$seen" ] && [ -z "$bad" ]
