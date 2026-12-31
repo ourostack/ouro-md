@@ -197,6 +197,33 @@ final class MathParagraphTests: XCTestCase {
         return (try XCTUnwrap(result["saved"] as? String), try XCTUnwrap(result["formulas"] as? [String]))
     }
 
+    func testWhereTheTimeGoes() async throws {
+        for way in ["timer", "message"] {
+            let found = try await web.callAsyncJavaScript("""
+            const channel = new MessageChannel();
+            const turn = () => new Promise(done => { channel.port1.onmessage = done; channel.port2.postMessage(0); });
+            const timer = () => new Promise(done => setTimeout(done, 20));
+            const quiet = async () => { const end = performance.now() + 20; while (performance.now() < end) await turn(); };
+            window.ouro.setValue("Z\\n");
+            await new Promise(done => setTimeout(done, 300));
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+            const node = walk.nextNode();
+            page.focus();
+            getSelection().collapse(node, 1);
+            const typed = [], paused = [];
+            for (const letter of " $$x$$ and $$y$$ work") {
+              const a = performance.now(); document.execCommand('insertText', false, letter);
+              const b = performance.now(); await (way === 'timer' ? timer() : quiet());
+              typed.push(Math.round(b - a)); paused.push(Math.round(performance.now() - b));
+            }
+            await new Promise(done => setTimeout(done, 300));
+            return JSON.stringify({ way, hidden: document.visibilityState, typed, paused, saved: window.ouro.getValue() });
+            """, arguments: ["way": way], contentWorld: .page) as? String
+            print("SLOW", found ?? "nothing")
+        }
+    }
+
     func testTypingFormulasInASentenceKeepsItOnOneLine() async throws {
         for (markdown, words) in [("Z\n", "Z"), ("- Z here.\n", "Z"), ("> Z\n", "Z")] {
             let typed = try await typing(" $$x$$ and $$y$$ work".map(String.init), after: words, in: markdown)

@@ -1,0 +1,16 @@
+name: Probe, where a slow test's time goes
+# Throwaway, for #490. Never merged.
+on:
+  push:
+    branches: [probe/490-slow-test]
+permissions:
+  contents: read
+jobs:
+  time:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: ./scripts/fetch-packages.sh
+      - run: swift test --filter 'MathParagraphTests/(testWhereTheTimeGoes|testTypingFormulas)' 2>&1 | grep -E 'SLOW|error:|Test Case|Executed' | cut -c1-900
+        shell: bash -o pipefail {0}
