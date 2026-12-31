@@ -3637,7 +3637,7 @@
         for (bracket of link[1].matchAll(/[[\]]/g)) { places.add(link.index + 1 + bracket.index); }
       }
       // Inside a list item, Lute takes a number at the start of any words for the list's own and leaves it out.
-      var item = parts.length && parts[0].text.parentElement.closest("li"), starts = line.search(/\S/);
+      var item = parts.length && parts[0].text.parentElement.closest("li"), starts = line.search(/[^\s\u0001]/);
       var number = null;
       for (number of item ? line.matchAll(/^[\s\p{P}\p{S}\u0001]*(\d+)(?=\.\s)/gmu) : []) {
         if (number.index || !item.matches("ol > li") || +number[1] !== placeInList(item)) { places.add(number.index + number[0].length); }
@@ -3825,6 +3825,22 @@
     });
   }
 
+  // Lute drops a line break at the edge of a piece of text, and the words on each side of it would join.
+  function keepPastedBreaks(body) {
+    var texts = document.createTreeWalker(body, NodeFilter.SHOW_TEXT), text;
+    var meetsWords = function (side) {
+      var node = text;
+      while (!node[side] && !node.parentNode.matches("body," + PASTED_BLOCKS)) { node = node.parentNode; }
+      node = node[side];
+      return !!node && (node.nodeType !== 1 || (!node.matches("br," + PASTED_BLOCKS) && !node.querySelector(PASTED_BLOCKS)));
+    };
+    while ((text = texts.nextNode())) {
+      if (!/^[ \t]*\n|\n[ \t]*$/.test(text.data) || text.parentNode.closest("pre,style,script")) { continue; }
+      if (meetsWords("previousSibling")) { text.data = text.data.replace(/^[ \t]*\n\s*/, " "); }
+      if (meetsWords("nextSibling")) { text.data = text.data.replace(/\s*\n[ \t]*$/, " "); }
+    }
+  }
+
   function pastedMarks(root) { return Array.from(root.querySelectorAll(PASTED_MARKS)); }
 
   // Lute reads some mixes of bold and italic inside a word as other ones, or shows their stars. So check each line that
@@ -3836,9 +3852,13 @@
     // line, so that is left out.
     var misread = function (page, before, after) {
       page = page.cloneNode(true);
-      (page.nodeName === "P" ? [page] : page.querySelectorAll("p")).forEach(function (line) {
-        var sign = /^\s*(?:[-+]|\d{1,9}[.)])\s+/.exec(line.textContent), left = sign && !before ? sign[0].length : 0;
+      (page.nodeName === "P" ? [page] : []).concat(Array.from(page.querySelectorAll("p,p br"))).forEach(function (start) {
+        var line = start.closest("p"), rest = document.createRange();
+        rest.selectNodeContents(line);
+        if (start !== line) { rest.setStartAfter(start); }
+        var sign = /^\s*(?:[-+]|\d{1,9}[.)])\s+/.exec(rest.toString()), left = sign && !(before && start === line) ? sign[0].length : 0;
         var texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT), text;
+        texts.currentNode = start;
         while (left && (text = texts.nextNode()) && !text.parentElement.closest(PASTED_MARKS)) {
           var part = Math.min(left, text.length);
           text.deleteData(0, part);
@@ -3956,6 +3976,7 @@
       }
     });
     body.querySelectorAll("span[title]").forEach(function (span) { span.removeAttribute("title"); });
+    keepPastedBreaks(body);
     partPastedBlocks(body);
     markPastedWords(body, always);
     keepPastedSigns(body);
