@@ -40,6 +40,11 @@ final class MathParagraphTests: XCTestCase {
         try? FileManager.default.removeItem(at: file)
     }
 
+    /// The first formula also loads the library that draws it, which a slow runner can take a while over.
+    private static let untilAFormulaIsDrawn = """
+    for (let i = 0; i < 200 && !document.querySelector('.vditor-ir .vditor-ir__preview .katex'); i++) await new Promise(done => setTimeout(done, 50));
+    """
+
     func testMathAtTheStartOfAParagraphLeavesTheOtherParagraphsVisible() async throws {
         for lines in [
             ["$$x$$ is one", "mid", "end"],
@@ -49,6 +54,7 @@ final class MathParagraphTests: XCTestCase {
             let found = try await web.callAsyncJavaScript("""
             window.ouro.setValue(markdown);
             await new Promise(done => setTimeout(done, 300));
+            \(Self.untilAFormulaIsDrawn)
             const page = document.querySelector('.vditor-ir .vditor-reset');
             return {
               paragraphs: Array.from(page.querySelectorAll('p')).map(p => p.textContent),
@@ -72,6 +78,7 @@ final class MathParagraphTests: XCTestCase {
             let result = try await web.callAsyncJavaScript("""
             window.ouro.setValue(markdown);
             await new Promise(done => setTimeout(done, 300));
+            \(Self.untilAFormulaIsDrawn)
             const page = document.querySelector('.vditor-ir .vditor-reset');
             return !!page.querySelector('[data-type="math-block"] .vditor-ir__preview .katex') &&
               !page.querySelector('.vditor-reset--error') && page.querySelector('p')?.textContent === 'end';
@@ -142,6 +149,7 @@ final class MathParagraphTests: XCTestCase {
                 let saved = try await web.callAsyncJavaScript("""
                 window.ouro.setValue(markdown);
                 await new Promise(done => setTimeout(done, 300));
+                \(Self.untilAFormulaIsDrawn)
                 const page = document.querySelector('.vditor-ir .vditor-reset');
                 const formula = page.querySelector('[data-type="inline-node"] .vditor-ir__preview .katex');
                 const paragraph = formula?.closest('p, li, td');
