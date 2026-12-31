@@ -647,15 +647,24 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     func testPastedSpacesLeaveTheOnesAlreadyInTheCellAlone() async throws {
+        try await assertPastedSpacesLeaveTheCellAlone(rich: false)
+    }
+
+    func testPastedSpacesFromAWebPageLeaveTheOnesAlreadyInTheCellAlone() async throws {
+        try await assertPastedSpacesLeaveTheCellAlone(rich: true)
+    }
+
+    private func assertPastedSpacesLeaveTheCellAlone(rich: Bool) async throws {
         for (front, back) in [("10", "\u{a0}kg"), ("10\u{a0}", "kg"), ("a", " b"), ("a", "\u{a0}b"), ("a", "b"), ("a ", " b"), ("10\u{a0} ", " kg")] {
             for count in 1...3 {
-                for rich in [false, true] {
-                    let text = String(repeating: " ", count: count) + "x"
-                    let saved = try await paste(text, html: rich ? "<span>\(text)</span>" : nil, in: inCell(front + back), at: front + back, after: front.count)
-                    XCTAssertTrue(saved.contains("| Swift | \(front)\(text)\(back) "), "\(front)|\(back), \(count), \(rich): " + saved.debugDescription)
-                }
+                let text = String(repeating: " ", count: count) + "x"
+                let saved = try await paste(text, html: rich ? "<span>\(text)</span>" : nil, in: inCell(front + back), at: front + back, after: front.count)
+                XCTAssertTrue(saved.contains("| Swift | \(front)\(text)\(back) "), "\(front)|\(back), \(count): " + saved.debugDescription)
             }
         }
+    }
+
+    func testPastedSpacesLeaveTheOnesBesideFormattingAlone() async throws {
         for rich in [false, true] {
             let html = rich ? "<span> x</span>" : nil
             let bold = try await paste(" x", html: html, in: inCell("**10**\u{a0}kg"), at: "\u{a0}kg")
@@ -785,6 +794,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     func testATypedSpaceInACellIsAPlainOneAfterUndoAndRedo() async throws {
         try await assertTypedAfterSteps("1", [" ", "undo", "redo"], "1**net** y")
+    }
+
+    func testATypedSpaceInACellIsAPlainOneAfterTheNextOneIsUndone() async throws {
         try await assertTypedAfterSteps("1", [" ", " ", "undo"], "1**net** y")
     }
 
@@ -795,6 +807,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     func testATypedSpaceInACellWithAFormulaIsAPlainOneAfterUndo() async throws {
         try await assertTypedAfterSteps("$x^2$ 1", [" ", "paste", "undo"], "$x^2$ 1**net** y")
+    }
+
+    func testATypedSpaceInACellWithAFormulaIsAPlainOneAfterUndoAndRedo() async throws {
         // The formula isn't drawn yet when the space comes back.
         try await assertTypedAfterSteps("$x^2$ 1", [" ", "undo", "redo"], "$x^2$ 1**net** y")
     }

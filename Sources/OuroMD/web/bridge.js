@@ -4666,7 +4666,7 @@
   }
 
   // Every character in a cell and where it is. A formula's picture and the hidden mark that holds a caret aren't words.
-  function lettersIn(cell) {
+  function cellLetters(cell) {
     var walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT), letters = [];
     while (walk.nextNode()) {
       var node = walk.currentNode;
@@ -4686,7 +4686,7 @@
   }
   function lettersAround(cell, range) {
     var front = [], back = [];
-    lettersIn(cell).forEach(function (one) {
+    cellLetters(cell).forEach(function (one) {
       if (range.comparePoint(one.node, one.at) < 0) { front.push(one.letter); }
       else if (range.comparePoint(one.node, one.at + 1) > 0) { back.push(one.letter); }
     });
@@ -4707,10 +4707,10 @@
       if (node.nodeType === 3) { node.insertData(offset, " ".repeat(behind)); sel.collapse(node, offset); }
     }
     var caret = sel.getRangeAt(0);
-    var typed = lettersIn(cell).filter(function (one) { return caret.comparePoint(one.node, one.at) < 0; });
+    var typed = cellLetters(cell).filter(function (one) { return caret.comparePoint(one.node, one.at) < 0; });
     keepSpaces(typed.slice(-spaces.length), spaces.split(""));
-    keepSpaces(lettersIn(cell), words.front);
-    keepSpaces(lettersIn(cell).reverse(), words.back.reverse());
+    keepSpaces(cellLetters(cell), words.front);
+    keepSpaces(cellLetters(cell).reverse(), words.back.reverse());
   }
   function cellNumber(cell) { return Array.from(editingSurface().querySelectorAll("td,th")).indexOf(cell); }
   // Putting `text` over a selection can leave non-breaking spaces at its ends, which would stay in the file.
@@ -4725,7 +4725,7 @@
     setTimeout(function () {
       cell = caretCell();
       if (!cell || cellNumber(cell) !== place) { return; }
-      var ahead = keepSpaces(lettersIn(cell), front), behind = keepSpaces(lettersIn(cell).reverse(), back);
+      var ahead = keepSpaces(cellLetters(cell), front), behind = keepSpaces(cellLetters(cell).reverse(), back);
       if (ahead || behind) { vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true })); }
     }, 0);
   }
@@ -4789,13 +4789,13 @@
   var pastedAt = null;
   function cellWords(letters) { return letters.map(function (one) { return one.letter; }).join("").replace(/\u00a0/g, " "); }
   function placeInCell() {
-    var cell = caretCell(), letters = lettersIn(cell), caret = window.getSelection().getRangeAt(0);
+    var cell = caretCell(), letters = cellLetters(cell), caret = window.getSelection().getRangeAt(0);
     var front = letters.filter(function (one) { return caret.comparePoint(one.node, one.at) < 0; });
     return { cell: cellNumber(cell), front: front.length, words: cellWords(letters) };
   }
   function caretWherePasted() {
     var step = undoStep(), place = step && step.pastedAt, cell = place && editingSurface().querySelectorAll("td,th")[place.cell];
-    var letters = cell ? lettersIn(cell) : [], last = place && letters[place.front - 1];
+    var letters = cell ? cellLetters(cell) : [], last = place && letters[place.front - 1];
     if (!last || cellWords(letters) !== place.words) { return false; }
     window.getSelection().collapse(last.node, last.at + 1);
     return true;
