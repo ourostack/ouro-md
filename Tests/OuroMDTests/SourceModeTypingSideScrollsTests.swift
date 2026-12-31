@@ -628,32 +628,62 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         }
     }
 
-    func testWordsDraggedFromAnotherWindowLeaveTheSelectionHereAlone() async throws {
+    /// A page can't read another window's `application/editor`, so a drop without it is what one from another window or app looks like.
+    func testTextDroppedFromElsewhereLeavesTheSelectionAlone() async throws {
+        for (dropped, html, expected) in [("Boats", nil, "More Boats below."), ("**a_b**\n\nTwo", nil, "More**a_b**\n\nTwo below."),
+                                          ("one two", "<b>one</b> two", "More**one** two below.")] {
+            try await loadAndEdit()
+            let now = try await drag("First", onto: "More below.", after: 4, dropped: dropped, html: html, fromHere: false)
+            XCTAssertEqual(now, "Title.\n\nFirst line.\n\n\(expected)\n\nLast wordsX")
+        }
+    }
+
+    func testDraggedSourceTextLeavesTheWindowAsItsExactMarkdown() async throws {
         try await loadAndEdit()
-        let now = try await drag("First", onto: "More below.", after: 4, dropped: "Boats", fromHere: false)
-        XCTAssertEqual(now, "Title.\n\nFirst line.\n\nMore Boats below.\n\nLast wordsX")
+        let carried = try await inSource("""
+        select('line.\\n\\nMore');
+        const data = new DataTransfer();
+        side.firstElementChild.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: data }));
+        return data.getData('text/plain');
+        """)
+        XCTAssertEqual(carried, "line.\n\nMore")
+    }
+
+    func testUndoRightAfterADragTakesBackTheDragAlone() async throws {
+        try await loadAndEdit()
+        let states = try await drag("First", onto: "More below.", after: 4, typingFirst: true, then: """
+        const read = () => window.__ouroEditor.getValue().trimEnd(), seen = [read()];
+        for (const step of ['undo', 'undo', 'redo', 'redo']) { window.ouro[step](); seen.push(read()); }
+        return seen.join('|');
+        """)
+        let opened = "Title.\n\nFirst line.\n\nMore below.\n\nLast wordsX", typed = opened + "Y"
+        let dragged = "Title.\n\nline.\n\nMore First below.\n\nLast wordsXY"
+        XCTAssertEqual(states, [dragged, typed, opened, typed, dragged].joined(separator: "|"))
     }
 
     /// Drops `dropped`, or the selected `words`, `after` letters into `onto`.
-    private func drag(_ words: String, onto: String, after: Int, altKey: Bool = false, allowed: String = "all",
-                      dropped: String? = nil, fromHere: Bool = true) async throws -> String? {
+    private func drag(_ words: String, onto: String, after: Int, altKey: Bool = false, allowed: String = "all", dropped: String? = nil,
+                      html: String? = nil, fromHere: Bool = true, typingFirst: Bool = false,
+                      then: String = "await settle(); return window.__ouroEditor.getValue().trimEnd();") async throws -> String? {
         try await inSource("""
+        if (typingFirst) {
+          getSelection().collapse(...place(side.textContent.trimEnd().length));
+          document.execCommand('insertText', false, 'Y');
+        }
         const [node, at] = place(side.textContent.indexOf(onto) + after), spot = document.createRange();
         spot.setStart(node, at); spot.setEnd(node, at);
         const box = spot.getClientRects()[0] || spot.getBoundingClientRect(), data = new DataTransfer();
-        data.setData('application/editor', '1');
+        if (fromHere) { data.setData('application/editor', '1'); }
+        if (html) { data.setData('text/html', html); }
         data.setData('text/plain', dropped);
         Object.defineProperty(data, 'effectAllowed', { value: allowed });
         select(words);
-        const start = new DragEvent('dragstart', { bubbles: true, dataTransfer: data });
-        if (fromHere) { node.parentElement.dispatchEvent(start); }
         const drop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data,
                                              altKey, clientX: box.left, clientY: box.top + box.height / 2 });
         node.parentElement.dispatchEvent(drop);
-        window.dispatchEvent(new DragEvent('dragend'));
-        await settle();
-        return window.__ouroEditor.getValue().trimEnd();
-        """, ["words": words, "onto": onto, "after": after, "altKey": altKey, "allowed": allowed, "dropped": dropped ?? words, "fromHere": fromHere])
+        \(then)
+        """, ["words": words, "onto": onto, "after": after, "altKey": altKey, "allowed": allowed, "dropped": dropped ?? words,
+              "html": html ?? "", "fromHere": fromHere, "typingFirst": typingFirst])
     }
 
     private func loadAndEdit() async throws {

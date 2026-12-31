@@ -2027,8 +2027,7 @@
     el.__ouroImg = true;
     el.addEventListener("paste", onTransfer, true);
     el.addEventListener("drop", onTransfer, true);
-    el.addEventListener("dragstart", function () { draggingOwnWords = true; }, true);
-    window.addEventListener("dragend", function () { draggingOwnWords = false; }, true);
+    el.addEventListener("dragstart", dragFromSource, true);
     el.addEventListener("input", plainSpaceBeforeWord, true);
     el.addEventListener("mousedown", caretMoved, true);
     el.addEventListener("keydown", caretMoved, true);
@@ -2812,20 +2811,36 @@
     });
   }
 
-  // The drag began in this window, so the words being dragged are the ones selected here.
-  var draggingOwnWords = false;
+  // Another window or app would get the words as rich text, and reading that back as Markdown changes them.
+  function dragFromSource(e) {
+    var words = window.getSelection().toString() && window.getSelection().getRangeAt(0);
+    if (state.mode === "sv" && words && e.dataTransfer && vditor.vditor.sv.element.contains(words.commonAncestorContainer)) {
+      e.dataTransfer.setData("text/plain", words.toString());
+    }
+  }
 
-  // Words dragged within Source mode's text, or into it from another window. WebKit would drop them as rich text, which splits the line's block and loses a line end.
+  // Vditor pastes rich text from another window or app over the selection. Put the cursor where it was dropped first.
+  function aimDrop(e, dt) {
+    var side = editingSurface(), spot = document.caretRangeFromPoint(e.clientX, e.clientY);
+    if (!state.editable || dt.getData("application/editor") || !dt.getData("text/html") || !spot || !side.contains(spot.startContainer)) { return; }
+    if (state.mode === "sv") {
+      var at = sourceOffset(spot.startContainer, spot.startOffset);
+      recordSourceEdits();
+      putSourceCursor(side, at);
+    } else { window.getSelection().collapse(spot.startContainer, spot.startOffset); }
+  }
+
+  // Words dragged within Source mode's text, or plain text dragged into it. WebKit would drop them as rich text, which splits the line's block and loses a line end.
   function dropInSource(e, dt) {
-    var side = vditor.vditor.sv.element, sel = window.getSelection(), own = draggingOwnWords;
-    // Drawing the text again takes away what was dragged, so its dragend may not arrive.
-    draggingOwnWords = false;
-    if (state.mode !== "sv" || !state.editable || !dt.getData("application/editor") || (own && !sel.rangeCount)) { return; }
+    // Only the page a drag began in can read this, so the words are the ones selected here.
+    var own = !!dt.getData("application/editor");
+    var side = vditor.vditor.sv.element, sel = window.getSelection();
+    if (state.mode !== "sv" || !state.editable || (own ? !sel.rangeCount : dt.getData("text/html") || !dt.getData("text/plain"))) { return; }
     var words = own ? sel.getRangeAt(0) : null, spot = document.caretRangeFromPoint(e.clientX, e.clientY);
     if (!spot || !side.contains(spot.startContainer) || (own && !side.contains(words.commonAncestorContainer))) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
-    var was = side.textContent, all = was, text = own ? words.toString() : dt.getData("text/plain").replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ");
+    var was = side.textContent, all = was, text = own ? words.toString() : dt.getData("text/plain").replace(/\r\n?/g, "\n");
     var at = sourceOffset(spot.startContainer, spot.startOffset), from = own ? sourceOffset(words.startContainer, words.startOffset) : at;
     var to = own ? from + text.length : at;
     // Option copies. The event's altKey is the last key press the page saw, which may be long over; this is the drag as it is now.
@@ -2852,13 +2867,26 @@
     if (whole && /[\p{L}\p{N}.,;:!?)]$/u.test(left) && /^[\p{L}\p{N}(]/u.test(text) && !UNSPACED.test(left.slice(-1) + text.charAt(0))) { left += " "; }
     var end = left.length + text.length;
     if (whole && /[\p{L}\p{N}.,;:!?)]$/u.test(text) && /^[\p{L}\p{N}(]/u.test(right) && !UNSPACED.test(text.slice(-1) + right.charAt(0))) { right = " " + right; }
-    if (left + text + right !== was) { setSourceText(left + text + right, end); }
+    if (left + text + right !== was) {
+      recordSourceEdits();
+      setSourceText(left + text + right, end);
+    }
     side.focus({ preventScroll: true });
   }
 
   var WORD_START = /^[\p{L}\p{N}]/u, WORD_END = /[\p{L}\p{N}]$/u;
   // Scripts written without spaces between words.
   var UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+  // Vditor adds an edit to undo 0.8 seconds after it. Add one still waiting now, so it's a step of its own and undoing at once finds it.
+  function recordSourceEdits() {
+    var inner = vditor.vditor, side = inner.sv.element, undo = inner.undo;
+    if (inner.currentMode !== "sv" || inner.sv.composingLock) { return; }
+    var known = new DOMParser().parseFromString(undo.sv.lastText, "text/html").body.textContent;
+    if (known === side.textContent) { return; }
+    clearTimeout(inner.sv.processTimeoutId);
+    undo.addToUndoStack(inner);
+  }
 
   // Vditor draws the new text and adds it to undo.
   function setSourceText(text, cursor) {
@@ -3708,7 +3736,7 @@
       }
     }
     if (!dt.files || dt.files.length === 0) {
-      if (e.type === "drop") { dropInSource(e, dt); }
+      if (e.type === "drop") { aimDrop(e, dt); dropInSource(e, dt); }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
@@ -4229,6 +4257,7 @@
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }
       try {
+        recordSourceEdits();
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
         var root = editingSurface(), changed = root.textContent;
@@ -4244,6 +4273,7 @@
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }
       try {
+        recordSourceEdits();
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.redoStack || undoState.redoStack.length === 0) { return; }
         vditor.vditor.undo.redo(vditor.vditor);
