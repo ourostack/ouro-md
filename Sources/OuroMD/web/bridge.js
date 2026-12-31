@@ -2373,11 +2373,21 @@
     return !!(first || last);
   }
 
-  // A paste deletes the selection first. Words pasted over part of a phrase belong to it, as typed ones do.
-  var pasting = false;
-  function startPaste() {
+  // A paste deletes the selection first. Pasted words belong to the phrase, as typed ones do.
+  var pasting = false, pasteData = null, pasteInPhrase = null;
+  function startPaste(dt) {
     pasting = true;
-    setTimeout(function () { pasting = false; }, 0);
+    pasteData = dt;
+    pasteInPhrase = null;
+    setTimeout(function () { pasting = false; pasteData = null; pasteInPhrase = null; }, 0);
+  }
+
+  function pasteFitsPhrase() {
+    if (pasteInPhrase === null) {
+      var text = pasteData && pasteData.getData("text/plain"), html = pasteData && pasteData.getData("text/html");
+      pasteInPhrase = !!(text && /\S/.test(text) && isOneParagraph(text, html));
+    }
+    return pasteInPhrase;
   }
 
   function selectWholeMarkers(typed) {
@@ -2420,7 +2430,7 @@
         return;
       }
       var stars = /^(strong|em|s)$/.test(node.dataset.type);
-      if (startsIn && endsIn && ((typed && (typesWords || !stars)) || (pasting && !(atStart && atEnd)))) {
+      if (startsIn && endsIn && ((typed && (typesWords || !stars)) || (pasting && (!(atStart && atEnd) || pasteFitsPhrase())))) {
         if (atStart) { range.setStart(whole.startContainer, whole.startOffset); }
         if (atEnd) { range.setEnd(whole.endContainer, whole.endOffset); }
         changed = true;
@@ -3735,7 +3745,7 @@
   function onTransfer(e) {
     var dt = e.clipboardData || e.dataTransfer;
     if (!dt) { return; }
-    if (e.type === "paste") { startPaste(); }
+    if (e.type === "paste") { startPaste(dt); }
     // Smart link: pasting a URL over a selection wraps it as a Markdown link.
     if (e.type === "paste" && dt.getData) {
       var text = dt.getData("text/plain");

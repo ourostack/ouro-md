@@ -228,6 +228,22 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(replaced, "The second |line.")
     }
 
+    func testPastingOverWholeFormattedWordsKeepsTheirFormatting() async throws {
+        for (markdown, expected) in [
+            ("Some **loud words** here.", "Some **new** here."),
+            ("Some *loud words* here.", "Some *new* here."),
+            ("Some ~~loud words~~ here.", "Some ~~new~~ here.")
+        ] {
+            let edited = try await paste("new", after: "", through: "loud words", in: markdown, typing: "")
+            XCTAssertEqual(edited, expected)
+        }
+        let partial = try await paste("new ", after: "", through: "loud ", in: "Some **loud words** here.", typing: "")
+        XCTAssertEqual(partial, "Some **new words** here.")
+        let blocks = try await paste("one\n\ntwo", after: "", through: "loud words",
+                                     in: "Some **loud words** here.", typing: "")
+        XCTAssertEqual(blocks, "Some \n\none\n\ntwo\n\n here.")
+    }
+
     func testDeletingWholeFormattedSelectionsRemovesTheirMarkers() async throws {
         for (type, markdown, marker) in [
             ("strong", "Some **loud words** here.", "**"),
