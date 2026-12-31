@@ -29,7 +29,14 @@ private final class ProfiledPrintHTMLWebView: WKWebView {
 final class PrintAcceptanceHostingTests: XCTestCase {
     /// Longest a wait here lasts; each returns as soon as what it waits for happens. GitHub's Macs can stall for a
     /// minute, and scripts/swift-test-budget.sh times a stalled test again on its own only if the test passed.
-    private let stallProofWait: TimeInterval = 180
+    private let stallProofWait: TimeInterval = 90
+
+    private struct WaitedTooLong: Error { let what: String }
+
+    /// Ends the test at its first wait that runs out, so a real break doesn't use up the job's time wait by wait.
+    private func requireInTime(_ happened: Bool, _ what: String) throws {
+        if !happened { throw WaitedTooLong(what: what) }
+    }
 
     func testCancelledHTMLRequestDoesNotPublishLatePreparationMetrics() async throws {
         let parent = NonActivatingHeadlessHostWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 1000, height: 800), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -102,6 +109,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
         while !descendants(of: root).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue.hasPrefix("Preview ready —") }), ProcessInfo.processInfo.systemUptime < deadline {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
+        try requireInTime(descendants(of: root).compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("Preview ready —") }, "the preview is ready")
         let preview = try XCTUnwrap(descendants(of: root).compactMap { $0 as? PDFView }.first)
         XCTAssertTrue(preview.document?.string?.contains("PROFILED-HTML-TOKEN") == true)
         XCTAssertEqual(editor.profileRequests, 1, "Profiling must not acquire HTML a second time.")
@@ -306,7 +314,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
         let root = try XCTUnwrap(fixture.session.panelForTesting.contentView)
         let deadline = ProcessInfo.processInfo.systemUptime + stallProofWait
         while !descendants(of: root).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue.hasPrefix("Preview ready —") }), ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
-        XCTAssertTrue(descendants(of: root).compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("Preview ready —") })
+        try requireInTime(descendants(of: root).compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("Preview ready —") }, "the preview is ready")
     }
 
     private func makeNavigationFixture(paperSize: NSSize = NSSize(width: 612, height: 792), pageCount: Int = 20, onPhase: (@MainActor (PrintPreviewPhase) -> Void)? = nil, onSession: ((PrintLayoutSession) -> Void)? = nil) async throws -> NavigationFixture {
@@ -325,6 +333,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
         let scratch = try PrintLayoutTestPaths.makeScratchDirectory(label: "headless-navigation")
         defer { if !transferred { try? FileManager.default.removeItem(at: scratch) } }
         let session = PrintLayoutSession(prepared: prepared, parentWindow: parent, action: .export(scratch.appendingPathComponent("unused.pdf"), { _ in }), settingsStore: PrintLayoutSettingsStore(preferences: InMemoryPrintLayoutPreferenceStore()), reportError: { _, error in XCTFail(error.localizedDescription) }, telemetry: { _, _ in }, onPhase: onPhase, presentation: .headless)
+        defer { if !transferred { session.panelForTesting.close() } }
         onSession?(session)
         session.begin()
         let root = try XCTUnwrap(session.panelForTesting.contentView)
@@ -332,7 +341,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
         let preview = try XCTUnwrap(descendants(of: root).compactMap { $0 as? PDFView }.first)
         let deadline = ProcessInfo.processInfo.systemUptime + stallProofWait
         while preview.document?.pageCount ?? 0 == 0, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(nanoseconds: 1_000_000) }
-        XCTAssertGreaterThan(preview.document?.pageCount ?? 0, 0)
+        try requireInTime(preview.document?.pageCount ?? 0 > 0, "the preview has a page")
         XCTAssertFalse(parent.isVisible)
         XCTAssertFalse(session.panelForTesting.isVisible)
         XCTAssertNil(parent.attachedSheet)
@@ -393,7 +402,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
         func waitFor(_ condition: () -> Bool) async throws {
             let deadline = ProcessInfo.processInfo.systemUptime + stallProofWait
             while !condition(), ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
-            XCTAssertTrue(condition())
+            try requireInTime(condition(), "the panel shows the expected state")
         }
         func button(_ title: String) -> NSButton? {
             descendants(of: root).compactMap { $0 as? NSButton }.first { $0.title == title }
