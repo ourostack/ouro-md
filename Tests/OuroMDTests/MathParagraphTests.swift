@@ -513,6 +513,33 @@ final class MathParagraphTests: XCTestCase {
                        original.replacingOccurrences(of: words, with: words + "!"))
     }
 
+    func testAnEditReportedWhileTheFileIsWrittenCountsOnlyIfTheFileLacksIt() async throws {
+        for undone in [false, true] {
+            try "First\n".write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertTrue(model.loadInitialFile(file.path))
+            let read = try await web.callAsyncJavaScript("""
+            const pause = ms => new Promise(done => setTimeout(done, ms));
+            const page = () => document.querySelector('.vditor-ir .vditor-reset');
+            for (let i = 0; i < 100 && page().textContent.trim() !== 'First'; i++) { await pause(20); }
+            page().focus();
+            getSelection().selectAllChildren(page().querySelector('p'));
+            getSelection().collapseToEnd();
+            document.execCommand('insertText', false, '1');
+            if (undone) { await pause(1500); }
+            const text = window.ouro.getValue();
+            if (undone) { window.ouro.undo(); } else { await pause(1500); }
+            return text;
+            """, arguments: ["undone": undone], contentWorld: .page) as? String
+            XCTAssertEqual(read, "First1\n")
+            for _ in 0..<100 where !model.isDirty { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(model.isDirty)
+            if undone { model.setDirty(false) }
+            _ = try await web.callAsyncJavaScript("window.ouro.markSaved()", arguments: [:], contentWorld: .page)
+            for _ in 0..<100 where model.isDirty != undone { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(model.isDirty, undone)
+        }
+    }
+
     func testSavingAnEditOnTheMathParagraph() async throws {
         try await checkSaving(after: " is two")
     }

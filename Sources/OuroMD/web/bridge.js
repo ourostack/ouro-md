@@ -348,7 +348,12 @@
   var lastRead = null;
   var savedAhead = null;
   var typedSinceRead = false;
+  var reportedSinceRead = false;
+  function readText() {
+    try { return vditor ? vditor.getValue() : state.value; } catch (e) { return state.value; }
+  }
   function setDirty(d) {
+    if (d) { reportedSinceRead = true; }
     if (d === dirty && !typing) { return; }
     typing = false;
     dirty = d;
@@ -4661,8 +4666,8 @@
       // Repair lute's dropped table-cell boundary spaces before serializing, so
       // a save never writes `word**bold**` for the author's `word **bold**`.
       try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
-      try { lastRead = vditor ? vditor.getValue() : state.value; } catch (e) { lastRead = state.value; }
-      typedSinceRead = false;
+      lastRead = readText();
+      typedSinceRead = reportedSinceRead = false;
       return lastRead;
     },
     getHTML: function (profilePreparation) {
@@ -4786,7 +4791,12 @@
       savedAhead = lastRead;
       dirty = typing = false;
       // A key pressed while the file was being written isn't in it.
-      if (typedSinceRead) { postTyping(); }
+      if (typedSinceRead) { postTyping(); return; }
+      // An edit reported meanwhile can reach the app after it has marked the file saved. It may be the saved words'
+      // own late report, or an undo that isn't in the file.
+      if (reportedSinceRead) {
+        if (readText() === lastRead) { post("dirty", { dirty: false }); } else { setDirty(true); }
+      }
     },
     undo: function () {
       if (!state.editable) { return; }
