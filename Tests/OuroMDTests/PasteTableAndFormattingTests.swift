@@ -263,6 +263,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("drop", "Swift", "Swift", "Green", captioned, whole, ["\nRun:\n", block]),
             ("drop", "Green", "Green", "Green", captioned, whole, ["\nRun:\n", block]),
             ("drop", "Swift", "Swift", "Green", "<pre>one</pre><pre>two</pre>", whole, ["\n```\none\n```\n", "\n```\ntwo\n```\n"]),
+            ("drop", "After", "After", "Swift", code, whole, [block]),
+            ("drop", "After", "After", "Green", "<p>one</p><p>two</p>", "`Green`one<br />two *\\| Last *\\|", []),
         ]
         for (event, start, end, at, html, row, below) in cases {
             model.bridge?.setMarkdown("| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n\nAfter\n")

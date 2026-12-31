@@ -4185,7 +4185,7 @@
       if (e.type === "drop") {
         dropInSource(e, dt);
         if (!dt.getData("application/editor")) {
-          if (!e.defaultPrevented && (caretCell() || under(e, "td code,th code"))) { codeBelowTable(e, dt); }
+          if (!e.defaultPrevented && (caretCell() || under(e, "td,th"))) { codeBelowTable(e, dt); }
           if (!e.defaultPrevented) { linesOffCellCode(e, dt); }
         }
       }
