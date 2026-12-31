@@ -9,7 +9,8 @@ import WebKit
 /// center and the side padding never adapted to the window width.
 enum EditorZoom {
     static func apply(_ factor: Double, to webView: WKWebView) {
-        webView.magnification = 1
+        // Setting it scrolls the page by half the window's height, even when it's 1 already.
+        if webView.magnification != 1 { webView.magnification = 1 }
         webView.pageZoom = CGFloat(factor)
     }
 }
