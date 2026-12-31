@@ -1619,21 +1619,43 @@
     engine.Md2VditorIRDOM = function (text) {
       var tags = [], prefix = "OUROHTMLTOKEN";
       while (text.indexOf(prefix) !== -1) { prefix += "X"; }
-      var held = text.replace(/<(iframe|textarea|title|script|style|xmp|noscript|noembed|noframes|plaintext)(?=[\s/>])(?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?|\s*\/)*\s*>/gi,
-        function (tag, name, offset) {
-          var lower = name.toLowerCase(), rest = text.slice(offset + tag.length);
-          if (!/^(script|style|textarea)$/.test(lower)) { rest = rest.split(/\r?\n[ \t]*\r?\n/, 1)[0]; }
-          var close = new RegExp("</" + name + "\\s*>", "i").exec(rest);
-          if (!/\/\s*>$/.test(tag) && lower !== "plaintext" && close) {
-            if (lower !== "script" || rest.slice(0, close.index).indexOf("<!--") < 0) { return tag; }
+      var opening = /<(iframe|textarea|title|script|style|xmp|noscript|noembed|noframes|plaintext)(?=[\s/>])/gi;
+      var held = "", cursor = 0, match;
+      while ((match = opening.exec(text))) {
+        var end = opening.lastIndex, quote = "", awaitingValue = false, unquoted = false;
+        for (; end < text.length; end++) {
+          var ch = text.charAt(end);
+          if (quote) {
+            if (ch === quote) { quote = ""; }
+          } else if (ch === ">") { break;
+          } else if (unquoted) {
+            if (/\s/.test(ch)) { unquoted = false; }
+          } else if (awaitingValue) {
+            if (/\s/.test(ch)) { continue; }
+            awaitingValue = false;
+            if (ch === '"' || ch === "'") { quote = ch; } else { unquoted = true; }
+          } else if (ch === "=") { awaitingValue = true; }
+        }
+        if (end === text.length) { break; }
+        opening.lastIndex = end + 1;
+        var tag = text.slice(match.index, end + 1), name = match[1], lower = name.toLowerCase();
+        var rest = text.slice(end + 1);
+        if (!/^(script|style|textarea)$/.test(lower)) { rest = rest.split(/\r?\n[ \t]*\r?\n/, 1)[0]; }
+        var close = new RegExp("</" + name + "\\s*>", "i").exec(rest), closed = false;
+        if (!/\/\s*>$/.test(tag) && lower !== "plaintext" && close) {
+          closed = true;
+          if (lower === "script" && rest.slice(0, close.index).indexOf("<!--") >= 0) {
             var probe = document.createElement("template");
             probe.innerHTML = tag + rest.slice(0, close.index + close[0].length) + "<i data-ouro-end></i>";
-            if (probe.content.querySelector("i[data-ouro-end]")) { return tag; }
+            closed = !!probe.content.querySelector("i[data-ouro-end]");
           }
-          var token = prefix + tags.length + "END";
-          tags.push(tag);
-          return token;
-        });
+        }
+        if (closed) { continue; }
+        held += text.slice(cursor, match.index) + prefix + tags.length + "END";
+        tags.push(tag);
+        cursor = end + 1;
+      }
+      held += text.slice(cursor);
       if (!tags.length) { return read.apply(this, arguments); }
       var page = document.createElement("template");
       page.innerHTML = read.call(this, held);
