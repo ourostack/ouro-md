@@ -33,7 +33,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
 
     private struct WaitedTooLong: Error { let what: String }
 
-    /// Ends the test at its first wait that runs out, so a real break doesn't use up the job's time wait by wait.
+    /// Ends the test at its first wait that runs out, so a real break costs each test one full wait at most.
     private func requireInTime(_ happened: Bool, _ what: String) throws {
         if !happened { throw WaitedTooLong(what: what) }
     }
