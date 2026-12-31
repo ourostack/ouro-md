@@ -1746,12 +1746,13 @@
   // in a formula those words `open`, or in a formula block. Infinity: a block never ends, so it takes in all that follows.
   // A `$$` at the start of a line can end a formula in the words above it or open a block, so the better one counts.
   // A `$$` inside a block's formula has no partner either, and a block that starts with an empty line is half as unlikely.
-  // A line of words in a formula counts as one more.
+  // A line of words in a formula counts as one more, but not after a sign that no other one ends: `lost` is then the
+  // count, and `closed` when one does.
   // `outside`: the rows that leave out the marks of the item or quote they are in, which no block in there can reach.
   // `signsOnly`: count nothing but the signs.
   function signsLeft(rows, outside, signsOnly) {
     var words = signsOnly ? function () { return 0; } : wordy, empty = signsOnly ? 0 : 0.5;
-    var count = rows.length, left = { words: [], open: [], block: [] }, html = [];
+    var count = rows.length, left = { words: [], open: [], block: [] }, html = [], closed = Infinity, lost = 1;
     left.words[count] = html[count] = 0;
     left.open[count] = 1;
     left.block[count] = Infinity;
@@ -1762,6 +1763,7 @@
       // What is a formula on this line, reached in words and reached in a formula.
       var inWords = known ? words(pieces.filter(function (piece, at) { return at % 2; })) : 0;
       var inFormula = known ? words(pieces.filter(function (piece, at) { return at % 2 === 0; })) : 0;
+      var goesOn = known ? words(pieces.slice(-1)) : 0;
       left.block[i] = outside[i] ? Infinity : signs + words([row.replace(/\$\$/g, " ")]) + (/\$\$[ \t]*$/.test(row) ? left.words[after] - 1 : left.block[after]);
       var opened = left.block[after] + (/^\$\$[ \t]*$/.test(text) && !/[^\s>]/.test(rows[after] || "") ? empty : 0);
       html[i] = bare ? html[after] : left.words[after];
@@ -1770,11 +1772,19 @@
         while (after < count && !ends.test(rows[after])) { after++; }
         left.words[i] = after < count ? left.words[after + 1] : Infinity;
       } else {
-        left.words[i] = tag ? html[after] : !odd ? inWords + left.words[after] : /^\$\$/.test(text) ? opened : inWords + left.open[after];
+        left.words[i] = tag ? html[after] : !odd ? inWords + left.words[after] : /^\$\$/.test(text) ? opened : inWords + Math.min(closed, lost - goesOn);
       }
-      left.open[i] = fence || tag || !bare || startsABlock(bare, rows[after]) ? 1 + left.words[i] :
-        odd ? Math.min(inFormula + left.words[after], /^\$\$/.test(text) ? 1 + opened : Infinity) :
-        Math.min(inFormula + left.open[after], WHOLE_BLOCK.test(text) ? 1 + left.words[after] : Infinity);
+      if (fence || tag || !bare || startsABlock(bare, rows[after])) {
+        closed = Infinity;
+        lost = 1 + left.words[i];
+      } else if (odd) {
+        closed = inFormula + left.words[after];
+        lost = /^\$\$/.test(text) ? 1 + opened : Infinity;
+      } else {
+        closed += inFormula;
+        lost = Math.min(inFormula - goesOn + lost, WHOLE_BLOCK.test(text) ? 1 + left.words[after] : Infinity);
+      }
+      left.open[i] = Math.min(closed, lost);
     }
     return left;
   }
@@ -1792,7 +1802,8 @@
   function opensBlock(rows, at, left, formula, signs) {
     var line = rows[at], after = at + 1, whole = WHOLE_BLOCK.test(line);
     var block = 1 + (whole ? left.words : left.block)[after], odd = signsIn(line) % 2;
-    var words = (odd ? left.words : left.open)[after] + wordy(formula.split("\n"));
+    // A sign that ends its line starts a formula more likely than one with words right after it.
+    var words = (odd ? left.words : left.open)[after] + wordy(formula.split("\n")) * (/^[ \t]*\n/.test(formula) ? 0.5 : 1);
     // What the words look like only decides between two readings that leave as many signs without a partner.
     if (1 + (whole ? signs.words : signs.block)[after] > (odd ? signs.words : signs.open)[after]) { return false; }
     if (!whole && line.indexOf("$$", 2) >= 0) { return false; }
