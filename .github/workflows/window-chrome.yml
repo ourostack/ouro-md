@@ -71,12 +71,17 @@ jobs:
         run: |
           xcodebuild -version
           sw_vers
-          echo "id=${ImageVersion:-$GITHUB_RUN_ID}-$(xcodebuild -version | awk '/Build version/ { print $3 }')" >> "$GITHUB_OUTPUT"
+          xcode="$(xcodebuild -version | awk '/Build version/ { print $3 }')"
+          if [[ -n "${ImageVersion:-}" && -n "$xcode" ]]; then
+            echo "id=$ImageVersion-$xcode" >> "$GITHUB_OUTPUT"
+          fi
       # The three controls below render old releases, which never change, to prove this test still tells their faults
       # apart. Their answer can change only with what this key names, so a pass is remembered under it and each control
-      # runs again as soon as any of it changes. A lost or unread cache runs them too.
+      # runs again as soon as any of it changes. A lost or unread cache, or a Mac that doesn't say what it is, runs them too.
       - name: See whether this test already told the old headers apart on this Mac image
         id: controls
+        if: steps.toolchain.outputs.id != ''
+        continue-on-error: true
         uses: actions/cache/restore@v5
         with:
           path: .ci/controls-passed
@@ -99,7 +104,7 @@ jobs:
         if: steps.controls.outputs.cache-hit != 'true'
         uses: actions/checkout@v5
         with:
-          ref: v0.9.95
+          ref: 0828be8e93a439451e231faaab5a30e16b48eaeb # v0.9.95
           path: .ci/header-baseline
       - name: Render the same document in the released flat layout
         if: steps.controls.outputs.cache-hit != 'true'
@@ -120,7 +125,7 @@ jobs:
         if: steps.controls.outputs.cache-hit != 'true'
         uses: actions/checkout@v5
         with:
-          ref: v0.9.104
+          ref: b91b7eafd5a4163aab0537b491c09770d9457097 # v0.9.104
           path: .ci/header-echo
       - name: Prove the old reflected header remains distinguishable from quiet chrome
         if: steps.controls.outputs.cache-hit != 'true'
@@ -142,7 +147,7 @@ jobs:
         if: steps.controls.outputs.cache-hit != 'true'
         uses: actions/checkout@v5
         with:
-          ref: v0.9.105
+          ref: f021c881dde0b92e5401482b3170811b62bd4794 # v0.9.105
           path: .ci/header-opaque
       - name: Prove the opaque header is distinguishable from real translucency
         if: steps.controls.outputs.cache-hit != 'true'
@@ -160,13 +165,17 @@ jobs:
           export OURO_PROOF_RUNNER="$PWD/scripts/run-hosted-native-proof.sh"
           cd .ci/header-opaque
           "$OURO_PROOF_RUNNER" header
-      - name: Note that all three controls passed
+      # A test that skipped itself also exits 0, but writes no measurements.
+      - name: Note that all three controls ran and passed
         if: steps.controls.outputs.cache-hit != 'true'
         run: |
-          mkdir -p .ci
+          for control in flat-v0.9.95 echo-v0.9.104 opaque-v0.9.105; do
+            test -s ".build/header-rendering/$control/measurements.json" || { echo "::error::$control exited 0 without measuring anything"; exit 1; }
+          done
           echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > .ci/controls-passed
       - name: Remember it for the next run
-        if: steps.controls.outputs.cache-hit != 'true'
+        if: steps.controls.outputs.cache-hit != 'true' && steps.controls.outputs.cache-primary-key != ''
+        continue-on-error: true
         uses: actions/cache/save@v5
         with:
           path: .ci/controls-passed
