@@ -78,9 +78,15 @@ Apple-side assets needed before the first upload:
 Nobody uploads or submits by hand. When a change with a new version merges:
 
 1. **Release** publishes the direct download and tags the commit `v<version>`.
-2. **App Store upload** builds and uploads the same version, once CI has passed on that commit.
+2. **App Store upload** builds and uploads the same version, once CI has passed on that commit, however long that takes.
 3. **App Store** sends it to App Review, hourly and after each upload, and it goes live on approval. A version
    already with App Review keeps its place, and the newest one goes after it is live.
+
+If a version doesn't get there, whatever the reason, an issue here says why, and it closes once that version or a newer one is
+uploaded. The hourly run opens it, or after 90 minutes for an upload that is still waiting for a machine. A version whose CI
+failed is uploaded by itself once CI passes on its commit. An upload that was started and failed isn't tried again by itself,
+because its machine is billed: run **App Store upload** on main with `upload=true`. The **App Store upload** status on the
+version's commit links the run that uploaded it.
 
 A rejection, or anything else Apple refuses, opens an `app-review` issue here that says what to do. How it works:
 [the kit's manual](https://github.com/ourostack/apple-distribution-kit/blob/main/docs/manual.md#every-green-build-reaches-the-app-store).
@@ -88,8 +94,8 @@ A rejection, or anything else Apple refuses, opens an `app-review` issue here th
 **What's New** comes from `version.whatsNew` in `distribution/app-store/listing.json` when `versionString` beside it is
 the version being sent, and otherwise reads "Fixes and improvements." Screenshots and the rest of the listing carry over from the last version.
 
-**To retry a failed upload,** run Actions → **App Store upload** on `main` with `upload` ticked. Without it, the run only
-validates. Apple refuses the same version twice.
+**To retry a failed upload,** run Actions → **App Store upload** on `main` with `upload` ticked. It takes the newest
+version that is published and passed CI. Without it, the run only validates. Apple refuses the same version twice.
 
 **App Store upload** reads these repository secrets:
 
