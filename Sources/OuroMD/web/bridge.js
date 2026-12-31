@@ -3639,8 +3639,11 @@
       var starts = line.search(/\S/);
       parts.forEach(function (part) {
         // Inside a list item, Lute takes a number like this for the list's own and leaves it out.
-        var item = part.text.parentElement.closest("li"), number = item && /^[\s\p{P}\p{S}]*(\d+)(?=\.\s)/u.exec(part.text.data);
-        if (number && (part.from > starts || !item.matches("ol > li") || +number[1] !== placeInList(item))) { places.add(part.from + number[0].length); }
+        var item = part.text.parentElement.closest("li"), number = item && /^[\s\p{P}\p{S}]*(\d+)(?=\.)/u.exec(part.text.data);
+        if (number && /\s/.test(line[part.from + number[0].length + 1] || "") && (part.from > starts || !item.matches("ol > li") || +number[1] !== placeInList(item))) { places.add(part.from + number[0].length); }
+        // A bold dash is one of the words. Beside a letter it loses its bold, and would then start a list.
+        var dash = part.text.parentElement.closest(PASTED_MARKS) && /^\s*(?=[-+](?:\s|$))/.exec(part.text.data);
+        if (dash && /(?:^|\n)\s*$/.test(line.slice(0, part.from))) { places.add(part.from + dash[0].length); }
         part.text.data = part.text.data.replace(/[^]/g, function (sign, at) { return (places.has(part.from + at) ? PASTED_SLASH : "") + sign; });
       });
       line = "";
@@ -3823,15 +3826,36 @@
   // Lute reads some mixes of bold and italic inside a word as other ones, or shows their stars. So check each line that
   // has marks. One it reads wrong loses its italics, or every mark if that isn't enough. Returns how many lines did.
   function checkPastedLines(body, beside, alone) {
-    var seen = new Set(), wrong = 0;
-    // Asking Lute about every line of a long page takes seconds, and once is enough if it reads them all right.
-    if (alone) {
-      var wanted = lookedWords(body), shown = shownWords(vditor.vditor.lute.HTML2Md(body.innerHTML).replace(/\u200b/g, ""));
-      if (wanted.every(function (part, at) { return part === shown[at]; })) { return 0; }
-    }
+    var seen = new Set(), wrong = 0, doubted = null;
     var apart = function (node) { return !node || (node.nodeType === 1 && (node.matches(PASTED_BLOCKS) || !!node.querySelector(PASTED_BLOCKS))); };
+    // Asking Lute about every line of a long page takes seconds. So ask about all of it, then about each half of what it
+    // doesn't read right.
+    var unitsOf = function (holder) {
+      var units = [], loose = null;
+      holder.childNodes.forEach(function (node) {
+        if (apart(node)) { units.push([node]); loose = null; return; }
+        if (!loose) { units.push(loose = []); }
+        loose.push(node);
+      });
+      return units;
+    };
+    var ask = function (units) {
+      var page = document.createElement("div"), node = units.length && units[0][0];
+      units.forEach(function (unit) { unit.forEach(function (part) { page.append(part.cloneNode(true)); }); });
+      if (!page.querySelector(PASTED_MARKS)) { return; }
+      var wanted = lookedWords(page), shown = shownWords(vditor.vditor.lute.HTML2Md(page.innerHTML).replace(/\u200b/g, ""));
+      if (wanted.every(function (part, at) { return part === shown[at]; })) { return; }
+      if (units.length > 1) {
+        ask(units.slice(0, units.length >> 1));
+        ask(units.slice(units.length >> 1));
+      } else if (apart(node) && node.matches("article,div,main,section")) {
+        ask(unitsOf(node));
+      } else { units[0].forEach(function (part) { doubted.push(part); }); }
+    };
+    if (alone) { doubted = []; ask(unitsOf(body)); }
     pastedMarks(body).forEach(function (element) {
       var first = element, line = [];
+      if (doubted && !doubted.some(function (part) { return part.contains(element); })) { return; }
       if (!body.contains(element) || element.closest("pre") || apart(element)) { return; }
       while (!first.parentNode.matches("body," + PASTED_BLOCKS)) { first = first.parentNode; }
       if (seen.has(first)) { return; }
