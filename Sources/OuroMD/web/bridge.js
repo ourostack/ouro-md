@@ -3638,8 +3638,10 @@
       }
       // Inside a list item, Lute takes a number at the start of any words for the list's own and leaves it out.
       var item = parts.length && parts[0].text.parentElement.closest("li"), starts = line.search(/\S/);
-      var number = item && /^[\s\p{P}\p{S}]*(\d+)(?=\.\s)/u.exec(line);
-      if (number && !(item.matches("ol > li") && +number[1] === placeInList(item))) { places.add(number[0].length); }
+      var number = null;
+      for (number of item ? line.matchAll(/^[\s\p{P}\p{S}\u0001]*(\d+)(?=\.\s)/gmu) : []) {
+        if (number.index || !item.matches("ol > li") || +number[1] !== placeInList(item)) { places.add(number.index + number[0].length); }
+      }
       parts.forEach(function (part) {
         number = item && part.from > starts && /^[\s\p{P}\p{S}]*\d+(?=\.)/u.exec(part.text.data);
         if (number && /\s/.test(line[part.from + number[0].length + 1] || "")) { places.add(part.from + number[0].length); }
@@ -3830,13 +3832,18 @@
   function checkPastedLines(body, beside, alone) {
     var seen = new Set(), wrong = 0, doubted = null;
     var apart = function (node) { return !node || (node.nodeType === 1 && (node.matches(PASTED_BLOCKS) || !!node.querySelector(PASTED_BLOCKS))); };
-    // Whether Lute shows other words, or other looks, than these. A typed list's sign becomes a list, so it isn't one of
-    // the words.
+    // Whether Lute shows other words, or other looks, than these. A typed list's sign becomes a list at the start of a
+    // line, so that is left out.
     var misread = function (page, before, after) {
       page = page.cloneNode(true);
       (page.nodeName === "P" ? [page] : page.querySelectorAll("p")).forEach(function (line) {
-        var text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT).nextNode();
-        if (text) { text.data = text.data.replace(/^\s*(?:[-+]|\d{1,9}[.)])\s+/, ""); }
+        var sign = /^\s*(?:[-+]|\d{1,9}[.)])\s+/.exec(line.textContent), left = sign && !before ? sign[0].length : 0;
+        var texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT), text;
+        while (left && (text = texts.nextNode()) && !text.parentElement.closest(PASTED_MARKS)) {
+          var part = Math.min(left, text.length);
+          text.deleteData(0, part);
+          left -= part;
+        }
       });
       var wanted = lookedWords(page), html = page.nodeName === "P" ? page.outerHTML : page.innerHTML;
       wanted[0] = before + wanted[0] + after;
@@ -3865,6 +3872,8 @@
         line.append.apply(line, copies);
         if (line !== page) { page.append(line); }
       });
+      // Code has no marks to check, and Lute shows it another way.
+      page.querySelectorAll("pre").forEach(function (code) { code.remove(); });
       if (!page.querySelector(PASTED_MARKS) || !misread(page, "", "")) { return; }
       if (units.length > 1) {
         ask(units.slice(0, units.length >> 1));
@@ -3938,6 +3947,7 @@
       changed = changed || !!(comment.previousSibling && comment.nextSibling);
       comment.remove();
     });
+    body.normalize();
     var was = body.innerHTML;
     body.querySelectorAll("img").forEach(function (img) {
       if (/^blob:/.test(img.getAttribute("src")) || (img.alt && /\/Emoji$/.test(img.getAttribute("itemtype"))) ||
