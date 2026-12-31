@@ -478,7 +478,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     /// ourostack/ouro-md#514
     func testASpaceBesideAnythingInlineInATableCellIsSaved() async throws {
-        for cell in ["k <b>y</b>", "k <i>y</i> z", "H <sub>2</sub> O", "k **y** z", "k `y` z", "k [y](https://e.com) z", "k $y$ z", "k $$y$$ z", #"k \* y"#, "k ~~y~~ z", "k\u{a0} <b>y</b>",
+        for cell in ["k <b>y</b>", "k <i>y</i> z", "H <sub>2</sub> O", "k **y** z", "k `y` z", "k [y](https://e.com) z", "k $y$ z", "k $$y$$ z", #"k \* y"#, "k ~~y~~ z", "k\u{a0} <b>y</b>", "20\u{202f}<em>kg</em>", "k\u{3000}**y**",
                      "k [y](u \"t\") z", "k ![y](u \"t\") z", "k %EF%B7%95 [y](https://e.com/%EF%B7%95z) z",
                      #"literal ](u "a <b>y</b>")"#, #"k [y](u "t *q") <b>z</b>"#] {
             let elsewhere = try await paste("x", in: inCell(cell), at: "First", after: 5)
@@ -569,7 +569,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(edited, "Firstx" + text.dropFirst(5))
         let title = try await paste("x", in: "First\n\n[x](u \"a &#xFDD5; b\")", at: "First", after: 5)
         XCTAssertTrue(title.contains(held) || title.contains("&#xFDD5;"), title)
-        for own in ["`&#xFDD5;`", "[x](u \"a &#xFDD5; b\")", "[x](u \"a &#64981B b\")", held] {
+        for own in ["`&#xFDD5;`", "[x](u \"a &#xFDD5; b\")", "[x](u \"a &#64981B b\")", held, "`\(String(String.UnicodeScalarView((0xFDD5...0xFDDF as ClosedRange<UInt32>).compactMap(UnicodeScalar.init))))`"] {
             let text = own + "\n\n" + inCell(#"_b_\| <b>c</b>"#), seen = try await shown(text)
             XCTAssertEqual(seen["html"], "<em>b</em>| <b>c</b>", own)
             let edited = try await paste("x", in: text, at: "First", after: 5)
@@ -599,9 +599,10 @@ final class PasteTableAndFormattingTests: XCTestCase {
             _ = try await paste(text, html: html, in: inCell(#"a \| z"#), at: "| z")
             try await assertSavedCell(shows: words + code)
         }
-        for (spaces, html) in [(" ", nil), (" ", #"<span> C:\</span>"#), ("    ", #"<span>    C:\</span>"#)] as [(String, String?)] {
-            _ = try await paste(spaces + #"C:\"#, html: html, in: inCell(#"a\| z"#), at: "| z")
-            try await assertSavedCell(shows: #"a C:\| z"#)
+        for (count, kept, rich) in [(1, 1, false), (1, 1, true), (2, 2, true), (3, 3, true), (4, 3, true)] {
+            let text = String(repeating: " ", count: count) + #"C:\"#
+            _ = try await paste(text, html: rich ? "<span>\(text)</span>" : nil, in: inCell(#"a\| z"#), at: "| z")
+            try await assertSavedCell(shows: "a" + String(repeating: " ", count: kept) + #"C:\| z"#)
         }
     }
 

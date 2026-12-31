@@ -1995,15 +1995,15 @@
 
   // A letter for a mark that the text doesn't have, as it is or by its number.
   function freeLetter(text) {
-    return Array.from("\ufdd5\ufdd6\ufdd7\ufdd8\ufdd9\ufdda\ufddb\ufddc\ufddd\ufdde\ufddf").find(function (letter) {
-      var code = letter.charCodeAt(0);
-      return text.indexOf(letter) < 0 && !new RegExp("#(?:x0*" + code.toString(16) + "|0*" + code + ")", "i").test(text);
-    }) || "\ufdd5";
+    for (var code = 0xfdd5; code !== 0xf8ff; code = code === 0xfddf ? 0xe000 : code + 1) {
+      var letter = String.fromCharCode(code);
+      if (text.indexOf(letter) < 0 && !new RegExp("#(?:x0*" + code.toString(16) + "|0*" + code + ")", "i").test(text)) { return letter; }
+    }
   }
 
   // Markdown doesn't take the letter in a bar's place for a sign, which formatting right beside the bar needs.
   var BAR_SIGN = "\u203b" + CELL_BAR + "\u203b";
-  var SPACE_THEN_MARKUP = /([^ \t\n\r|] *(?: |\u00a0|&nbsp;))(?=[*_~`\[<$\\&!:\x11\x12\ufdd4])/g;
+  var SPACE_THEN_MARKUP = /([^ \t\n\r|] *(?:[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;))(?=[*_~`\[<$\\&!:\x11\x12\ufdd4])/g;
 
   function holdCellSpaces(text, mark) {
     return text.replace(/^.*\|.*$/gm, function (line) {
@@ -2028,7 +2028,7 @@
       var behind = /^(?:<wbr>)?<(?!\/|wbr>|span class="vditor-ir__marker vditor-ir__marker--title")/.test(html.slice(at + part.length, at + part.length + 70));
       words = words || /\S/.test(part);
       part = part.replace(SPACE_THEN_MARKUP, "$1" + mark + AFTER_SPACE);
-      return behind && words ? part.replace(/(?: |\u00a0|&nbsp;)$/, "$&" + mark + BEFORE_TAG) : part;
+      return behind && words ? part.replace(/(?:[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)$/, "$&" + mark + BEFORE_TAG) : part;
     });
   }
 
