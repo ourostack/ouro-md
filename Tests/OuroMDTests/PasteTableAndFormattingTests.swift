@@ -267,10 +267,6 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let html = "<pre><code>one\ntwo</code></pre>"
         model.bridge?.setMarkdown(row + "\n")
         try await Task.sleep(for: .milliseconds(300))
-        _ = try await web.evaluateJavaScript("""
-        const editor = window.__ouroEditor.vditor;
-        editor.undo.clearStack(editor); editor.undo.addToUndoStack(editor); 1
-        """)
         let crossed = try await paste("one\ntwo", html: html, in: row, at: "Green", after: 2,
                                       through: "paint", endAfter: 2, replacingDocument: false)
         let tableEnd = try XCTUnwrap(crossed.range(of: "| Swift"))
@@ -286,6 +282,12 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(inside), ["Boat", "Colour", "Swift", "`Grone twon` paint"])
         let cursor = try await paste("one\ntwo", html: html, in: row, at: "Green", after: 2)
         XCTAssertEqual(cells(cursor), ["Boat", "Colour", "Swift", "`Grone twoeen` paint"])
+        let literal = "<img src=x onerror=alert(1)>\n```\nnext"
+        let escaped = try await paste(literal, html: html, in: row, at: "Green", after: 2,
+                                      through: "paint", endAfter: 2)
+        XCTAssertTrue(escaped.contains("````\n\(literal)\n````"), escaped)
+        let images = try await web.evaluateJavaScript("document.querySelectorAll('.vditor-ir .vditor-reset img').length") as? Int
+        XCTAssertEqual(images, 0)
     }
 
     /// ourostack/ouro-md#418

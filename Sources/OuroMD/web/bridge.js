@@ -3524,24 +3524,34 @@
     var code = codeAt(range), codeMark = !source && node.closest(".vditor-ir__node[data-type='code']");
     if (!code && codeMark) { code = codeMark.querySelector("code"); }
     var inCode = !source && !!code && line.contains(code) && code.parentElement.contains(range.endContainer);
-    if (code && !inCode && /^(TD|TH)$/.test(line.tagName) && copiedAsCode(html) &&
+    if (codeMark && code && code.parentElement === codeMark && !inCode && /^(TD|TH)$/.test(line.tagName) && copiedAsCode(html) &&
         pastedBlocks(text, html).some(function (block) { return block.tagName === "PRE"; })) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      var wrapper = code.parentElement, closing = code.nextElementSibling;
-      var marker = closing && closing.cloneNode(true), table = line.closest("table");
-      vditor.vditor.undo.recordFirstPosition(vditor.vditor, { key: "Enter" });
-      range.deleteContents();
-      if (!wrapper.contains(code) || !code.textContent) { wrapper.remove(); }
-      else if (marker && !wrapper.contains(closing)) { wrapper.append(marker); }
       var runs = text.match(/`+/g) || [], fence = "`".repeat(Math.max(3, runs.reduce(function (n, run) {
         return Math.max(n, run.length + 1);
       }, 3)));
       var block = document.createElement("template");
-      block.innerHTML = vditor.vditor.lute.Md2VditorIRDOM(fence + "\n" + text.replace(/\r\n?/g, "\n").replace(/\n$/, "") + "\n" + fence);
-      var inserted = block.content.firstElementChild, content = inserted.querySelector("pre code").firstChild;
+      block.innerHTML = vditor.vditor.lute.Md2VditorIRDOM("```\ncode\n```");
+      var inserted = block.content.firstElementChild, content = inserted.querySelector("pre code");
+      content.textContent = text.replace(/\r\n?/g, "\n").replace(/\n$/, "") + "\n";
+      inserted.querySelector(".vditor-ir__preview code").textContent = content.textContent;
+      inserted.querySelector("[data-type='code-block-open-marker']").textContent = fence;
+      inserted.querySelector("[data-type='code-block-close-marker']").textContent = fence;
+      var inner = vditor.vditor, pending = inner.ir.processTimeoutId;
+      if (pending) { clearTimeout(pending); inner.ir.processTimeoutId = 0; }
+      inner.undo.addToUndoStack(inner);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      var wrapper = codeMark, opening = code.previousElementSibling, closing = code.nextElementSibling;
+      var firstMarker = opening && opening.cloneNode(true), lastMarker = closing && closing.cloneNode(true);
+      var table = line.closest("table");
+      range.deleteContents();
+      if (!wrapper.contains(code) || !code.textContent) { wrapper.remove(); }
+      else {
+        if (firstMarker && (!wrapper.contains(opening) || !opening.textContent)) { if (opening.isConnected) { opening.remove(); } wrapper.prepend(firstMarker); }
+        if (lastMarker && !wrapper.contains(closing)) { wrapper.append(lastMarker); }
+      }
       table.after(inserted);
-      sel.collapse(content, Math.max(0, content.length - 1));
+      sel.collapse(content.firstChild, content.firstChild.length - 1);
       vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
       return;
     }
