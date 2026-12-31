@@ -3387,6 +3387,31 @@
       });
       docs.replaceWith.apply(docs, docs.childNodes);
     }
+    var styled = false;
+    if (!docs && !copiedAsCode(dt.getData("text/html"))) {
+      [["b", "fontWeight", /^(bold|[6-9]\d\d)$/i, "b,strong,h1,h2,h3,h4,h5,h6"],
+       ["i", "fontStyle", /^(italic|oblique)$/i, "i,em"]].forEach(function (style) {
+        function marked(element) {
+          if (!style[2].test(element.style[style[1]]) || element.closest(style[3] + ",pre,code") ||
+              element.querySelector("p,div,li,h1,h2,h3,h4,h5,h6,table,ul,ol,pre,blockquote")) { return false; }
+          for (var parent = element.parentElement; parent; parent = parent.parentElement) {
+            if (parent.style[style[1]]) { return !style[2].test(parent.style[style[1]]); }
+          }
+          return true;
+        }
+        body.querySelectorAll("span[style],font[style],a[style],b[style],strong[style],i[style],em[style],s[style],del[style],strike[style],small[style],sub[style],sup[style]").forEach(function (element) {
+          if (!element.parentNode || !marked(element)) { return; }
+          var mark = document.createElement(style[0]);
+          element.before(mark);
+          while (element && /^(SPAN|FONT|A|B|STRONG|I|EM|S|DEL|STRIKE|SMALL|SUB|SUP)$/.test(element.tagName) && marked(element)) {
+            mark.append(element);
+            element = mark.nextSibling;
+          }
+          if (!mark.textContent.trim()) { mark.replaceWith.apply(mark, mark.childNodes); }
+          else { styled = true; }
+        });
+      });
+    }
     Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
       if (element.querySelector("table")) { return; }
       function edge(node, side) {
@@ -3417,7 +3442,7 @@
         /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
     });
     var titled = body.querySelectorAll("span[title]");
-    if (!pictures.length && !titled.length && !spaced && !docs) { return; }
+    if (!pictures.length && !titled.length && !spaced && !docs && !styled) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });
@@ -3496,7 +3521,30 @@
     var line = node && node.closest(source ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");
     // The editor itself is a <pre>, so only a code block inside the line counts, such as one in a list.
     if (!line || !line.contains(range.endContainer) || (!source && line.contains(node.closest("pre")))) { return; }
-    var code = codeAt(range), inCode = !source && !!code && line.contains(code);
+    var code = codeAt(range), codeMark = !source && node.closest(".vditor-ir__node[data-type='code']");
+    if (!code && codeMark) { code = codeMark.querySelector("code"); }
+    var inCode = !source && !!code && line.contains(code) && code.parentElement.contains(range.endContainer);
+    if (code && !inCode && /^(TD|TH)$/.test(line.tagName) && copiedAsCode(html) &&
+        pastedBlocks(text, html).some(function (block) { return block.tagName === "PRE"; })) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      var wrapper = code.parentElement, closing = code.nextElementSibling;
+      var marker = closing && closing.cloneNode(true), table = line.closest("table");
+      vditor.vditor.undo.recordFirstPosition(vditor.vditor, { key: "Enter" });
+      range.deleteContents();
+      if (!wrapper.contains(code) || !code.textContent) { wrapper.remove(); }
+      else if (marker && !wrapper.contains(closing)) { wrapper.append(marker); }
+      var runs = text.match(/`+/g) || [], fence = "`".repeat(Math.max(3, runs.reduce(function (n, run) {
+        return Math.max(n, run.length + 1);
+      }, 3)));
+      var block = document.createElement("template");
+      block.innerHTML = vditor.vditor.lute.Md2VditorIRDOM(fence + "\n" + text.replace(/\r\n?/g, "\n").replace(/\n$/, "") + "\n" + fence);
+      var inserted = block.content.firstElementChild, content = inserted.querySelector("pre code").firstChild;
+      table.after(inserted);
+      sel.collapse(content, Math.max(0, content.length - 1));
+      vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
+      return;
+    }
     if (inCode || /^ +$/.test(text)) {
       e.preventDefault();
       e.stopImmediatePropagation();

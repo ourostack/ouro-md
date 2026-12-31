@@ -265,12 +265,27 @@ final class PasteTableAndFormattingTests: XCTestCase {
     func testCodePastedAcrossInlineCodeAndWordsGoesBelowTheTable() async throws {
         let row = table.replacingOccurrences(of: "Green", with: "`Green` paint")
         let html = "<pre><code>one\ntwo</code></pre>"
+        model.bridge?.setMarkdown(row + "\n")
+        try await Task.sleep(for: .milliseconds(300))
+        _ = try await web.evaluateJavaScript("""
+        const editor = window.__ouroEditor.vditor;
+        editor.undo.clearStack(editor); editor.undo.addToUndoStack(editor); 1
+        """)
         let crossed = try await paste("one\ntwo", html: html, in: row, at: "Green", after: 2,
-                                      through: "paint", endAfter: 2)
-        XCTAssertTrue(crossed.contains("```\none\ntwo\n```"), crossed)
-        XCTAssertTrue(crossed.range(of: "```")!.lowerBound > crossed.range(of: "| Swift")!.lowerBound, crossed)
+                                      through: "paint", endAfter: 2, replacingDocument: false)
+        let tableEnd = try XCTUnwrap(crossed.range(of: "| Swift"))
+        let block = try XCTUnwrap(crossed.range(of: "```\none\ntwo\n```"))
+        XCTAssertGreaterThan(block.lowerBound, tableEnd.lowerBound, crossed)
+        XCTAssertEqual(cells(crossed), ["Boat", "Colour", "Swift", "`Gr`int", "```", "one", "two", "```"])
+        try await Task.sleep(for: .seconds(1))
+        _ = try await web.evaluateJavaScript("window.ouro.undo(); 1")
+        try await Task.sleep(for: .milliseconds(300))
+        let undone = try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+        XCTAssertEqual(cells(undone), ["Boat", "Colour", "Swift", "`Green` paint"])
         let inside = try await paste("one\ntwo", html: html, in: row, at: "Green", after: 2, selecting: 2)
         XCTAssertEqual(cells(inside), ["Boat", "Colour", "Swift", "`Grone twon` paint"])
+        let cursor = try await paste("one\ntwo", html: html, in: row, at: "Green", after: 2)
+        XCTAssertEqual(cells(cursor), ["Boat", "Colour", "Swift", "`Grone twoeen` paint"])
     }
 
     /// ourostack/ouro-md#418
@@ -359,6 +374,15 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(page, "First.**Note:** *words*")
         let cell = try await paste("Note: words", html: html, in: table, at: "Green")
         XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**Note:** *words*Green"])
+        let adjacent = "<p><span style=\"font-weight:bold\">No</span><span style=\"font-weight:700\">te:</span> text</p>"
+        let joined = try await paste("Note: text", html: adjacent, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(joined, "First.**Note:** text")
+        let combined = try await paste("Note: text", html: "<p><em style=\"font-weight:bold\">Note:</em> text</p>",
+                                       in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(combined, "First.***Note:*** text")
+        let inherited = "<p style=\"font-weight:bold\"><span style=\"font-weight:700\">one</span> two</p>"
+        let baseline = try await paste("one two", html: inherited, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(baseline, "First.one two")
         let uniform = "<div style=\"font-weight:bold\"><p>one</p><p>two</p></div><h2 style=\"font-weight:700\">Title</h2>"
         let blocks = try await paste("one\ntwo\nTitle", html: uniform, in: "First.", at: "First.", after: 6)
         XCTAssertFalse(blocks.contains("**"), blocks)
@@ -389,6 +413,10 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let code = try await paste("let x = 1\nlet y = 2", html: "<html><body>\n<p class=\"p1\"><b>let </b>x = 1</p>\n<p class=\"p1\"><b>let </b>y = 2</p></body></html>",
                                    in: "Thefirst line.", at: "first")
         XCTAssertTrue(code.contains("```\nlet x = 1\nlet y = 2\n```"), code)
+        let styled = "<pre><code><span style=\"font-style:italic\">// note</span>\nnext</code></pre>"
+        let pasted = try await paste("// note\nnext", html: styled, in: "First.", at: "First.", after: 6)
+        XCTAssertTrue(pasted.contains("```\n// note\nnext\n```"), pasted)
+        XCTAssertFalse(pasted.contains("*// note*"), pasted)
     }
 
     /// This used to expect the split row that ourostack/ouro-md#359 reports.
