@@ -154,6 +154,80 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(copied), ["Boat", "Colour", "Swift", "one<br />twoGreen"], "copied from a web page, with a line end after it")
     }
 
+    /// ourostack/ouro-md#491
+    func testMultilineBarsKeepTheirSpacesInATableCell() async throws {
+        for (text, cell) in [
+            ("p | q\nr | s", #"p \| q<br />r \| sGreen"#),
+            ("a | b | c\n|start\nend|", #"a \| b \| c<br />\|start<br />end\|Green"#)
+        ] {
+            let pasted = try await paste(text, in: table, at: "Green")
+            XCTAssertTrue(pasted.contains("| Swift | \(cell) |"), pasted)
+        }
+        // Nothing redraws the cell after a bar at its end, so the page shows what was pasted.
+        let last = try await paste("| q\nr |", in: table, at: "Green", after: 5)
+        XCTAssertTrue(last.contains(#"| Swift | Green\| q<br />r \| |"#), last)
+        let shown = try await web.evaluateJavaScript("document.querySelector('.vditor-ir .vditor-reset td:last-child').textContent") as? String
+        XCTAssertEqual(shown, "Green| q<br />r |")
+    }
+
+    func testABackslashPastedInFrontOfABarStaysInTheCell() async throws {
+        for (text, html, cell) in [
+            (#"foo\|bar"#, "<p>foo\\|bar</p><p>d</p>", #"Greenfoo\\\|bar<br />d"#),
+            (#"C:\\| x"#, nil, #"GreenC:\\\| x<br />d"#),
+            (#"p \| q"#, nil, #"Greenp \| q<br />d"#)
+        ] as [(String, String?, String)] {
+            let pasted = try await paste(text + "\nd", html: html, in: table, at: "Green", after: 5)
+            XCTAssertTrue(pasted.contains("| Swift | \(cell) |"), pasted)
+        }
+    }
+
+    func testABackslashAlreadyInTheCellStaysBesideAPastedBar() async throws {
+        let head = "| Boat | Colour |\n| --- | --- |\n| Swift | "
+        for (cell, target, after, text, result) in [
+            (#"C:\"#, #"C:\"#, 3, "| q\nr", #"C:\\\| q<br />r"#),
+            (#"`C:\`"#, #"C:\"#, 3, "| q\nr", #"`C:\| q r`"#),
+            (#"a \| z"#, "| z", 0, "x\nC:\\", #"a x<br />C:\\\| z"#)
+        ] {
+            let pasted = try await paste(text, in: head + cell + " |", at: target, after: after)
+            XCTAssertTrue(pasted.hasSuffix("| Swift | \(result) |"), pasted)
+        }
+    }
+
+    func testTypingABackslashInFrontOfABarKeepsTheRestOfTheCell() async throws {
+        for row in [#"| Swift | a \| z end |"#, #"| a \| z end | Swift |"#] {
+            // Pasting one letter puts the caret in front of the bar.
+            _ = try await paste("w", in: "| Boat | Hue |\n| --- | --- |\n" + row, at: "| z")
+            try await type("\\")
+            let kept = try await saved().trimmingCharacters(in: .newlines)
+            XCTAssertTrue(kept.hasSuffix(row.replacingOccurrences(of: #"\|"#, with: #"w\|"#)), kept)
+        }
+    }
+
+    func testEveryWordBesideABarIsPrintedAndCopied() async throws {
+        let opened = "| Boat | Colour |\n| --- | --- |\n| p \\| q<br />r \\| s | Green |"
+        for (text, markdown, row) in [
+            ("p | q\nr | s", table, ["Swift", "Greenp | qr | s"]),
+            ("!", opened, ["p | qr | s", "Green!"])
+        ] {
+            _ = try await paste(text, in: markdown, at: "Green", after: 5)
+            let found = try await web.callAsyncJavaScript("""
+            const printed = document.createElement('template');
+            printed.innerHTML = window.ouro.getHTML();
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            const cell = Array.from(page.querySelectorAll('td')).find(cell => cell.textContent.includes('|'));
+            getSelection().selectAllChildren(cell);
+            const data = new DataTransfer(), run = document.execCommand;
+            document.execCommand = () => page.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+            window.ouro.copyAs('markdown');
+            document.execCommand = run;
+            return { printed: Array.from(printed.content.querySelectorAll('td')).map(cell => cell.textContent), copied: data.getData('text/plain') };
+            """, contentWorld: .page) as? [String: Any]
+            let result = try XCTUnwrap(found)
+            XCTAssertEqual(result["printed"] as? [String], row)
+            XCTAssertTrue((result["copied"] as? String ?? "").hasSuffix(#"p \| q<br />r \| s"#), "\(result)")
+        }
+    }
+
     func testLeadingTabsStayInBodyAndHeaderCells() async throws {
         for (text, inserted) in [("\tone", "one"), ("\tone\n\ttwo", "one<br />two")] {
             for (target, index) in [("Green", 3), ("Colour", 1)] {
@@ -205,9 +279,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let rich = try await paste("one\n\ntwo", html: "<p><a href=\"https://e.com\">one</a></p><p><img src=\"https://e.com/a.png\" alt=\"cat\"></p><p><b>two</b></p>",
                                    in: table, at: "Green")
         XCTAssertEqual(cells(rich), ["Boat", "Colour", "Swift", "[one](https://e.com)<br />![cat](https://e.com/a.png)<br />**two**Green"])
-        // Lute drops the space in front of an escaped bar.
         let bars = try await paste("a | b\nc", in: table, at: "Swift", after: 5)
-        XCTAssertTrue(bars.contains("| Swifta\\| b<br />c | Green "), bars)
+        XCTAssertTrue(bars.contains("| Swifta \\| b<br />c | Green "), bars)
         let indented = try await paste("if x:\n    go", in: table, at: "Green")
         XCTAssertEqual(cells(indented), ["Boat", "Colour", "Swift", "if x:<br />goGreen"])
     }
