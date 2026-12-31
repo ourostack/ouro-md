@@ -378,14 +378,17 @@
   }
 
   // After undo or redo, the space in front of the caret may not be the last one typed. So each undo step keeps a note of
-  // the spaces typed where it ended.
+  // the spaces typed where it ended, and of where a paste after them began.
   function keepTypedSpacesWithUndo() {
     var undo = vditor.vditor.undo, add = undo.addToUndoStack;
-    typedSpaces = null;
+    typedSpaces = pastedAt = null;
     undo.addToUndoStack = function () {
       var before = undoStep();
       add.apply(undo, arguments);
-      if (undoStep() !== before) { undoStep().typedSpaces = typedSpaces; }
+      if (undoStep() === before) { return; }
+      undoStep().typedSpaces = typedSpaces;
+      if (before) { before.pastedAt = pastedAt; }
+      pastedAt = null;
     };
     ["undo", "redo"].forEach(function (way) {
       var step = undo[way];
@@ -3888,9 +3891,6 @@
   function caretAtChange(root, changed) {
     var text = root.textContent, at = 0, same = 0, sel = window.getSelection(), front = document.createRange();
     if (text === changed) { return; }
-    // A space can change its kind when words come behind it. That isn't where the edit was, unless nothing else changed.
-    var plain = text.replace(/\u00a0/g, " "), plainBefore = changed.replace(/\u00a0/g, " ");
-    if (plain !== plainBefore) { text = plain; changed = plainBefore; }
     while (at < text.length && text[at] === changed[at]) { at += 1; }
     while (same < text.length && text[text.length - 1 - same] === changed[changed.length - 1 - same]) { same += 1; }
     // The caret goes behind words that came back. Text that repeats what's beside it, such as a doubled letter, could
@@ -4155,7 +4155,7 @@
     if (caretCell() && /\S/.test(text)) {
       var from = sel.anchorNode, at = sel.anchorOffset, to = sel.focusNode, until = sel.focusOffset;
       if (sel.isCollapsed) {
-        if (plainSpaces) { breakableSpaces("", plainSpaces); }
+        if (plainSpaces && breakableSpaces("", plainSpaces)) { pastedAt = placeInCell(); }
       } else {
         // WebKit deletes a space along with a word that was double-clicked, but not along with letters selected one by one.
         sel.collapse(from, at);
@@ -4369,6 +4369,21 @@
     var step = undoStep();
     typedSpaces = step && step.typedSpaces || null;
     plainSpaces = typedSpaces && typedSpaces.text === tableToCaret() ? typedSpaces.count : 0;
+  }
+  // Where a paste began, when it made the spaces in front of it plain. By its text, undo looks like it changed those too.
+  var pastedAt = null;
+  function cellWords(letters) { return letters.map(function (one) { return one.letter; }).join("").replace(/\u00a0/g, " "); }
+  function placeInCell() {
+    var cell = caretCell(), letters = lettersIn(cell), caret = window.getSelection().getRangeAt(0);
+    var front = letters.filter(function (one) { return caret.comparePoint(one.node, one.at) < 0; });
+    return { cell: Array.from(editingSurface().querySelectorAll("td,th")).indexOf(cell), front: front.length, words: cellWords(letters) };
+  }
+  function caretWherePasted() {
+    var step = undoStep(), place = step && step.pastedAt, cell = place && editingSurface().querySelectorAll("td,th")[place.cell];
+    var letters = cell ? lettersIn(cell) : [], last = place && letters[place.front - 1];
+    if (!last || cellWords(letters) !== place.words) { return false; }
+    window.getSelection().collapse(last.node, last.at + 1);
+    return true;
   }
   function caretMoved(e) {
     if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) { plainSpaces = 0; }
@@ -5087,7 +5102,7 @@
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
         var root = editingSurface(), changed = root.textContent;
         vditor.vditor.undo.undo(vditor.vditor);
-        caretAtChange(root, changed);
+        if (!caretWherePasted()) { caretAtChange(root, changed); }
         recallTypedSpaces();
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
