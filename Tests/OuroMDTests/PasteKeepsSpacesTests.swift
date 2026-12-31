@@ -794,4 +794,32 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(copied, ["**loud words**", "**loud words**", "Some **loud** ", " **words** here", "Some ",
                                 "Some **loud words** here.", "loud"])
     }
+
+    /// Text from another window or app lands where it's dropped, not over the selected words, and one undo takes it back (ourostack/ouro-md#502).
+    func testADropFromElsewhereIsAPasteWhereItLands() async throws {
+        for (plain, html, wanted) in [("**Two** boats", nil, "The first line,**Two** boats then more."),
+                                      ("one two", "<b>one </b>two", "The first line,**one** two then more.")] {
+            model.bridge?.setMarkdown("The first line, then more.\n")
+            let states = try await web.callAsyncJavaScript("""
+            const pause = ms => new Promise(done => setTimeout(done, ms)), read = () => window.__ouroEditor.getValue().trimEnd();
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            for (let i = 0; i < 100 && !page.textContent.includes('then more'); i++) await pause(20);
+            await pause(900);
+            const words = document.createTreeWalker(page, NodeFilter.SHOW_TEXT).nextNode(), spot = document.createRange();
+            page.focus();
+            getSelection().setBaseAndExtent(words, 4, words, 9);
+            spot.setStart(words, 14); spot.setEnd(words, 15);
+            const box = spot.getBoundingClientRect(), data = new DataTransfer();
+            data.setData('text/plain', plain);
+            if (html) data.setData('text/html', html);
+            words.parentElement.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data,
+                                                                      clientX: box.right, clientY: box.top + box.height / 2 }));
+            await pause(1200);
+            const dropped = read();
+            window.ouro.undo();
+            return [dropped, read()];
+            """, arguments: ["plain": plain, "html": html ?? NSNull()], contentWorld: .page) as? [String]
+            XCTAssertEqual(states, [wanted, "The first line, then more."])
+        }
+    }
 }

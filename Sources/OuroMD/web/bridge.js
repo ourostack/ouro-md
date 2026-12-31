@@ -2815,19 +2815,29 @@
   function dragFromSource(e) {
     var words = window.getSelection().toString() && window.getSelection().getRangeAt(0);
     if (state.mode === "sv" && words && e.dataTransfer && vditor.vditor.sv.element.contains(words.commonAncestorContainer)) {
+      e.dataTransfer.clearData();
       e.dataTransfer.setData("text/plain", words.toString());
     }
   }
 
-  // Vditor pastes rich text from another window or app over the selection. Put the cursor where it was dropped first.
-  function aimDrop(e, dt) {
-    var side = editingSurface(), spot = document.caretRangeFromPoint(e.clientX, e.clientY);
-    if (!state.editable || dt.getData("application/editor") || !dt.getData("text/html") || !spot || !side.contains(spot.startContainer)) { return; }
-    if (state.mode === "sv") {
-      var at = sourceOffset(spot.startContainer, spot.startOffset);
+  // Text from another window or app is pasted where it was dropped. Vditor would paste it over the selection, and WebKit's own drop
+  // can't be undone. Source mode's plain text needs no reading, so dropInSource takes it.
+  function pasteDrop(e, dt) {
+    var side = editingSurface(), html = dt.getData("text/html"), text = dt.getData("text/plain"), source = state.mode === "sv";
+    var spot = document.caretRangeFromPoint(e.clientX, e.clientY);
+    if (!state.editable || dt.getData("application/editor") || !(html || (text && !source)) || !spot || !side.contains(spot.startContainer)) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var at = source && sourceOffset(spot.startContainer, spot.startOffset), carried = new DataTransfer();
+    if (html) { carried.setData("text/html", html); }
+    carried.setData("text/plain", text);
+    side.focus({ preventScroll: true });
+    if (source) {
       recordSourceEdits();
       putSourceCursor(side, at);
     } else { window.getSelection().collapse(spot.startContainer, spot.startOffset); }
+    var near = window.getSelection().focusNode;
+    (near.nodeType === 1 ? near : near.parentElement).dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: carried }));
   }
 
   // Words dragged within Source mode's text, or plain text dragged into it. WebKit would drop them as rich text, which splits the line's block and loses a line end.
@@ -3736,7 +3746,7 @@
       }
     }
     if (!dt.files || dt.files.length === 0) {
-      if (e.type === "drop") { aimDrop(e, dt); dropInSource(e, dt); }
+      if (e.type === "drop") { pasteDrop(e, dt); if (!e.defaultPrevented) { dropInSource(e, dt); } }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
