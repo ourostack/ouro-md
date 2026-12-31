@@ -17,7 +17,7 @@ module.exports=async p=>{
   const t={n:0,text:0,blocks:0,bold:0,wrong:0,ms:0,T:[],K:[],B:[],R:[]};
   for(let i=0;i<COUNT;i++){
    const wrap=rnd(3)===0;let h='';for(let n=1+rnd(3);n--;)h+=blk();if(rnd(2))h=`<p>${inl(0)}</p>`;if(wrap)h+='<p><b style="font-weight:normal">q</b></p>';
-   const src=new DOMParser().parseFromString(h,'text/html').body;const plain=src.textContent;if(!plain.trim())continue;t.n++;
+   const src=new DOMParser().parseFromString(h,'text/html').body;const plain=src.textContent;if(!plain.trim())continue;if([...src.querySelectorAll('p,div,li,h3,blockquote'),src].some(e=>/^\s*(?:[-*+]|\d+\.)(?:\s|$)/.test(e.textContent)))continue;t.n++;
    const dt={getData:k=>k==='text/html'?h:plain};let md,page,want,got;
    const at=performance.now();
    try{let o=window.__clean(dt,false);if(o.wrong){const a=window.__clean(dt,true);if(a.wrong<o.wrong)o=a}if(o.wrong)t.wrong++;

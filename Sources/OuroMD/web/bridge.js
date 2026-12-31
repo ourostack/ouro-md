@@ -3614,7 +3614,7 @@
   // are gone from the page. A list's "- " or "1. " still makes a list.
   function keepPastedSigns(body) {
     var line = "", parts = [], emoji = {};
-    var signs = [/^[^\S\n]*(?=>)/gm, /^[^\S\n]*(?=#{1,6}(?:\s|$))/gm, /^[^\S\n]*(?=<[a-z\/!?])/gim, /(?=<[a-z\/!?][^>]*>)/gi, /(?=&#?\w+;)/g,
+    var signs = [/^[^\S\n]*(?=>)/gm, /^[^\S\n]*(?=#{1,6}(?:\s|$))/gm, /^[^\S\n]*(?=<[a-z\/!?])/gim, /(?=<[a-z\/!?][^>]*>)/gi, /(?=<[^>\n]*[:\u0002][^>\n]*>)/g, /(?=&#?\w+;)/g,
       /(?=\]\()/g, /^[^\S\n]*(?=\[[^\]\n]+\]:)/gm, /(?=!\u0001)/g, /\n[^\S\n]*(?=(?:=+|-+)[^\S\n]*$)/gm];
     var end = function (heading) {
       var places = new Set();
@@ -3632,6 +3632,9 @@
         for (bracket of link[1].matchAll(/[[\]]/g)) { places.add(link.index + 1 + bracket.index); }
       }
       parts.forEach(function (part) {
+        // Inside a list item, Lute takes a number like this for a list's and leaves it out.
+        var number = part.text.parentElement.closest("li") && line.slice(0, part.from).trim() && /^[\s\p{P}\p{S}]*\d+(?=\.\s)/u.exec(part.text.data);
+        if (number) { places.add(part.from + number[0].length); }
         part.text.data = part.text.data.replace(/[^]/g, function (sign, at) { return (places.has(part.from + at) ? PASTED_SLASH : "") + sign; });
       });
       line = "";
@@ -3670,8 +3673,8 @@
       var all = Array.from(text.replace(/\u200b/g, "")), sign = all[side === "nextSibling" ? 0 : all.length - 1] || " ";
       return !/\s/.test(sign) && (!SIGN.test(sign) || (sign === "~" && side === "previousSibling"));
     };
-    // Whether what comes after the mark, or before it, counts as a letter. Lute takes a ~ for one, but a pasted ~ gets a
-    // backslash in front.
+    // Whether what comes after the mark, or before it, counts as a letter. Beside a * Lute takes a ~ for one, and beside
+    // a ~ a *. A pasted ~ gets a backslash in front.
     var meetsLetter = function (element, side) {
       var kind = markKind(element), node = element, next;
       for (;;) {
@@ -3684,11 +3687,11 @@
           return letter(beside(node, side), side);
         }
         if (node.matches(OWN)) { return false; }
-        if (markKind(node) && (kind === "s") !== (markKind(node) === "s")) { return kind !== "s"; }
+        if (markKind(node) && (kind === "s") !== (markKind(node) === "s")) { return true; }
       }
       while (next.nodeType === 1) {
         if (next.matches("br," + OWN + "," + PASTED_BLOCKS)) { return false; }
-        if (markKind(next) && (kind === "s") !== (markKind(next) === "s")) { return kind !== "s"; }
+        if (markKind(next) && (kind === "s") !== (markKind(next) === "s")) { return true; }
         next = next[side === "nextSibling" ? "firstChild" : "lastChild"];
         while (next && empty(next)) { next = next[side]; }
         if (!next) { return false; }
