@@ -1,0 +1,25 @@
+name: Probe, 531 without and with the fix
+# Throwaway, for #531. Never merged.
+on:
+  push:
+    branches: [probe/531-red-green]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.fix }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: [without, with]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - if: matrix.fix == 'without'
+        run: git checkout d9a936a -- Sources/OuroMD/web/bridge.js
+      - run: ./scripts/fetch-packages.sh
+      - run: swift test --filter MathParagraphTests 2>&1 | grep -E 'error:|Test Case|Executed|Compiling|BUILD' | cut -c1-600
+        shell: bash -o pipefail {0}
