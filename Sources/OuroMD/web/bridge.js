@@ -377,10 +377,16 @@
     };
   }
 
-  // After undo or redo, the space in front of the caret may not be the last one typed.
-  function recallTypedSpacesOnUndo() {
-    var undo = vditor.vditor.undo;
-    typedSpaces = {};
+  // After undo or redo, the space in front of the caret may not be the last one typed. So each undo step keeps a note of
+  // the spaces typed where it ended.
+  function keepTypedSpacesWithUndo() {
+    var undo = vditor.vditor.undo, add = undo.addToUndoStack;
+    typedSpaces = null;
+    undo.addToUndoStack = function () {
+      var before = undoStep();
+      add.apply(undo, arguments);
+      if (undoStep() !== before) { undoStep().typedSpaces = typedSpaces; }
+    };
     ["undo", "redo"].forEach(function (way) {
       var step = undo[way];
       undo[way] = function () {
@@ -2619,7 +2625,7 @@
         installWritingToolsGuard();
         countEditsVditorMakes();
         keepSelectionAtFirstKey();
-        recallTypedSpacesOnUndo();
+        keepTypedSpacesWithUndo();
         installPasteHighlight();
         changeMarks.update();
         postCount(state.value);
@@ -3882,6 +3888,9 @@
   function caretAtChange(root, changed) {
     var text = root.textContent, at = 0, same = 0, sel = window.getSelection(), front = document.createRange();
     if (text === changed) { return; }
+    // A space can change its kind when words come behind it. That isn't where the edit was, unless nothing else changed.
+    var plain = text.replace(/\u00a0/g, " "), plainBefore = changed.replace(/\u00a0/g, " ");
+    if (plain !== plainBefore) { text = plain; changed = plainBefore; }
     while (at < text.length && text[at] === changed[at]) { at += 1; }
     while (same < text.length && text[text.length - 1 - same] === changed[changed.length - 1 - same]) { same += 1; }
     // The caret goes behind words that came back. Text that repeats what's beside it, such as a doubled letter, could
@@ -4153,6 +4162,7 @@
         sel.setBaseAndExtent(from, at, to, until);
       }
       plainSpaces = 0;
+      typedSpaces = null;
     }
     var range = sel.getRangeAt(0);
     var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
@@ -4338,23 +4348,28 @@
     var word = /^insert(Text|FromComposition)$/.test(e.inputType) && e.data || "";
     if (plainSpaces && /^\S/.test(word) && caretCell()) { breakableSpaces(word, plainSpaces); }
     plainSpaces = word === " " ? plainSpaces + 1 : 0;
-    if (/^\s$/.test(word)) { noteTypedSpaces(); }
+    noteTypedSpaces();
   }
-  // How many spaces were typed in front of the caret, by the table's text up to there, which undo brings back as it was.
-  var typedSpaces = {};
+  // The last spaces typed in a table: how many, and the table's text up to them.
+  var typedSpaces = null;
   function tableToCaret() {
     var cell = caretCell(), sel = window.getSelection();
     if (!cell) { return ""; }
     var range = document.createRange();
     range.setStart(cell.closest("table"), 0);
     range.setEnd(sel.anchorNode, sel.anchorOffset);
-    return range.toString().replace(/\u200b/g, "");
+    var words = range.cloneContents();
+    // A formula is drawn some time after undo.
+    words.querySelectorAll(".vditor-ir__preview").forEach(function (drawn) { drawn.remove(); });
+    return words.textContent.replace(/\u200b/g, "");
   }
-  function noteTypedSpaces() {
-    var text = tableToCaret();
-    if (text) { typedSpaces["=" + text] = plainSpaces; }
+  function noteTypedSpaces() { typedSpaces = plainSpaces && caretCell() ? { count: plainSpaces, text: tableToCaret() } : null; }
+  function undoStep() { return vditor.vditor.undo[vditor.vditor.currentMode].undoStack.slice(-1)[0]; }
+  function recallTypedSpaces() {
+    var step = undoStep();
+    typedSpaces = step && step.typedSpaces || null;
+    plainSpaces = typedSpaces && typedSpaces.text === tableToCaret() ? typedSpaces.count : 0;
   }
-  function recallTypedSpaces() { plainSpaces = typedSpaces["=" + tableToCaret()] || 0; }
   function caretMoved(e) {
     if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) { plainSpaces = 0; }
   }
