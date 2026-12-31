@@ -96,6 +96,22 @@ final class TypingCountsAtOnceTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Last."))
     }
 
+    func testUnprotectedLutePreviewShowsWhyIframeSwallowsParagraphs() async throws {
+        let result = try await web.callAsyncJavaScript("""
+        const markdown = 'Top line\\n\\n<iframe src="about:blank" />\\n\\nMiddle words\\n\\nLast\\n';
+        const lute = window.Lute.New(), html = lute.Md2VditorIRDOM(markdown);
+        const page = document.createElement('template');
+        page.innerHTML = html;
+        return { generatedParagraph: html.includes('<p data-block="0">Middle words</p>'),
+                 parsedParagraph: [...page.content.children].some(node => node.tagName === 'P' && node.textContent === 'Middle words'),
+                 written: lute.VditorIRDOM2Md(page.innerHTML) };
+        """, arguments: [:], contentWorld: .page) as? [String: Any]
+        let state = try XCTUnwrap(result)
+        XCTAssertEqual(state["generatedParagraph"] as? Bool, true)
+        XCTAssertEqual(state["parsedParagraph"] as? Bool, false)
+        XCTAssertEqual(state["written"] as? String, "Top line\n\n<iframe src=\"about:blank\" />\n")
+    }
+
     func testOpeningAndSavingFileWithSelfClosedIframeKeepsAllParagraphs() async throws {
         let original = "Top line\n\n<iframe src=\"about:blank\" />\n\nMiddle words\n\nLast\n"
         try original.write(to: file, atomically: true, encoding: .utf8)
