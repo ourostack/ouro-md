@@ -2284,8 +2284,8 @@
       }
       if (cell && pasted && !code) {
         part = part.replace(/&#(?:x([\da-f]+)|(\d+));/gi, function (all, hex, number) {
-          var space = String.fromCharCode(hex ? parseInt(hex, 16) : number);
-          return space !== "\u00a0" && OTHER_SPACES.indexOf(space) >= 0 ? space : all;
+          var code = hex ? parseInt(hex, 16) : +number, space = String.fromCharCode(code);
+          return code > 0xa0 && code < 0x10000 && OTHER_SPACES.indexOf(space) >= 0 ? space : all;
         });
         part = part.replace(/(?:[ \n\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)+(?=\\)/g, function (spaces) {
           return holdOtherSpaces(spaces.replace(/[ \t]*\n[ \t\n]*|[ \t]/g, CELL_SPACE), letter);
