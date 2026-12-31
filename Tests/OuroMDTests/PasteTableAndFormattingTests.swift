@@ -766,6 +766,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
             // Undoing a paste leaves the caret behind the space typed before it.
             ("1", nil, [" ", "paste", "undo"], "1net y"),
             ("1", bold, [" ", "paste", "undo"], "1**net** y"),
+            ("$x^2$ 1", bold, [" ", "paste", "undo"], "$x^2$ 1**net** y"),
             // The formula isn't drawn yet when the space comes back.
             ("$x^2$ 1", bold, [" ", "undo", "redo"], "$x^2$ 1**net** y"),
             // Another space, typed on purpose, stood there first.
