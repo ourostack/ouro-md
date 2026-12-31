@@ -221,57 +221,14 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     /// ourostack/ouro-md#493
-    func testCodePastedOverTwoCellsOrDroppedLeavesTheRowWhole() async throws {
-        for (event, last, expected) in [("paste", "Green", ["Boat", "Colour", "Sw", "en"]), ("drop", "Swift", ["Boat", "Colour", "Swift", "Green"])] {
-            model.bridge?.setMarkdown(table + "\n")
-            try await Task.sleep(for: .milliseconds(300))
-            let pasted = try await web.callAsyncJavaScript("""
-            const page = document.querySelector('.vditor-ir .vditor-reset');
-            const text = word => {
-              const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
-              while (walk.nextNode()) if (walk.currentNode.data.includes(word)) return walk.currentNode;
-            };
-            const from = text('Swift'), to = text(last);
-            page.focus();
-            getSelection().setBaseAndExtent(from, from.data.indexOf('Swift') + 2, to, to.data.indexOf(last) + (from === to ? 2 : 3));
-            const data = new DataTransfer();
-            data.setData('text/plain', 'one\\ntwo');
-            data.setData('text/html', '<pre>one\\ntwo</pre>');
-            from.parentElement.dispatchEvent(event === 'drop'
-              ? new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })
-              : new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-            await new Promise(done => setTimeout(done, 300));
-            return window.ouro.getValue();
-            """, arguments: ["event": event, "last": last], contentWorld: .page) as? String
-            XCTAssertEqual(cells(pasted ?? ""), expected + ["```", "one", "two", "```"], event)
-        }
-    }
-
-    /// ourostack/ouro-md#493
-    func testCodePastedOrDroppedAroundInlineCodeInATableGoesBelowIt() async throws {
-        let code = "<pre>one\ntwo</pre>", captioned = "<p>Run:</p><pre>one\ntwo</pre>", block = "\n```\none\ntwo\n```\n"
-        let cut = "`?Gr[^|\\n]*\\|[^\\n]*st *\\|", whole = "`Green` *\\| Last *\\|"
-        let cases: [(String, String, String, String, String, String, [String])] = [
-            ("paste", "Green", "Last", "Green", code, cut, [block]),
-            ("drop", "Swift", "Swift", "Green", code, whole, [block]),
-            ("drop", "Green", "Green", "Swift", code, whole, [block]),
-            ("drop", "After", "After", "Green", code, whole, [block]),
-            ("drop", "Last", "After", "Green", code, whole, [block]),
-            ("drop", "Last", "After", "Green", captioned, whole, ["\nRun:\n", block]),
-            ("drop", "Last", "After", "Swift", code, whole, [block]),
-            ("paste", "Green", "Last", "Green", captioned, cut, ["\nRun:\n", block]),
-            ("drop", "Swift", "Swift", "Green", captioned, whole, ["\nRun:\n", block]),
-            ("drop", "Green", "Green", "Green", captioned, whole, ["\nRun:\n", block]),
-            ("drop", "Swift", "Swift", "Green", "<pre>one</pre><pre>two</pre>", whole, ["\n```\none\n```\n", "\n```\ntwo\n```\n"]),
-            ("drop", "After", "After", "Swift", code, whole, [block]),
-            ("drop", "After", "Last", "Swift", captioned, whole, ["\nRun:\n", block]),
-            ("drop", "Swift", "Swift", "Other", code, whole, [block]),
-            ("drop", "Swift", "After", "Other", code, whole, [block]),
-            ("drop", "After", "Swift", "Other", code, whole, [block]),
-            ("drop", "After", "After", "Green", "<p>one</p><p>two</p>", "`Green`one<br />two *\\| Last *\\|", []),
-        ]
-        for (event, start, end, at, html, row, below) in cases {
-            model.bridge?.setMarkdown("| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n\nAfter\n\nOther\n")
+    func testCodePastedOverTwoCellsLeavesTheRowWhole() async throws {
+        let code = "<pre>one\ntwo</pre>", block = "\n```\none\ntwo\n```\n"
+        for (start, end, html, row, below) in [
+            ("Swift", "Last", code, "Sw *\\|[^|\\n]*\\| st", [block]),
+            ("Green", "Last", code, "Swift *\\| `?Gr[^|\\n]*\\| st", [block]),
+            ("Green", "Last", "<p>Run:</p>" + code, "Swift *\\| `?Gr[^|\\n]*\\| st", ["\nRun:\n", block]),
+        ] {
+            model.bridge?.setMarkdown("| Boat | Colour | Size |\n| --- | --- | --- |\n| Swift | `Green` | Last |\n\nAfter\n")
             try await Task.sleep(for: .milliseconds(300))
             let result = try await web.callAsyncJavaScript("""
             const page = document.querySelector('.vditor-ir .vditor-reset');
@@ -279,23 +236,19 @@ final class PasteTableAndFormattingTests: XCTestCase {
               const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
               while (walk.nextNode()) if (walk.currentNode.data.includes(word)) return walk.currentNode;
             };
-            const from = text(start), to = text(end), over = text(at).parentElement;
+            const from = text(start), to = text(end);
             page.focus();
             getSelection().setBaseAndExtent(from, from.data.indexOf(start) + 2, to, to.data.indexOf(end) + 2);
             const data = new DataTransfer();
             data.setData('text/plain', (html.includes('Run:') ? 'Run:\\n' : '') + 'one\\ntwo');
             data.setData('text/html', html);
-            over.dispatchEvent(event === 'drop'
-              ? new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })
-              : new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+            from.parentElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
             await new Promise(done => setTimeout(done, 300));
             return window.ouro.getValue() + "\\n";
-            """, arguments: ["event": event, "start": start, "end": end, "at": at, "html": html], contentWorld: .page) as? String
+            """, arguments: ["start": start, "end": end, "html": html], contentWorld: .page) as? String
             let saved = result ?? ""
-            XCTAssertNotNil(saved.range(of: "(?m)^\\| Swift *\\| " + row + "$", options: .regularExpression), "\(event) at \(at): \(saved)")
-            for part in below + ["\nAfter\n", "\nOther\n"] {
-                XCTAssertTrue(saved.contains(part), "\(event) of \(html) at \(at): \(saved)")
-            }
+            XCTAssertNotNil(saved.range(of: "(?m)^\\| " + row + " *\\|$", options: .regularExpression), saved)
+            for part in below + ["\nAfter\n"] { XCTAssertTrue(saved.contains(part), saved) }
             XCTAssertEqual(saved.components(separatedBy: "one").count, 2, saved)
         }
     }

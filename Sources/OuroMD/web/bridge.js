@@ -3962,21 +3962,16 @@
     clean.setData("text/plain", fence + "\n" + code.replace(/\n+$/, "") + "\n" + fence);
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     paste.ouroBelowTable = true;
-    pasteInEditor(paste);
+    vditor.vditor.ir.element.dispatchEvent(paste);
     return true;
   }
 
-  function under(e, selector) {
-    var at = e.target.nodeType === 1 ? e.target : e.target.parentElement;
-    return at && at.closest(selector);
-  }
-
-  // Vditor writes what lands on inline code into it, line ends too, which would split a table's row. It does the same
-  // with several lines dropped anywhere in a cell. Pasted in the editor instead, the row stays whole.
+  // Vditor writes what lands on inline code into it, line ends too, which would split a table's row. Pasted in the
+  // editor instead, it stays whole.
   function linesOffCellCode(e, dt) {
     var text = dt.getData("text/plain"), html = dt.getData("text/html");
-    var drop = e.type === "drop";
-    if (state.mode === "sv" || !state.editable || (!html && !drop) || !/[\r\n]/.test(text) || !under(e, drop ? "td,th" : "td code,th code")) { return; }
+    var at = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+    if (state.mode === "sv" || !state.editable || !html || !/[\r\n]/.test(text) || !at || !at.closest("td code,th code")) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     var clean = new DataTransfer();
@@ -3985,29 +3980,7 @@
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     // Typed into inline code, blocks of code would become one line.
     paste.ouroBelowTable = !!new DOMParser().parseFromString(html, "text/html").querySelector("pre");
-    pasteInEditor(paste);
-  }
-
-  // Sent to inline code, Vditor would write it in there.
-  function pasteInEditor(paste) { vditor.vditor.ir.element.dispatchEvent(paste); }
-
-  // Vditor puts a drop where the cursor was, over any words selected there. This puts the cursor where the drop is.
-  function cursorToDrop(e) {
-    var sel = window.getSelection(), at = under(e, "td,th") || under(e, "*"), spot = document.caretRangeFromPoint(e.clientX, e.clientY);
-    if (spot && at.contains(spot.startContainer)) {
-      sel.removeAllRanges();
-      sel.addRange(spot);
-    } else if (!sel.rangeCount || !at.contains(sel.getRangeAt(0).endContainer)) {
-      sel.selectAllChildren(at);
-    }
-    sel.collapseToEnd();
-  }
-
-  function selectionInCell() {
-    var sel = window.getSelection();
-    return [sel.anchorNode, sel.focusNode].some(function (at) {
-      return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
-    });
+    vditor.vditor.ir.element.dispatchEvent(paste);
   }
 
   var plainSpaces = 0;
@@ -4196,15 +4169,7 @@
       }
     }
     if (!dt.files || dt.files.length === 0) {
-      if (e.type === "drop") {
-        dropInSource(e, dt);
-        if (!e.defaultPrevented && !dt.getData("application/editor") && state.mode !== "sv" && state.editable && (under(e, "td,th") || selectionInCell())) {
-          cursorToDrop(e);
-          // Outside a table, inline code can take several lines, so what is dropped on it goes into it.
-          if (under(e, "td,th") || !under(e, "code")) { codeBelowTable(e, dt); }
-          if (!e.defaultPrevented) { linesOffCellCode(e, dt); }
-        }
-      }
+      if (e.type === "drop") { dropInSource(e, dt); }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteRule(e, dt); }
