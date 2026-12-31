@@ -18,6 +18,10 @@ echo "##### Ordinary HTML, as before"
 for t in '<iframe src="about:blank"></iframe>' '<p align="center">Mid <b>bold</b> &amp; more</p>' '<details><summary>More</summary>Inside</details>' '<br />'; do page "$t"
   run "$t, typing above it" "Top line" pic:opened "${E[@]}" "is:Top line=>Top line word"
 done
+echo "##### Headings with braces, and tags over several lines"
+for t in '## The {name} option\n\nSee [docs](y).' '<textarea\n  rows="3"\n    cols="2"\n/>' '- a\n\n  <textarea />\n\n  In the list' '<style>\n  a {\n    b: c;\n  }\n</style>'; do page "$t"
+  run "$t, typing above it" "Top line" pic:opened "${E[@]}" "is:Top line=>Top line word"
+done
 echo "##### Source mode"; SRC=1
 for t in '<iframe src="about:blank" />' '<textarea />' '<title />'; do page "$t"
   run "$t, typing above it" "Top line" "${E[@]}" "is:Top line=>Top line word"
