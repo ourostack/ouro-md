@@ -49,6 +49,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     private func paste(_ plain: String, html: String? = nil, in markdown: String,
                        at target: String, after: Int = 0, selecting: Int = 0,
+                       through endTarget: String? = nil, endAfter: Int = 0,
                        replacingDocument: Bool = true) async throws -> String {
         if replacingDocument { model.bridge?.setMarkdown(markdown + "\n") }
         let result = try await web.callAsyncJavaScript("""
@@ -63,7 +64,14 @@ final class PasteTableAndFormattingTests: XCTestCase {
         if (!node) throw new Error('Paste target not found: ' + target);
         page.focus();
         const offset = node.data.indexOf(target) + after;
-        getSelection().setBaseAndExtent(node, offset, node, offset + selecting);
+        let end = node, endOffset = offset + selecting;
+        if (endTarget) {
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) if (walk.currentNode.data.includes(endTarget)) { end = walk.currentNode; break; }
+          if (end === node) throw new Error('Paste end not found: ' + endTarget);
+          endOffset = end.data.indexOf(endTarget) + endAfter;
+        }
+        getSelection().setBaseAndExtent(node, offset, end, endOffset);
         const data = new DataTransfer();
         data.setData('text/plain', plain);
         if (html) data.setData('text/html', html);
@@ -71,7 +79,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
         await pause(300);
         return window.ouro.getValue();
         """, arguments: ["plain": plain, "html": html ?? NSNull(), "target": target,
-                           "after": after, "selecting": selecting], contentWorld: .page)
+                           "after": after, "selecting": selecting, "endTarget": endTarget ?? NSNull(),
+                           "endAfter": endAfter], contentWorld: .page)
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
     }
 
@@ -252,6 +261,18 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(list), kept + ["* one", "* **two**"])
     }
 
+    /// ourostack/ouro-md#542
+    func testCodePastedAcrossInlineCodeAndWordsGoesBelowTheTable() async throws {
+        let row = table.replacingOccurrences(of: "Green", with: "`Green` paint")
+        let html = "<pre><code>one\ntwo</code></pre>"
+        let crossed = try await paste("one\ntwo", html: html, in: row, at: "Green", after: 2,
+                                      through: "paint", endAfter: 2)
+        XCTAssertTrue(crossed.contains("```\none\ntwo\n```"), crossed)
+        XCTAssertTrue(crossed.range(of: "```")!.lowerBound > crossed.range(of: "| Swift")!.lowerBound, crossed)
+        let inside = try await paste("one\ntwo", html: html, in: row, at: "Green", after: 2, selecting: 2)
+        XCTAssertEqual(cells(inside), ["Boat", "Colour", "Swift", "`Grone twon` paint"])
+    }
+
     /// ourostack/ouro-md#418
     func testABarInATableCellKeepsItsSpaceAfterSwitchingModes() async throws {
         let firstRow = #"| a \| b | c |"#
@@ -329,6 +350,27 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let beside = "<b id=\"docs-internal-guid-1\"><p><span style=\"font-weight:700\">Note: </span><span>text</span></p><table><tr><td>a</td></tr></table></b>"
         let spaced = try await paste("Note: text", html: beside, in: "First.", at: "First.", after: 6)
         XCTAssertTrue(spaced.contains("**Note:** text"), spaced)
+    }
+
+    /// ourostack/ouro-md#543
+    func testStyleOnlyEmphasisSurvivesPaste() async throws {
+        let html = "<p><span style=\"font-weight:700\">Note:</span> <span style=\"font-style:italic\">words</span></p>"
+        let page = try await paste("Note: words", html: html, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(page, "First.**Note:** *words*")
+        let cell = try await paste("Note: words", html: html, in: table, at: "Green")
+        XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**Note:** *words*Green"])
+        let uniform = "<div style=\"font-weight:bold\"><p>one</p><p>two</p></div><h2 style=\"font-weight:700\">Title</h2>"
+        let blocks = try await paste("one\ntwo\nTitle", html: uniform, in: "First.", at: "First.", after: 6)
+        XCTAssertFalse(blocks.contains("**"), blocks)
+        XCTAssertTrue(blocks.contains("## Title"), blocks)
+        model.setMode("sv")
+        for _ in 0..<200 {
+            let ready = try await web.evaluateJavaScript("window.__ouroEditor?.vditor?.currentMode === 'sv'") as? Bool
+            if ready == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let source = try await paste("Note: words", html: html, in: "First.", at: "First.", after: 6)
+        XCTAssertEqual(source, "First.**Note:** *words*")
     }
 
     /// ourostack/ouro-md#373
