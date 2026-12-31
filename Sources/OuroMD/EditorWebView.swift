@@ -628,6 +628,7 @@ struct EditorWebView: NSViewRepresentable {
 
         private func applyHeaderInset() {
             guard let webView else { return }
+            (webView as? EditorDropWebView)?.titleBarClicks.setHeight(headerInset)
             let inset = headerInset / webView.pageZoom
             eval("document.documentElement && document.documentElement.style.setProperty('--ouro-header-inset', '\(inset)px')")
         }
@@ -649,7 +650,19 @@ struct EditorWebView: NSViewRepresentable {
 
 final class EditorDropWebView: WKWebView {
     weak var model: AppModel?
+    let titleBarClicks = TitleBarClickArea()
     private var pinching = false
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        titleBarClicks.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 0)
+        titleBarClicks.autoresizingMask = [.width, .maxYMargin]
+        titleBarClicks.isHidden = true
+        addSubview(titleBarClicks)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     /// A trackpad pinch adjusts text size, the same setting as View > Zoom In
     /// and Zoom Out, so the page reflows instead of being magnified. Each event
@@ -687,4 +700,43 @@ final class EditorDropWebView: WKWebView {
         let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
         return urls.first(where: FolderScanner.canOpen)
     }
+}
+
+/// The page scrolls under the title bar, so a click on an empty part of the bar would reach the text behind it. This
+/// takes the clicks and does what a title bar does with them; scrolling and dropped files still reach the page.
+final class TitleBarClickArea: NSView {
+    var eventType: () -> NSEvent.EventType? = { NSApp.currentEvent?.type }
+    var doubleClickAction: () -> String? = { UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    // A window behind another app's moves at the first press, as its title bar does.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func setHeight(_ height: CGFloat) {
+        setFrameSize(NSSize(width: frame.width, height: height))
+        isHidden = height <= 0
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        switch eventType() {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown: return super.hitTest(point)
+        default: return nil
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard event.clickCount == 2 else {
+            window?.performDrag(with: event)
+            return
+        }
+        switch doubleClickAction() {
+        case "None": break
+        case "Minimize": window?.performMiniaturize(nil)
+        default: window?.performZoom(nil)
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {}
+    override func otherMouseDown(with event: NSEvent) {}
 }
