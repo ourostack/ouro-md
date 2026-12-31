@@ -685,7 +685,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
-    func testSeveralLinesPastedInACellTakeTheFormattingTheyReplace() async throws {
+    func testWordsPastedInACellTakeTheFormattingTheyReplace() async throws {
         for (open, close) in [("**", "**"), ("*", "*"), ("~~", "~~"), ("[", "](https://e.com)")] {
             let saved = try await paste("one\ntwo", in: inCell("a \(open)net\(close) z"), at: "net", selecting: 3)
             XCTAssertTrue(saved.contains("| Swift | a \(open)one<br />two\(close) z |"), saved.debugDescription)
@@ -693,6 +693,14 @@ final class PasteTableAndFormattingTests: XCTestCase {
         for mark in ["**", "*", "~~"] {
             let saved = try await paste("one\ntwo", in: inCell("\(mark)a\(mark) mid \(mark)b\(mark)"), at: " mid ", selecting: 5)
             XCTAssertTrue(saved.contains("| Swift | \(mark)a\(mark)one<br />two\(mark)b\(mark) |"), saved.debugDescription)
+        }
+        for cell in ["a [net](https://e.com) z", "[net](https://e.com)"] {
+            let saved = try await paste(" x", in: inCell(cell), at: "net", selecting: 3)
+            XCTAssertTrue(saved.contains("x](https://e.com)"), saved.debugDescription)
+        }
+        for mark in ["**", "*", "~~"] {
+            let saved = try await paste(" x", in: inCell("\(mark)a\(mark) mid \(mark)b\(mark)"), at: " mid ", selecting: 5)
+            XCTAssertTrue(saved.contains("| Swift | \(mark)a\(mark) x\(mark)b\(mark) |"), saved.debugDescription)
         }
         for back in ["\u{a0}kg", "\u{a0}\u{a0}kg", "kg", " kg", " **kg**"] {
             let saved = try await paste("one\ntwo ", in: inCell("10" + back), at: "10", after: 2)

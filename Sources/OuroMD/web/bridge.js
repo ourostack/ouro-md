@@ -4196,7 +4196,7 @@
         beside.selectNodeContents(cell);
         beside.setStart(range.endContainer, range.endOffset);
         var more = /[^\s\u200b]/.test(beside.toString());
-        putWords(cell, range, front + lines + (more ? behind : ""));
+        putWords(range, front + lines + (more ? behind : ""));
         vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true }));
         if (behind && !more) { insertAtCursor(behind); }
       } else {
@@ -4226,10 +4226,10 @@
     side.selectNodeContents(line);
     side.setEnd(range.startContainer, range.startOffset);
     if (edges[1] && (source || side.toString().trim())) {
-      if (!cell || !putWords(cell, range, edges[1])) {
+      if (!cell) {
         insertAtCursor(edges[1]);
         breakableSpaces();
-      }
+      } else if (range.collapsed) { putWords(range, edges[1]); } else { typeSpacesOver(cell, range, edges[1]); }
     }
     if (edges[2]) {
       setTimeout(function () {
@@ -4268,29 +4268,28 @@
     }
     return letters;
   }
-  // Puts words in a cell in place of the range, as Vditor's own paste does. Typed, they'd make WebKit pick new kinds for
-  // all the spaces beside them, and it still does that around a selection it deletes.
-  function putWords(cell, range, words) {
-    var sel = window.getSelection(), ir = vditor.vditor.ir;
-    if (!range.collapsed) {
-      var front = [], back = [];
-      lettersIn(cell).forEach(function (one) {
-        if (range.comparePoint(one.node, one.at) < 0) { front.push(one.letter); }
-        else if (range.comparePoint(one.node, one.at + 1) > 0) { back.push(one.letter); }
-      });
-      // As Vditor's own paste does, or it would draw the cell again and drop a space that's now at the end.
-      ir.preventInput = true;
-      document.execCommand("delete");
-      ir.preventInput = false;
-      cell = caretCell();
-      if (!sel.isCollapsed || !cell) { return false; }
-      keepSpaces(lettersIn(cell), front);
-      keepSpaces(lettersIn(cell).reverse(), back.reverse());
-    }
+  // Puts words in a cell at the caret, as Vditor's own paste does. Typed, they'd make WebKit pick new kinds for all the
+  // spaces beside them.
+  function putWords(range, words) {
     var typed = document.createTextNode(words);
-    sel.getRangeAt(0).insertNode(typed);
-    sel.collapse(typed, words.length);
-    return true;
+    range.insertNode(typed);
+    window.getSelection().collapse(typed, words.length);
+  }
+  // Typed over a selection, spaces take its formatting, as other words would. Then the spaces beside them are put back.
+  function typeSpacesOver(cell, range, spaces) {
+    var front = [], back = [];
+    lettersIn(cell).forEach(function (one) {
+      if (range.comparePoint(one.node, one.at) < 0) { front.push(one.letter); }
+      else if (range.comparePoint(one.node, one.at + 1) > 0) { back.push(one.letter); }
+    });
+    insertAtCursor(spaces);
+    cell = caretCell();
+    if (!cell) { return; }
+    var caret = window.getSelection().getRangeAt(0);
+    var ahead = lettersIn(cell).filter(function (one) { return caret.comparePoint(one.node, one.at) < 0; });
+    keepSpaces(ahead.slice(-spaces.length), spaces.split(""));
+    keepSpaces(lettersIn(cell), front);
+    keepSpaces(lettersIn(cell).reverse(), back.reverse());
   }
   // Goes only as far as the words are the same: formatting's own marks can change when part of it is deleted.
   function keepSpaces(letters, words) {
