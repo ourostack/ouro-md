@@ -33,8 +33,7 @@ fi
 STUB
   chmod +x "$work/bin/swift"
   expect() {
-    local name="$1" failures="$2" hangs="$3" want="$4" want_calls="$5" got=0 calls limit=60 pid started="$SECONDS"
-    [[ "$hangs" == 0 ]] || limit=3
+    local name="$1" failures="$2" hangs="$3" limit="$4" want="$5" want_calls="$6" got=0 calls pid started="$SECONDS"
     STUB_CALLS="$work/$name.calls" STUB_FAILURES="$failures" STUB_HANGS="$hangs" OURO_FETCH_PAUSES="0 0" \
       OURO_FETCH_LIMIT="$limit" PATH="$work/bin:$PATH" "$self" > "$work/$name.out" 2>&1 || got=$?
     calls="$(wc -l < "$work/$name.calls" | tr -d ' ')"
@@ -57,11 +56,12 @@ STUB
     fi
     echo "selftest ok   $name"
   }
-  expect fetches-at-once 0 0 0 1
-  expect network-comes-back 2 0 0 3
-  expect never-fetches 99 0 1 3
-  expect answers-after-a-hang 0 1 0 2
-  expect never-answers 99 99 1 3
+  # name, tries that fail, tries that never return, seconds a try may take; then the exit code and the number of tries
+  expect fetches-at-once 0 0 60 0 1
+  expect network-comes-back 2 0 60 0 3
+  expect never-fetches 99 0 60 1 3
+  expect answers-after-a-hang 0 1 15 0 2
+  expect never-answers 99 99 8 1 3
   echo "fetch-packages selftest passed"
   exit 0
 fi
@@ -80,41 +80,58 @@ with_descendants() {
     END {
       do { more = 0; for (p in parent) if (!(p in found) && parent[p] in found) { found[p] = 1; more = 1 } } while (more)
       for (p in found) if (p in parent) print p
-    }'
+    }' | sort -n
+}
+
+# The same, with all of it paused, so that none of it can start anything more before it is stopped.
+freeze() {
+  local held="" now
+  now="$(with_descendants "$@")"
+  while [[ -n "$now" && "$now" != "$held" ]]; do
+    held="$now"
+    kill -STOP $held 2> /dev/null || true
+    now="$(with_descendants $held)"
+  done
+  echo "$now"
 }
 
 try_pid=""
 stop_try() {
   local left
   [[ -n "$try_pid" ]] || return 0
-  left="$(with_descendants "$try_pid")"
+  left="$(freeze "$try_pid")"
   # Asked first, so git can remove a half-made clone, then made to.
   kill -TERM $left 2> /dev/null || true
+  kill -CONT $left 2> /dev/null || true
   for _ in 1 2 3 4 5; do
     left="$(with_descendants $left)"
     [[ -n "$left" ]] || break
     sleep 1
   done
+  [[ -z "$left" ]] || left="$(freeze $left)"
   [[ -z "$left" ]] || kill -KILL $left 2> /dev/null || true
   wait "$try_pid" 2> /dev/null || true
   try_pid=""
 }
-trap 'stop_try; exit 130' INT TERM
 
 fetch_once() {
   local deadline=$((SECONDS + limit)) status=0
+  trap 'stop_try; exit 130' INT
+  trap 'stop_try; exit 143' TERM
   swift package resolve &
   try_pid=$!
   while kill -0 "$try_pid" 2> /dev/null; do
     if [[ "$SECONDS" -ge "$deadline" ]]; then
       echo "swift package resolve gave no result in $limit seconds, so it was stopped."
       stop_try
+      trap - INT TERM
       return 1
     fi
     sleep 1
   done
   wait "$try_pid" || status=$?
   try_pid=""
+  trap - INT TERM
   return "$status"
 }
 
