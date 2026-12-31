@@ -27,6 +27,10 @@ private final class ProfiledPrintHTMLWebView: WKWebView {
 
 @MainActor
 final class PrintAcceptanceHostingTests: XCTestCase {
+    /// Longest a wait here lasts; each returns as soon as what it waits for happens. GitHub's Macs can stall for a
+    /// minute, and scripts/swift-test-budget.sh times a stalled test again on its own only if the test passed.
+    private let stallProofWait: TimeInterval = 180
+
     func testCancelledHTMLRequestDoesNotPublishLatePreparationMetrics() async throws {
         let parent = NonActivatingHeadlessHostWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 1000, height: 800), styleMask: [.borderless], backing: .buffered, defer: false)
         parent.isReleasedWhenClosed = false
@@ -46,7 +50,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
         let session = try XCTUnwrap(PrintLayoutSession.activeSession(for: parent))
         defer { session.panelForTesting.close() }
         let root = try XCTUnwrap(session.panelForTesting.contentView)
-        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        let deadline = ProcessInfo.processInfo.systemUptime + stallProofWait
         while editor.pendingProfile == nil, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(nanoseconds: 1_000_000) }
         let pending = try XCTUnwrap(editor.pendingProfile)
         let holds = PreparedPrintDocument.retainedCountForTesting
@@ -94,7 +98,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
         defer { session.panelForTesting.close() }
         let root = try XCTUnwrap(session.panelForTesting.contentView)
         defer { descendants(of: root).compactMap { $0 as? NSButton }.first { $0.title == "Cancel" }?.performClick(nil) }
-        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        let deadline = ProcessInfo.processInfo.systemUptime + stallProofWait
         while !descendants(of: root).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue.hasPrefix("Preview ready —") }), ProcessInfo.processInfo.systemUptime < deadline {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
@@ -133,7 +137,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
         }, presentation: .headless)
         defer { session.panelForTesting.close() }
         session.begin()
-        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        let deadline = ProcessInfo.processInfo.systemUptime + stallProofWait
         while phaseObserver == nil, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(nanoseconds: 1_000_000) }
         let observer = try XCTUnwrap(phaseObserver)
         let root = try XCTUnwrap(session.panelForTesting.contentView)
@@ -300,7 +304,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
 
     private func waitForNavigationReady(_ fixture: NavigationFixture) async throws {
         let root = try XCTUnwrap(fixture.session.panelForTesting.contentView)
-        let deadline = ProcessInfo.processInfo.systemUptime + 30 // returns once ready; a 200-page capture needs more on CI's free, slower Mac runners
+        let deadline = ProcessInfo.processInfo.systemUptime + stallProofWait
         while !descendants(of: root).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue.hasPrefix("Preview ready —") }), ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertTrue(descendants(of: root).compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("Preview ready —") })
     }
@@ -326,7 +330,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
         let root = try XCTUnwrap(session.panelForTesting.contentView)
         root.layoutSubtreeIfNeeded()
         let preview = try XCTUnwrap(descendants(of: root).compactMap { $0 as? PDFView }.first)
-        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        let deadline = ProcessInfo.processInfo.systemUptime + stallProofWait
         while preview.document?.pageCount ?? 0 == 0, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(nanoseconds: 1_000_000) }
         XCTAssertGreaterThan(preview.document?.pageCount ?? 0, 0)
         XCTAssertFalse(parent.isVisible)
@@ -387,7 +391,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
             XCTAssertGreaterThan(try Data(contentsOf: output).count, 1_000)
         }
         func waitFor(_ condition: () -> Bool) async throws {
-            let deadline = ProcessInfo.processInfo.systemUptime + 10
+            let deadline = ProcessInfo.processInfo.systemUptime + stallProofWait
             while !condition(), ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
             XCTAssertTrue(condition())
         }
@@ -469,7 +473,7 @@ final class PrintAcceptanceHostingTests: XCTestCase {
         XCTAssertFalse(session.panelForTesting.canBecomeKey)
         XCTAssertFalse(session.panelForTesting.canBecomeMain)
         let root = try XCTUnwrap(session.panelForTesting.contentView)
-        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        let deadline = ProcessInfo.processInfo.systemUptime + stallProofWait
         while ProcessInfo.processInfo.systemUptime < deadline {
             if descendants(of: root).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue.hasPrefix("Preview ready —") }) { break }
             try await Task.sleep(nanoseconds: 10_000_000)
