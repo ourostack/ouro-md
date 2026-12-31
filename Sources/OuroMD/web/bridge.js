@@ -2001,9 +2001,7 @@
       // What makes a line a list item, a quote or a heading has to stay right in front of its words.
       var lead = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)]|#{1,6}|\[[ xX]\]|\[\^[^\]]+\]:)(?=[ \t]))*/.exec(line)[0];
       if (/#/.test(lead)) { return line; }
-      return lead + line.slice(lead.length).split(LINK_END).map(function (part, index) {
-        return index % 2 ? part : part.replace(SPACE_THEN_MARKUP, "$1" + AFTER_SPACE);
-      }).join("");
+      return lead + line.slice(lead.length).replace(SPACE_THEN_MARKUP, "$1" + AFTER_SPACE);
     });
   }
 
