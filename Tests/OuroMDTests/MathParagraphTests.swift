@@ -197,12 +197,22 @@ final class MathParagraphTests: XCTestCase {
         return (try XCTUnwrap(result["saved"] as? String), try XCTUnwrap(result["formulas"] as? [String]))
     }
 
+    private func checkTypingFormulas(in markdown: String) async throws {
+        let typed = try await typing(" $$x$$ and $$y$$ work".map(String.init), after: "Z", in: markdown)
+        XCTAssertEqual(typed.saved, markdown.replacingOccurrences(of: "Z", with: "Z $$x$$ and $$y$$ work"))
+        XCTAssertEqual(typed.formulas, ["x", "y"], markdown)
+    }
+
     func testTypingFormulasInASentenceKeepsItOnOneLine() async throws {
-        for (markdown, words) in [("Z\n", "Z"), ("- Z here.\n", "Z"), ("> Z\n", "Z")] {
-            let typed = try await typing(" $$x$$ and $$y$$ work".map(String.init), after: words, in: markdown)
-            XCTAssertEqual(typed.saved, markdown.replacingOccurrences(of: "Z", with: "Z $$x$$ and $$y$$ work"))
-            XCTAssertEqual(typed.formulas, ["x", "y"], markdown)
-        }
+        try await checkTypingFormulas(in: "Z\n")
+    }
+
+    func testTypingFormulasInAListItemKeepsItOnOneLine() async throws {
+        try await checkTypingFormulas(in: "- Z here.\n")
+    }
+
+    func testTypingFormulasInAQuoteKeepsItOnOneLine() async throws {
+        try await checkTypingFormulas(in: "> Z\n")
     }
 
     func testAFormulaWithSignsOrALineBreakInsideStaysInItsSentence() async throws {
