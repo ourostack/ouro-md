@@ -4161,6 +4161,7 @@
         // WebKit deletes a space along with a word that was double-clicked, but not along with letters selected one by one.
         sel.collapse(from, at);
         sel.setBaseAndExtent(from, at, to, until);
+        keepSpacesAround(sel.getRangeAt(0), text);
       }
       plainSpaces = 0;
       typedSpaces = null;
@@ -4301,32 +4302,60 @@
     range.insertNode(typed);
     window.getSelection().collapse(typed, words.length);
   }
-  // Typed over a selection, spaces take its formatting, as other words would. Then the spaces beside them are put back.
-  function typeSpacesOver(cell, range, spaces) {
+  function lettersAround(cell, range) {
     var front = [], back = [];
     lettersIn(cell).forEach(function (one) {
       if (range.comparePoint(one.node, one.at) < 0) { front.push(one.letter); }
       else if (range.comparePoint(one.node, one.at + 1) > 0) { back.push(one.letter); }
     });
+    return { front: front, back: back };
+  }
+  // Typed over a selection, spaces take its formatting, as other words would. Then the spaces beside them are put back.
+  function typeSpacesOver(cell, range, spaces) {
+    var words = lettersAround(cell, range), sel = window.getSelection();
     insertAtCursor(spaces);
     cell = caretCell();
     if (!cell) { return; }
-    var caret = window.getSelection().getRangeAt(0);
-    var ahead = lettersIn(cell).filter(function (one) { return caret.comparePoint(one.node, one.at) < 0; });
-    keepSpaces(ahead.slice(-spaces.length), spaces.split(""));
-    keepSpaces(lettersIn(cell), front);
-    keepSpaces(lettersIn(cell).reverse(), back.reverse());
+    // WebKit can drop one of several spaces that come together.
+    var now = lettersAround(cell, sel.getRangeAt(0)), run = function (letters) { return /[ \u00a0]*$/.exec(letters.join(""))[0].length; };
+    var ahead = run(words.front) + spaces.length - run(now.front), behind = run(words.back.slice().reverse()) - run(now.back.slice().reverse());
+    if (ahead > 0) { putWords(sel.getRangeAt(0), " ".repeat(ahead)); }
+    if (behind > 0) {
+      var node = sel.anchorNode, offset = sel.anchorOffset;
+      if (node.nodeType === 3) { node.insertData(offset, " ".repeat(behind)); sel.collapse(node, offset); }
+    }
+    var caret = sel.getRangeAt(0);
+    var typed = lettersIn(cell).filter(function (one) { return caret.comparePoint(one.node, one.at) < 0; });
+    keepSpaces(typed.slice(-spaces.length), spaces.split(""));
+    keepSpaces(lettersIn(cell), words.front);
+    keepSpaces(lettersIn(cell).reverse(), words.back.reverse());
+  }
+  // Putting `text` over a selection can leave non-breaking spaces at its ends, which would stay in the file.
+  function keepSpacesAround(range, text) {
+    var cell = caretCell(), words = cell.contains(range.startContainer) && cell.contains(range.endContainer) && lettersAround(cell, range);
+    if (!words) { return; }
+    var front = words.front, back = words.back.reverse();
+    if (/\S/.test(front.join(""))) { front = front.concat(/^ */.exec(text)[0].split("")); }
+    if (/\S/.test(back.join(""))) { back = back.concat(/ *$/.exec(text)[0].split("")); }
+    setTimeout(function () {
+      cell = caretCell();
+      if (!cell) { return; }
+      var ahead = keepSpaces(lettersIn(cell), front), behind = keepSpaces(lettersIn(cell).reverse(), back);
+      if (ahead || behind) { vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true })); }
+    }, 0);
   }
   // Goes only as far as the words are the same: formatting's own marks can change when part of it is deleted.
   function keepSpaces(letters, words) {
-    var sel = window.getSelection(), caret = sel.anchorNode, offset = sel.anchorOffset;
+    var sel = window.getSelection(), caret = sel.anchorNode, offset = sel.anchorOffset, changed = false;
     for (var i = 0; i < words.length && letters[i]; i++) {
       var now = letters[i].letter;
       if (now === words[i]) { continue; }
       if (!/[ \u00a0]/.test(now) || !/[ \u00a0]/.test(words[i])) { break; }
       letters[i].node.replaceData(letters[i].at, 1, words[i]);
+      changed = true;
     }
-    sel.collapse(caret, offset);
+    if (changed) { sel.collapse(caret, offset); }
+    return changed;
   }
 
   // In a table cell WebKit types a non-breaking space beside formatted text or at the cell's end, which would stay in

@@ -657,7 +657,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     func testPastingOverADoubleClickedWordInACellKeepsTheSpacesAroundIt() async throws {
-        for (cell, text, expected) in [("10\u{a0}kg z", " x", "10\u{a0} x z"), ("a kg z", " x", "a  x z"), ("a kg z", "x", "a x z")] {
+        for (cell, text, expected) in [("10\u{a0}kg z", " x", "10\u{a0} x z"), ("a kg z", " x", "a  x z"), ("a kg z", "x", "a x z"),
+                                       ("a kg z", " one\ntwo ", "a  one<br />two  z")] {
             model.bridge?.setMarkdown(inCell(cell) + "\n")
             try await Task.sleep(for: .milliseconds(300))
             let place = try await web.callAsyncJavaScript("""
