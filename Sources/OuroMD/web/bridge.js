@@ -2004,14 +2004,18 @@
 
   // Markdown doesn't take the letter in a bar's place for a sign, which formatting right beside the bar needs.
   var BAR_SIGN = "\u203b" + CELL_BAR + "\u203b";
-  var SPACE_THEN_MARKUP = /([^ \t\n\r|] *(?:[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;))(?=[*_~`\[<$\\&!:\x11\x12\ufdd4])/g;
+  var SPACE_THEN_MARKUP = /[^ \t\n\r|] *(?:[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)(?=[*_~`\[<$\\&!:\x11\x12\ufdd4])/g;
+
+  function markSpaces(text, mark) {
+    return text.replace(SPACE_THEN_MARKUP, function (words) { return words.replace(/ (?=&nbsp;$)/, "$&" + mark) + mark; });
+  }
 
   function holdCellSpaces(text, mark) {
     return text.replace(/^.*\|.*$/gm, function (line) {
       // What makes a line a list item, a quote or a heading has to stay right in front of its words.
       var lead = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)]|#{1,6}|\[[ xX]\]|\[\^[^\]]+\]:)(?=[ \t]))*/.exec(line)[0];
       if (/#/.test(lead)) { return line; }
-      return lead + line.slice(lead.length).replace(SPACE_THEN_MARKUP, "$1" + mark + AFTER_SPACE);
+      return lead + markSpaces(line.slice(lead.length), mark + AFTER_SPACE);
     });
   }
 
@@ -2028,7 +2032,7 @@
       if (!cell || link) { return part; }
       var behind = /^(?:<wbr>)?<(?!\/|wbr>|span class="vditor-ir__marker vditor-ir__marker--title")/.test(html.slice(at + part.length, at + part.length + 70));
       words = words || /\S/.test(part);
-      part = part.replace(SPACE_THEN_MARKUP, "$1" + mark + AFTER_SPACE);
+      part = markSpaces(part, mark + AFTER_SPACE);
       return behind && words ? part.replace(/(?:[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)$/, "$&" + mark + BEFORE_TAG) : part;
     });
   }
@@ -4187,7 +4191,12 @@
       var front = /^ /.test(text) && words(false) ? " " : "", behind = / [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : "";
       if (!front && afterBackslash && /^\\*\ufdd0/.test(lines)) { lines = "\\" + lines; }
       if (!behind && beforeBar && odd(lines)) { lines += "\\"; }
-      insertAtCursor(front + lines + behind);
+      if (putWords(cell, range, front + lines)) {
+        vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        if (behind) { insertAtCursor(behind); }
+      } else {
+        insertAtCursor(front + lines + behind);
+      }
       return;
     }
     // Several blocks go below the line, where only the space behind them counts.
@@ -4212,7 +4221,7 @@
     side.selectNodeContents(line);
     side.setEnd(range.startContainer, range.startOffset);
     if (edges[1] && (source || side.toString().trim())) {
-      if (!cell || !putSpaces(cell, range, edges[1])) {
+      if (!cell || !putWords(cell, range, edges[1])) {
         insertAtCursor(edges[1]);
         breakableSpaces();
       }
@@ -4254,9 +4263,9 @@
     }
     return letters;
   }
-  // Puts spaces in a cell in place of the range, as the rest of the paste will be. Typed, they'd make WebKit pick new
-  // kinds for all the spaces beside them, and it still does that around a selection it deletes.
-  function putSpaces(cell, range, spaces) {
+  // Puts words in a cell in place of the range, as Vditor's own paste does. Typed, they'd make WebKit pick new kinds for
+  // all the spaces beside them, and it still does that around a selection it deletes.
+  function putWords(cell, range, words) {
     var sel = window.getSelection(), ir = vditor.vditor.ir;
     if (!range.collapsed) {
       var front = [], back = [];
@@ -4273,9 +4282,9 @@
       keepSpaces(lettersIn(cell), front);
       keepSpaces(lettersIn(cell).reverse(), back.reverse());
     }
-    var typed = document.createTextNode(spaces);
+    var typed = document.createTextNode(words);
     sel.getRangeAt(0).insertNode(typed);
-    sel.collapse(typed, spaces.length);
+    sel.collapse(typed, words.length);
     return true;
   }
   // Goes only as far as the words are the same: formatting's own marks can change when part of it is deleted.
