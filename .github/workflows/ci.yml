@@ -3,6 +3,7 @@ name: CI
 on:
   workflow_dispatch:
   pull_request:
+  merge_group:
   push:
     branches:
       - main
@@ -12,8 +13,11 @@ permissions:
 
 # A new push to a pull request cancels its older run, so stale runs stop using the organization's concurrent macOS job slots.
 # Pushes to main each keep their own group and are never cancelled.
+# The merge queue's builds share one group, so one is tested at a time and of those waiting GitHub keeps only the newest. That
+# one holds everything ahead of it, so when it passes they all land on its one Mac run (#433). scripts/merge-queue.py takes over
+# when one fails.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ github.event_name == 'merge_group' && 'merge-queue' || github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -59,6 +63,8 @@ jobs:
         run: |
           python3 -I scripts/check-ci-runners.py --selftest
           python3 -I scripts/check-ci-runners.py
+      - name: Verify how the merge queue finds the change that broke it
+        run: python3 -I scripts/merge-queue.py --selftest
       - name: Verify when a version is uploaded to the App Store
         run: python3 -I scripts/app-store-upload-due.py --selftest
       - name: Verify version bump guard
@@ -70,8 +76,8 @@ jobs:
       - name: Scan source policy
         run: ./scripts/release-policy.sh scan .
       - name: Verify shared shell dependency freshness
-        # A pull request brings the current shell; what the shell merged since then doesn't turn main red.
-        run: ./scripts/check-shell-dependency.sh ${{ github.event_name == 'push' && '--allow-newer' || '' }}
+        # A pull request brings the current shell; what the shell merged since then doesn't turn main or the merge queue red.
+        run: ./scripts/check-shell-dependency.sh ${{ github.event_name != 'pull_request' && '--allow-newer' || '' }}
       # After the pin check above: resolving would add a pin that is missing.
       - name: Fetch the Swift packages
         run: ./scripts/fetch-packages.sh
@@ -251,6 +257,9 @@ jobs:
     # Vision text recognition failed on the Xcode 27 image, so the shell label
     # check runs the same binary on macos-15, where it works. (The verifier now
     # runs on macos-26; folding this back in is a later change.)
+    # Not in the merge queue: nothing requires it, and the next build would wait for it. The push to main runs it. Nor when CI
+    # is run by hand, which is how scripts/merge-queue.py asks whether main itself passes what's required.
+    if: github.event_name != 'merge_group' && github.event_name != 'workflow_dispatch'
     needs: native-scenario-verifier
     runs-on: macos-15
     timeout-minutes: 15

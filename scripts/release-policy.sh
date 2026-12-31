@@ -1331,8 +1331,9 @@ PY
     trap 'rm -rf "$tmp"' EXIT
     cat > "$tmp/gh" <<'SH'
 #!/usr/bin/env bash
-[[ "$2" == view ]] && answer="$FAKE_PR" || answer="$FAKE_PRS"
+[[ "$2" == graphql ]] && answer="{\"data\":{\"repository\":{\"pullRequest\":$FAKE_PR}}}" || answer="$FAKE_PRS"
 while [[ $# -gt 0 ]]; do [[ "$1" == --jq ]] && filter="$2"; shift; done
+[[ -n "${filter:-}" ]] || exit 0
 printf '%s' "$answer" | jq -r "$filter"
 SH
     chmod +x "$tmp/gh"
@@ -1350,13 +1351,50 @@ SH
     got="$(PATH="$tmp:$PATH" FAKE_PRS="[$fork,$ours]" "$tmp/automation-pr.sh" find x)"
     [[ "$got" == 8 ]] || fail "automation-pr selftest: got '$got', want this repository's #8"
     current() {
-      got="$(PATH="$tmp:$PATH" FAKE_PRS="[$ours]" FAKE_PR="{\"autoMergeRequest\":$2}" "$tmp/automation-pr.sh" current x)"
+      got="$(PATH="$tmp:$PATH" FAKE_PRS="[$ours]" FAKE_PR="$2" "$tmp/automation-pr.sh" current x)"
       [[ "$got" == "$3" ]] || fail "automation-pr selftest: $1: got '$got', want $3"
     }
-    current "on main's tip and merging itself" '{}' true
-    current "auto-merge never turned on" null false
+    armed='{"autoMergeRequest":{},"mergeable":"MERGEABLE"}'
+    queued='{"autoMergeRequest":null,"isInMergeQueue":true}'
+    off='{"autoMergeRequest":null,"mergeable":"MERGEABLE"}'
+    current "merging itself" "$armed" true
+    current "in the merge queue" "$queued" true
+    current "auto-merge never turned on" "$off" false
+    current "in conflict with main" '{"autoMergeRequest":{},"mergeable":"CONFLICTING"}' false
+    failed='{"autoMergeRequest":{},"mergeable":"MERGEABLE","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}}'
+    removed='{"autoMergeRequest":null,"mergeable":"MERGEABLE","headRefOid":"abc","comments":{"nodes":[{"author":{"login":"github-actions","__typename":"Bot"},"body":"Why.\n<!-- ouro-merge-queue: abc -->"}]}}'
+    judged='{"autoMergeRequest":null,"mergeable":"MERGEABLE","timelineItems":{"nodes":[{"reason":"failed_checks"}]}}'
+    current "dropped, and not judged yet" "$judged" true
+    current "a stranger wrote the queue's mark" "${removed/github-actions/stranger}" false
+    current "a check failed on it" "$failed" true
+    current "taken out of the merge queue" "$removed" true
+    current "taken out before its last push" "${removed/\"abc\"/\"def\"}" false
+    # What publish does to a branch that main has moved past: $1 is where its pull request stands, $2 what HEAD says.
+    published() {
+      local was
+      was="$(git ls-remote origin x)"
+      git checkout -q --detach origin/main
+      echo "$2" > version && git add version && commit_as "41898282+github-actions[bot]@users.noreply.github.com"
+      PATH="$tmp:$PATH" FAKE_PRS="[$ours]" FAKE_PR="$1" "$tmp/automation-pr.sh" publish x title /dev/null >/dev/null
+      if [[ "$(git ls-remote origin x)" == "$was" ]]; then got=left; else got=pushed; fi
+      [[ "$got" == "$3" ]] || fail "automation-pr selftest: publishing $2 over $1: $got, want $3"
+    }
+    published "$off" 2 pushed
+    published "$failed" 2 left
+    published "$removed" 2 left
+    published "$removed" 3 pushed
+    published "$judged" 3 left
+    published "$judged" 2 pushed
+    git checkout -q --detach origin/main && commit_as a@example.test && git push -q origin HEAD:main
+    published "$armed" 2 left
+    published "$queued" 3 left
+    published "$armed" 3 pushed
+    git checkout -q --detach origin/main && commit_as a@example.test && git push -q origin HEAD:main
+    current "main moved since a check failed on it" "$failed" false
+    published "$removed" 3 pushed
+    git checkout -q --detach origin/x
     commit_as someone@example.test && git push -q origin HEAD:x
-    current "a repair somebody pushed" null true
+    current "a repair somebody pushed" "$off" true
     before="$(git ls-remote origin x)"
     git checkout -q --detach origin/main
     commit_as "41898282+github-actions[bot]@users.noreply.github.com"

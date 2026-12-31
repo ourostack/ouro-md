@@ -37,9 +37,19 @@
 ## CI tiers
 
 - Pull requests run the four required checks (`Swift tests`, `Native scenario verifier`, `App bundle`, `Coverage`), plus the hosted window-chrome capture only when a pull request changes the window chrome itself (`window-chrome.yml` lists the paths).
-- The pull request `next-version.yml` opens changes only the version, so it runs `Swift tests` alone. A commit somebody else pushes to it runs all four.
+- The pull request `next-version.yml` opens changes only the version, so it runs `Swift tests` alone. A commit somebody else pushes to it runs all four, and so does the merge queue.
 - Every push to `main` that changes `Sources/` runs the full window-chrome capture. A red `main` run is fixed by whoever merged the change that turned it red, before their next pull request; if that agent is gone, the next agent to open a pull request here owns it.
 - Don't add a macOS job to every pull request when a step in an existing job will do: the organization shares five macOS slots, and each extra job waits for one.
+
+## The merge queue
+
+- `main` has a merge queue, so a finished pull request needs no catching up: `gh ouro-pr` queues it, and the queue tests it together with everything ahead of it. Don't update a branch only because it's behind; that starts its Mac checks again.
+- The queue tests one build at a time on the Macs, normally the newest, and a pass lands everything in it. Queue runs that show as cancelled are normal: a newer build that contains them took their place.
+- The queue rebases: each commit of a branch lands by itself with its own message, and merge commits are dropped. So leave no `Co-authored-by: Copilot` line in any commit (`main`'s rules refuse it), and once you've settled a conflict in a merge commit, make the branch one commit (`git reset --soft origin/main && git commit`, right after merging `origin/main`) or it will conflict again in the queue.
+- When a build fails, `merge-queue.yml` runs its failed jobs again, then looks for the pull request that broke it, takes that one out and says so on it. GitHub drops a failed build from the front by itself, and the workflow puts it back until it's known whose fault it was. `scripts/merge-queue.py` has the rules. Don't requeue one it told you to fix before fixing it.
+- If `main` itself is broken, nobody is taken out and the queue waits. Label the fix `fixes-the-queue`, so it's tested ahead of everything else.
+- If several landed together and `main` turned red, whoever merged the one that broke it fixes it. Until that's known it's the owner of the newest one.
+- The setting is the ruleset "Merge queue" (Settings, Rules, Rulesets). Keep "Require all queue entries to pass required checks" off, and as many pull requests built as merged at once: with it on, the builds that were never tested would block the queue. Keep the method "Rebase and merge": squashing credits bots as authors, which `main`'s rules refuse.
 
 ## CI runners
 

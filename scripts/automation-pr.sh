@@ -24,8 +24,10 @@ fetch_branch() {
   git fetch -q origin main "+refs/heads/$1:refs/remotes/origin/$1"
 }
 
-on_main_tip() {
-  git merge-base --is-ancestor origin/main "origin/$1"
+# Whether the branch already makes the same change to main as HEAD does. The merge queue tests it together with what merged
+# since, so being behind main is no reason to make it again and throw its checks away.
+same_change() {
+  [[ "$(git diff "origin/main...origin/$1" | git patch-id --stable | cut -d' ' -f1)" == "$(git diff origin/main...HEAD | git patch-id --stable | cut -d' ' -f1)" ]]
 }
 
 # Somebody pushed their own commit to the branch, to get its checks to pass. It is theirs to finish.
@@ -35,8 +37,20 @@ repaired() {
   [[ -n "$authors" ]] && grep -qv 'github-actions\[bot\]@users.noreply.github.com$' <<< "$authors"
 }
 
-merges_itself() {
-  [[ "$(gh pr view "$1" --json autoMergeRequest --jq '.autoMergeRequest != null')" == true ]]
+# Prints queued, judged (GitHub dropped it from the merge queue, and merge-queue.yml is finding out whether it's at fault), armed
+# (merges once its checks pass), failed (a check failed, or merge-queue.yml says it was) or stuck (auto-merge is off, or it
+# conflicts with main). Once main has moved, a failed one is stuck: it's worth making again.
+standing() {
+  local now
+  now="$(gh api graphql -F number="$1" -F owner='{owner}' -F name='{repo}' \
+    -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue mergeable headRefOid autoMergeRequest{enabledAt} commits(last:1){nodes{commit{statusCheckRollup{state}}}} comments(last:20){nodes{body author{login __typename}}} timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on RemovedFromMergeQueueEvent{reason}}}}}}' \
+    --jq '.data.repository.pullRequest | "<!-- ouro-merge-queue: \(.headRefOid) -->" as $out
+      | if .isInMergeQueue then "queued"
+        elif any(.comments.nodes[]?; .author.login == "github-actions" and .author.__typename == "Bot" and (.body | contains($out))) or any(.commits.nodes[]?; .commit.statusCheckRollup.state == "FAILURE") then "failed"
+        elif any(.timelineItems.nodes[]?; .reason == "failed_checks" or .reason == "checks_timed_out") then "judged"
+        elif .autoMergeRequest != null and .mergeable != "CONFLICTING" then "armed" else "stuck" end')"
+  if [[ "$now" == failed ]] && ! git merge-base --is-ancestor origin/main "origin/$2"; then now=stuck; fi
+  printf '%s\n' "$now"
 }
 
 cmd="${1:-}"
@@ -48,10 +62,13 @@ number="$(find_pr "$branch")"
 case "$cmd" in
   find) printf '%s\n' "$number" ;;
   current)
-    if [[ -n "$number" ]] && { repaired "$branch" || { on_main_tip "$branch" && merges_itself "$number"; }; }; then
+    if [[ -z "$number" ]]; then
+      echo false
+    elif repaired "$branch"; then
       echo true
     else
-      echo false
+      now="$(standing "$number" "$branch")"
+      if [[ "$now" == stuck ]]; then echo false; else echo true; fi
     fi
     ;;
   publish)
@@ -62,8 +79,18 @@ case "$cmd" in
       echo "#$number has somebody's own commits, so it is left to them."
       exit 0
     fi
-    # main asks a pull request to be up to date before it merges, so a branch that is behind is made again from HEAD.
-    if [[ -n "$number" ]] && on_main_tip "$branch" && git diff --quiet "origin/$branch" HEAD; then
+    now=""
+    [[ -z "$number" ]] || now="$(standing "$number" "$branch")"
+    # GitHub refuses a push to a queued branch. Once it has merged, the next run looks again.
+    if [[ "$now" == queued ]]; then
+      echo "#$number is in the merge queue already."
+      exit 0
+    fi
+    if [[ "$now" == failed || "$now" == judged ]] && same_change "$branch"; then
+      echo "#$number has this change, and a check failed on it, so nothing is made again yet."
+      exit 0
+    fi
+    if [[ "$now" == armed ]] && same_change "$branch"; then
       echo "#$number already has this change."
     else
       git push --force-with-lease origin "HEAD:refs/heads/$branch"
