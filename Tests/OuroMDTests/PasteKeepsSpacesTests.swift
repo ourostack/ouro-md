@@ -256,6 +256,36 @@ final class PasteKeepsSpacesTests: XCTestCase {
         XCTAssertEqual(spaced, "Some  new  here.")
     }
 
+    func testPastingOverWholeWordsSelectedFromHiddenMarkersKeepsTheirFormatting() async throws {
+        let rows = try await web.callAsyncJavaScript("""
+        const editor = window.__ouroEditor, page = document.querySelector('.vditor-ir .vditor-reset');
+        const pause = ms => new Promise(done => setTimeout(done, ms));
+        const result = [];
+        for (const [mark, type] of [['**', 'strong'], ['*', 'em'], ['~~', 's']]) {
+          for (const endInMarker of [false, true]) for (const reverse of [false, true]) {
+            editor.setValue(`Some ${mark}loud words${mark} here.\\n`);
+            const node = page.querySelector(`[data-type="${type}"]`);
+            const opening = node.firstElementChild.firstChild, closing = node.lastElementChild.firstChild;
+            const words = node.querySelector('strong,em,s').firstChild;
+            page.focus();
+            const start = [opening, Math.floor(opening.length / 2)];
+            const end = endInMarker ? [closing, Math.ceil(closing.length / 2)] : [words, words.length];
+            if (reverse) getSelection().setBaseAndExtent(...end, ...start);
+            else getSelection().setBaseAndExtent(...start, ...end);
+            const data = new DataTransfer();
+            data.setData('text/plain', 'new');
+            node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+            await pause(200);
+            result.push([mark, editor.getValue().trim()]);
+          }
+        }
+        return result;
+        """, arguments: [:], contentWorld: .page) as? [[String]]
+        for row in try XCTUnwrap(rows) {
+            XCTAssertEqual(row[1], "Some \(row[0])new\(row[0]) here.")
+        }
+    }
+
     func testDeletingWholeFormattedSelectionsRemovesTheirMarkers() async throws {
         for (type, markdown, marker) in [
             ("strong", "Some **loud words** here.", "**"),

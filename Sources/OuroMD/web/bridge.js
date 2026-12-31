@@ -2392,6 +2392,22 @@
     return pasteInPhrase;
   }
 
+  // Vditor keeps the original range across deletion, so move hidden marker edges before it reads that range.
+  function normalizePasteSelection() {
+    var sel = window.getSelection(), range = sel.rangeCount && sel.getRangeAt(0);
+    if (!range || range.collapsed) { return; }
+    var start = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    var end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+    if (!start || !end) { return; }
+    var phrase = start.closest('[data-type="strong"],[data-type="em"],[data-type="s"]'), words = phrase && wordsOf(phrase);
+    if (!phrase || !phrase.contains(end) || !words || phrase.closest(".vditor-ir__node--expand") ||
+        !(start.closest(".vditor-ir__marker") || end.closest(".vditor-ir__marker")) ||
+        !pasteFitsPhrase() || !textOf(words) || textOf(range.cloneContents()) !== textOf(words)) { return; }
+    var clean = rangeOfWords(range);
+    sel.removeAllRanges();
+    sel.addRange(clean);
+  }
+
   function selectWholeMarkers(typed) {
     var sel = window.getSelection(), changed = false;
     var page = ready && vditor && state.mode === "ir" && vditor.vditor.ir.element;
@@ -3762,6 +3778,7 @@
     if (!dt.files || dt.files.length === 0) {
       if (e.type === "drop") { dropInSource(e, dt); }
       if (e.type === "paste") {
+        if (state.mode === "ir") { normalizePasteSelection(); }
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteRule(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
