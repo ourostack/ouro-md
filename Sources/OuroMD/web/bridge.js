@@ -3839,7 +3839,7 @@
       (page.nodeName === "P" ? [page] : page.querySelectorAll("p")).forEach(function (line) {
         var sign = /^\s*(?:[-+]|\d{1,9}[.)])\s+/.exec(line.textContent), left = sign && !before ? sign[0].length : 0;
         var texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT), text;
-        while (left && (text = texts.nextNode())) {
+        while (left && (text = texts.nextNode()) && !text.parentElement.closest(PASTED_MARKS)) {
           var part = Math.min(left, text.length);
           text.deleteData(0, part);
           left -= part;
