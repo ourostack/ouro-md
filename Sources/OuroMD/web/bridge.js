@@ -1720,44 +1720,58 @@
   var HTML_BLOCK = /^<(?:!--|[?!]|\/?(?:address|article|aside|base|blockquote|body|center|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|iframe|li|link|main|menu|nav|ol|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul|video)\b)/i;
   var HTML_BLOCK_ENDS = [[/^<!--/, /-->/], [/^<(?:pre|script|style|textarea)\b/i, /<\/(?:pre|script|style|textarea)>/i]];
 
-  // Whether every block in these lines ends when the first line is in a formula block (`inBlock`), or in words. A `$$`
-  // at the start of a line can also end a formula in the words above it, so both readings are followed. Each reading is
-  // at a "words", an "open" formula in them, or the pattern of the line that ends the block it's in.
-  function blocksEnd(rows, inBlock) {
-    var FORMULA_ENDS = "\\$\\$[ \\t]*$", readings = [inBlock ? FORMULA_ENDS : "words"];
-    rows.forEach(function (row) {
-      var next = [], go = function (to) { if (next.indexOf(to) < 0) { next.push(to); } };
-      var bare = row.replace(/^[ \t>]+/, ""), text = bare.replace(/^(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)+/, "");
-      var fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(text), signs = 0;
-      text.replace(new RegExp(PIECES.source, "gi"), function (piece) { signs += piece === "$$"; });
-      readings.forEach(function (at) {
-        if (at !== "words" && at !== "open") { go(new RegExp(at).test(row) ? "words" : at); return; }
-        if (!bare || STARTS_A_BLOCK.test(bare)) { at = "words"; }
-        if (fence) { go("^[ \\t>]*\\" + fence[0][0] + "{" + fence[0].length + ",}[ \\t]*$"); return; }
-        if (HTML_BLOCK.test(text)) { go("^[ \\t>]*$"); return; }
-        if (/^\$\$/.test(text) && signs % 2) {
-          go(FORMULA_ENDS);
-          if (at === "open") { go("words"); }
-        } else {
-          go((at === "open") === (signs % 2 > 0) ? "words" : "open");
-        }
-      });
-      readings = next;
-    });
-    return readings.some(function (at) { return at === "words" || at === "open" || at === "^[ \\t>]*$"; });
+  // For each of these lines, how many `$$` from there on are left without a partner, when the line is reached in words,
+  // in a formula those words `open`, or in a formula block. Infinity: a block never ends, so it takes in all that follows.
+  // A `$$` at the start of a line can end a formula in the words above it or open a block, so the better one counts.
+  function signsLeft(rows) {
+    var count = rows.length, left = { words: [], open: [], block: [] }, html = [];
+    left.words[count] = html[count] = 0;
+    left.open[count] = 1;
+    left.block[count] = Infinity;
+    for (var i = count - 1; i >= 0; i--) {
+      var row = rows[i], after = i + 1, bare = row.replace(/^[ \t>]+/, ""), text = bare.replace(/^(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)+/, "");
+      var fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/.exec(text), tag = !fence && HTML_BLOCK.test(text), odd = signsIn(text) % 2 > 0;
+      left.block[i] = /\$\$[ \t]*$/.test(row) ? left.words[after] : left.block[after];
+      html[i] = bare ? html[after] : left.words[after];
+      if (fence) {
+        var ends = new RegExp("^[ \\t>]*\\" + fence[0][0] + "{" + fence[0].length + ",}[ \\t]*$");
+        while (after < count && !ends.test(rows[after])) { after++; }
+        left.words[i] = after < count ? left.words[after + 1] : Infinity;
+      } else {
+        left.words[i] = tag ? html[after] : !odd ? left.words[after] : /^\$\$/.test(text) ? left.block[after] : left.open[after];
+      }
+      left.open[i] = fence || tag || !bare || STARTS_A_BLOCK.test(bare) ? 1 + left.words[i] :
+        odd ? Math.min(left.words[after], /^\$\$/.test(text) ? 1 + left.block[after] : Infinity) :
+        Math.min(left.open[after], WHOLE_BLOCK.test(text) ? 1 + left.words[after] : Infinity);
+    }
+    return left;
   }
 
-  // Whether the `$$` a line starts with opens a block, though a formula in the words above could end there. `rows` are
-  // the lines after it, as far as its list item or quote goes. When both can be, words are what no text is lost by.
-  function opensBlock(line, rows) {
-    var next = line.indexOf("$$", 2);
-    if (next >= 0) { return next > 2 && next === line.length - 2; }
-    var last = rows.findIndex(function (row) { return /\$\$[ \t]*$/.test(row); });
-    if (last < 0 || !/[^\s$]/.test(line + rows.slice(0, last + 1).join("")) || !blocksEnd(rows, true)) { return false; }
-    if (!blocksEnd(rows, false)) { return true; }
-    if (line === "$$" && /^[ \t]*\$\$[ \t]*$/.test(rows[last])) { return true; }
-    return !/^\$\$[\s.,;:!?)]/.test(line) && !/\$\$.*\$\$/.test(rows[last]) &&
-      !rows.slice(0, last + 1).some(function (row) { return !/\S/.test(row) || STARTS_A_BLOCK.test(row); });
+  function signsIn(text) {
+    var signs = 0;
+    text.replace(new RegExp(PIECES.source, "gi"), function (piece) { signs += piece === "$$"; });
+    return signs;
+  }
+
+  var WHOLE_BLOCK = /^\$\$(?!\$\$)(?:(?!\$\$).)+\$\$[ \t]*$/;
+
+  // Whether the `$$` that `rows[at]` starts with opens a block, though a formula in the words above could end there.
+  function opensBlock(rows, at, left) {
+    var line = rows[at], after = at + 1, whole = WHOLE_BLOCK.test(line);
+    var block = 1 + (whole ? left.words : left.block)[after], words = (signsIn(line) % 2 ? left.words : left.open)[after];
+    if (!whole && line.indexOf("$$", 2) >= 0) { return false; }
+    if (block === Infinity || words === Infinity) { return block < Infinity; }
+    if (whole) { return block <= words; }
+    var last = after;
+    while (!/\$\$[ \t]*$/.test(rows[last])) { last++; }
+    if (/^\$\$[ \t]*$/.test(line)) {
+      // A block's formula starts right under its sign, and has none in it.
+      if (/^[ \t]*(?:$|\$\$)/.test(rows[after])) { return false; }
+      if (/^[ \t]*\$\$[ \t]*$/.test(rows[last]) && !/\$\$/.test(rows.slice(after, last).join("\n"))) { return true; }
+    } else if (/^\$\$[\s.,;:!?)]/.test(line)) { return false; }
+    if (block !== words) { return block < words; }
+    return !/\$\$.*\$\$/.test(rows[last]) &&
+      !rows.slice(after, last + 1).some(function (row) { return !/\S/.test(row) || STARTS_A_BLOCK.test(row); });
   }
 
   // A Markdown file, a paragraph or a cell at a time. Code, HTML and formula blocks stay as they are.
@@ -1797,7 +1811,7 @@
       }
       return { held: held, rest: rest };
     };
-    var properties = 0;
+    var properties = 0, parts = {};   // the lines of each list item or quote that needed a look ahead
     text.replace(/\r\n/g, "\n").split("\n").forEach(function (line, index, lines) {
       if (!index && /^---[ \t]*$/.test(line)) { properties = lines.findIndex(function (row, i) { return i && /^---[ \t]*$/.test(row); }); }
       if (index <= properties && properties > 1) { out.push(line); return; }
@@ -1827,10 +1841,18 @@
       } else if (/^\$\$/.test(rest)) {
         // It may be the end of a formula that starts further up.
         var above = words.join("\n") + "\n", close = rest.indexOf("$$", 2);
-        var ends = words.length && tableRule() < 0 && holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] === SIGN;
+        if (tableRule() >= 0) { above = above.replace(/^[^]*\|[^\n]*\n/, ""); }
+        var ends = above && words.length && holdSignsIn(above + line, false, oneLine)[above.length + line.indexOf("$$")] === SIGN;
         if (ends) {
-          for (var rows = [], i = index + 1, row; i < lines.length && (row = within(lines[i])).held === holders.length; i++) { rows.push(row.rest); }
-          ends = !opensBlock(rest, rows);
+          var key = holders.join(), part = parts[key];
+          if (!part || index >= part.start + part.rows.length) {
+            part = parts[key] = { start: index, rows: [] };
+            for (var i = index, row; i < lines.length && (i === index || (row = within(lines[i])).held === holders.length); i++) {
+              part.rows.push(i === index ? rest : row.rest);
+            }
+            part.left = signsLeft(part.rows);
+          }
+          ends = !opensBlock(part.rows, index - part.start, part.left);
         }
         if (!ends && (close < 0 || !/\S/.test(rest.slice(close + 2)))) { block = { ends: /\$\$[ \t]*$/, done: close >= 0 }; }
       } else if (HTML_BLOCK.test(rest) || (!words.length && /^<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?>$/i.test(rest))) {

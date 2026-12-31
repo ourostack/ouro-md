@@ -321,6 +321,22 @@ final class MathParagraphTests: XCTestCase {
         }
     }
 
+    func testFormulasThatEndOnALineOfTheirOwnKeepTheTextBelow() async throws {
+        for (text, saved, formulas) in [
+            ("The sum is $$\nx\n$$ and $$\ny\n$$ here.", nil, ["\nx\n", "\ny\n"]),
+            ("The sum is $$x$$ and $$y +\nz$$\n\nMore words.\n\n$$\na\n$$", nil, ["x", "y +\nz"]),
+            ("The sum is $$x +\ny$$ and $$z +\n$$\n\nMore words.", nil, ["x +\ny", "z +\n"]),
+            ("The sum is $$\nx\n$$\n\n$$y\nz\n$$", "The sum is $$\nx\n$$\n\n$$\ny\nz\n$$", ["\nx\n"]),
+            ("The sum is $$\nx\n$$\nMore words.\n$$y\nz\n$$", "The sum is $$\nx\n$$\nMore words.\n\n$$\ny\nz\n$$", ["\nx\n"]),
+            ("The sum is $$\nx\n$$\n| A | B |\n| --- | --- |\n| a | $$ |\n\n$$\ny\n$$",
+             "The sum is $$\nx\n$$\n\n\n| A | B  |\n| - | -- |\n| a | $$ |\n\n$$\ny\n$$", ["\nx\n"])
+        ] as [(String, String?, [String])] {
+            let typed = try await typing(["1"], after: "First", in: "First\n\n\(text)\n\nLast\n")
+            XCTAssertEqual(typed.formulas, formulas, text)
+            XCTAssertEqual(typed.saved, "First1\n\n\(saved ?? text)\n\nLast\n")
+        }
+    }
+
     func testAFormulaBlockStraightAfterATableIsKept() async throws {
         let typed = try await typing(["1"], after: "First", in: "First\n\n| A | B |\n| --- | --- |\n| $$ | $$x$$ |\n$$\na\n- b\n$$\n\nLast\n")
         XCTAssertEqual(typed.formulas, ["x"])
