@@ -1885,6 +1885,21 @@
     return out.join("\n");
   }
 
+  // The quotes, list items and footnotes a formula on the page is in: "q", an item's width, "f".
+  function placeOf(node) {
+    var place = [];
+    for (var up = node.parentElement; up; up = up.parentElement) {
+      if (up.nodeName === "BLOCKQUOTE") { place.push("q"); }
+      else if (/^footnotes-/.test(up.getAttribute("data-type") || "")) { place.push("f"); }
+      else if (up.nodeName === "LI") {
+        var list = up.parentElement, number = "";
+        if (list && list.nodeName === "OL") { number = String((parseInt(list.getAttribute("start"), 10) || 1) + Array.from(list.children).indexOf(up)); }
+        place.push(Math.max((up.getAttribute("data-marker") || "*").length, number.length + (number ? 1 : 0)));
+      }
+    }
+    return place.join(".");
+  }
+
   // The same for a page: each paragraph's own text, with the formulas already drawn in it.
   function holdSignsOnPage(html, oneLine) {
     // Two signs can be on either side of a tag: the caret, or a formula with one sign.
@@ -1897,9 +1912,11 @@
         var walk = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
         var leads = node.getAttribute("data-leads"), next = 0;
         leads = leads === null ? [] : leads.split(" ");
+        var place = "/" + placeOf(node);
         var lineBreak = function () {
           var lead = leads[next++];
-          return oneLine ? "\n" : lead === undefined || lead === "-" ? BREAK : FILE_BREAK + lead + LEAD_END;
+          // Those marks are right only where they were read. In another item or quote the line gets that one's.
+          return oneLine ? "\n" : lead === undefined || lead.slice(lead.indexOf("/")) !== place ? BREAK : FILE_BREAK + lead + LEAD_END;
         };
         while (walk.nextNode()) { walk.currentNode.data = walk.currentNode.data.replace(/\$/g, SIGN).replace(/\n/g, lineBreak); }
         code.prepend(SIGN);
@@ -1941,16 +1958,28 @@
   function keepLeadingMath(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
     var taken = /[\x11-\x14\ufdd4]/;   // text that already has one of the letters is left as it is
-    var signs = function (text) { return text.replace(/\x11|\ufdd4|%EF%B7%94/g, "$$").replace(/\x13[stq]*\x14|[\x12\x13]/g, "\n"); };
-    var LINE_BREAK = /\x13([stq]*)\x14|([\x12\x13])((?:[ \t]|&gt;)*)/g;
+    var signs = function (text) { return text.replace(/\x11|\ufdd4|%EF%B7%94/g, "$$").replace(/\x13[stq]*\/[qf\d.]*\x14|[\x12\x13]/g, "\n"); };
+    var LINE_BREAK = /\x13([stq]*\/[qf\d.]*)\x14|([\x12\x13])((?:[ \t]|&gt;)*)/g;
     var unquoted = function (math) { return math.replace(LINE_BREAK, "\n"); };
     // What each line of a formula starts with in the file, a letter for each mark, so that saving can write it back.
+    // `placed` adds where the formula is.
     var leads = function (math) {
       var found = [];
       math.replace(LINE_BREAK, function (all, kept, letter, lead) {
         found.push(kept !== undefined ? kept : letter === BREAK ? "-" : lead.replace(/&gt;/g, "q").replace(/ /g, "s").replace(/\t/g, "t"));
       });
       return found.length ? ' data-leads="' + found.join(" ") + '"' : "";
+    };
+    var placed = function (html) {
+      var formula = /<span data-two-signs="1" data-leads="([^"]*)"/g, page, spans, next = 0;
+      if (!formula.test(html)) { return html; }
+      page = document.createElement("template");
+      page.innerHTML = html;
+      spans = page.content.querySelectorAll("span[data-two-signs][data-leads]");
+      return html.replace(formula, function (all, found) {
+        var place = "/" + placeOf(spans[next++]);
+        return '<span data-two-signs="1" data-leads="' + found.split(" ").map(function (lead) { return lead === "-" ? lead : lead + place; }).join(" ") + '"';
+      });
     };
     // Those marks still fit while the formula is in as many quotes, or more. Otherwise its line gets `lead`.
     var leadFor = function (kept, lead) {
@@ -1968,14 +1997,14 @@
       var html = drawn(call.call(engine, hold(text)));
       return signs(!/[\x12\x13]/.test(html) ? html : drawn(call.call(engine, hold(text, true))));
     };
-    engine.Md2VditorIRDOM = function (text) { return taken.test(text) ? read.call(this, text) : safely(this, read, holdSigns, text); };
+    engine.Md2VditorIRDOM = function (text) { return taken.test(text) ? read.call(this, text) : placed(safely(this, read, holdSigns, text)); };
     engine.SpinVditorIRDOM = function (html) { return taken.test(html) ? redraw.call(this, html) : safely(this, redraw, holdSignsOnPage, html); };
     engine.VditorIRDOM2Md = function (html) {
       if (taken.test(html)) { return write.call(this, html); }
       return signs(write.call(this, holdSignsOnPage(html)).replace(/^.*[\x12\x13].*$/gm, function (line) {
         // A formula's next line stays in the quote or list its first line is in.
         var lead = /^(?:[ \t]|>|[-+*][ \t]|\d{1,9}[.)][ \t]|\[\^[^\]\n]+\]:[ \t]*)*/.exec(line)[0].replace(/\[\^[^\]\n]+\]:[ \t]*/g, "    ").replace(/[^>\s]/g, " ");
-        return line.replace(/\x13([stq]*)\x14|\x12/g, function (all, kept) { return "\n" + (kept === undefined ? lead : leadFor(kept, lead)); });
+        return line.replace(/\x13([stq]*)\/[qf\d.]*\x14|\x12/g, function (all, kept) { return "\n" + (kept === undefined ? lead : leadFor(kept, lead)); });
       }));
     };
     // Print and export read a formula only when it is on one line.

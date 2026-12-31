@@ -381,6 +381,31 @@ final class MathParagraphTests: XCTestCase {
         }
     }
 
+    // The marks a formula's lines had are right only in the item and quote they were read in.
+    func testIndentingAnItemMovesAllOfItsFormula() async throws {
+        let moved = "- a\n  - It is $$\n    x\n    $$ here.\n\nLast\n"
+        for (original, item, saved) in [
+            ("- a\n- It is $$\n  x\n  $$ here.\n\nLast\n", "It is", moved),
+            ("- a\n- It is $$\nx\n$$ here.\n\nLast\n", "It is", moved),
+            ("- a\n- b\n  > It is $$\n  > x\n  > $$ here.\n\nLast\n", "b", "- a\n  - b\n    > It is $$\n    > x\n    > $$ here.\n\nLast\n")
+        ] {
+            let found = try await web.callAsyncJavaScript("""
+            const pause = ms => new Promise(done => setTimeout(done, ms));
+            window.ouro.setValue(markdown);
+            await pause(300);
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            const walk = document.createTreeWalker(page.querySelectorAll('li')[1], NodeFilter.SHOW_TEXT);
+            while (walk.nextNode() && !walk.currentNode.data.startsWith(item)) {}
+            page.focus();
+            getSelection().collapse(walk.currentNode, 0);
+            page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true }));
+            await pause(300);
+            return window.ouro.getValue();
+            """, arguments: ["markdown": original, "item": item], contentWorld: .page) as? String
+            XCTAssertEqual(try XCTUnwrap(found).replacingOccurrences(of: "* ", with: "- ").replacingOccurrences(of: "\n    >\n", with: "\n"), saved)
+        }
+    }
+
     func testABlockUnderASentenceInAListOrAQuoteIsStillABlock() async throws {
         for mark in ["- ", "> "] {
             let typed = try await typing(["1"], after: "First", in: "First\n\n\(mark)It is $$ high:\n$$\nx\n$$\n\nLast\n")
