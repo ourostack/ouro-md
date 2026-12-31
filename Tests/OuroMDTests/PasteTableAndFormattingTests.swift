@@ -493,7 +493,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     /// ourostack/ouro-md#514
     func testASpaceBesideAnythingInlineInATableCellIsSaved() async throws {
-        for cell in ["k <b>y</b>", "k <i>y</i> z", "H <sub>2</sub> O", "k **y** z", "k `y` z", "k [y](https://e.com) z", "k $y$ z", "k $$y$$ z", #"k \* y"#, "k ~~y~~ z", "k\u{a0} <b>y</b>",
+        for cell in ["k <b>y</b>", "k <i>y</i> z", "H <sub>2</sub> O", "k **y** z", "k `y` z", "k [y](https://e.com) z", "k $y$ z", "k $$y$$ z", #"k \* y"#, "k ~~y~~ z", "k\u{a0} <b>y</b>", "20\u{202f}<em>kg</em>", "k\u{3000}**y**",
                      "k [y](u \"t\") z", "k ![y](u \"t\") z", "k %EF%B7%95 [y](https://e.com/%EF%B7%95z) z",
                      #"literal ](u "a <b>y</b>")"#, #"k [y](u "t *q") <b>z</b>"#] {
             let elsewhere = try await paste("x", in: inCell(cell), at: "First", after: 5)
@@ -570,9 +570,14 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
         let pasted = try await paste("x", html: #"<table><tr><th>a</th></tr><tr><td>a \* b</td></tr></table>"#, in: "First.", at: "First.", after: 6)
         XCTAssertTrue(pasted.contains(#"| a \\\* b |"#), pasted)
-        for (spaces, kept) in [("&nbsp;", "\u{a0}"), ("&nbsp;&nbsp;", "\u{a0}\u{a0}"), (" &nbsp;", " \u{a0}"), ("&nbsp; ", "\u{a0} ")] {
+        for (spaces, kept) in [("&nbsp;", "\u{a0}"), ("&nbsp;&nbsp;", "\u{a0}\u{a0}"), (" &nbsp;", " \u{a0}"), ("&nbsp; ", "\u{a0} "), ("  ", "  ")] {
             let hard = try await paste("x", html: "<table><tr><th>a</th></tr><tr><td>a\(spaces)\\* b</td></tr></table>", in: "First.", at: "First.", after: 6)
             XCTAssertTrue(hard.contains("| a\(kept)\\\\\\* b |"), hard)
+        }
+        for (html, kept) in [("20\u{202f}<em>kg</em>", "20\u{202f}*kg*"), ("20&#8239;<em>kg</em>", "20\u{202f}*kg*"), ("<b>20</b>\u{3000}kg", "**20**\u{3000}kg"), ("20 \u{202f}<em>kg</em>", "20 \u{202f}*kg*"), ("20<em>\u{202f}kg</em>", "20*kg*")] {
+            let other = try await paste("x", html: "<table><tr><th>a</th><th>b</th></tr><tr><td>\(html)</td><td>z</td></tr></table>", in: "First.", at: "First.", after: 6)
+            let row = other.components(separatedBy: "\n").last { $0.hasPrefix("|") } ?? ""
+            XCTAssertEqual(row.components(separatedBy: "|").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " ")) }, ["", kept, "z", ""], other)
         }
     }
 
@@ -584,6 +589,17 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(edited, "Firstx" + text.dropFirst(5))
         let title = try await paste("x", in: "First\n\n[x](u \"a &#xFDD5; b\")", at: "First", after: 5)
         XCTAssertTrue(title.contains(held) || title.contains("&#xFDD5;"), title)
+        for own in ["`&#xFDD5;`", "[x](u \"a &#xFDD5; b\")", "[x](u \"a &#64981B b\")", held, "`\(String(String.UnicodeScalarView((0xFDD5...0xFDDF as ClosedRange<UInt32>).compactMap(UnicodeScalar.init))))`"] {
+            let text = own + "\n\n" + inCell(#"_b_\| <b>c</b>"#), seen = try await shown(text)
+            XCTAssertEqual(seen["html"], "<em>b</em>| <b>c</b>", own)
+            let edited = try await paste("x", in: text, at: "First", after: 5)
+            XCTAssertTrue(edited.contains(" <b>c</b> |"), edited)
+            XCTAssertTrue(edited.contains(own) || own.contains("&#") && edited.contains(held), edited)
+        }
+        let every = String(String.UnicodeScalarView((Array(0xFDD5...0xFDDF) + Array(0xE000..<0xF8FF)).compactMap { UnicodeScalar(UInt32($0)) }))
+        let full = "First undefined\n\n`\(every)`\n\n" + inCell("k **y**")
+        let kept = try await paste("x", in: full, at: "First", after: 5)
+        XCTAssertTrue(kept.hasPrefix("Firstx undefined\n\n`\(every)`\n"))
         let pasted = try await paste("x", html: "<p>A&#xFDD6;B</p>", in: "First.", at: "First.", after: 6)
         XCTAssertTrue(pasted.contains("A\(hard)B"), pasted)
     }
@@ -607,9 +623,12 @@ final class PasteTableAndFormattingTests: XCTestCase {
             _ = try await paste(text, html: html, in: inCell(#"a \| z"#), at: "| z")
             try await assertSavedCell(shows: words + code)
         }
-        for html in [nil, #"<span> C:\</span>"#] {
-            _ = try await paste(#" C:\"#, html: html, in: inCell(#"a\| z"#), at: "| z")
-            try await assertSavedCell(shows: #"a C:\| z"#)
+        for (count, kept, rich) in [(1, 1, false), (1, 1, true), (2, 2, true), (3, 3, true), (4, 3, true)] {
+            let text = String(repeating: " ", count: count) + #"C:\"#
+            _ = try await paste(text, html: rich ? "<span>\(text)</span>" : nil, in: inCell(#"a\| z"#), at: "| z")
+            try await assertSavedCell(shows: "a" + String(repeating: " ", count: kept) + #"C:\| z"#)
+            let end = try await saved()
+            XCTAssertTrue(end.contains("| a" + String(repeating: " ", count: kept) + #"C:\"#), end)
         }
     }
 
@@ -619,7 +638,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         try await Task.sleep(for: .seconds(1))
         let first = try await saved().trimmingCharacters(in: .newlines)
         XCTAssertEqual(first.components(separatedBy: "\n").count, 5, first, line: line)
-        let columns = first.replacingOccurrences(of: #"\\"#, with: "").replacingOccurrences(of: #"\|"#, with: "").components(separatedBy: "\n").suffix(3).map { $0.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) } }
+        let columns = first.replacingOccurrences(of: "`[^`]*`", with: "", options: .regularExpression).replacingOccurrences(of: #"\\"#, with: "").replacingOccurrences(of: #"\|"#, with: "").components(separatedBy: "\n").suffix(3).map { $0.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) } }
         XCTAssertEqual(columns.map(\.count), [4, 4, 4], first, line: line)
         XCTAssertEqual(columns.first.map { Array($0.dropFirst().prefix(2)) }, ["Boat", "Colour"], first, line: line)
         XCTAssertEqual(columns.last?.dropFirst().first, "Swift", first, line: line)
