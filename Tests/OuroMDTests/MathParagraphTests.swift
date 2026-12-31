@@ -492,6 +492,24 @@ final class MathParagraphTests: XCTestCase {
         XCTAssertTrue(typed.saved.hasSuffix("| echo $$ | prints it  |\n| $$      | the number |\n\nLast\n"), typed.saved)
     }
 
+    func testRowsThatOnlyLookLikeASentenceStayInTheirTable() async throws {
+        for (table, last) in [
+            ("K | L\n--- | ---\necho $$\nkill $$\nc | d", "| c       | d |"),
+            ("A | B | C\n--- | --- | ---\nnorm $$|x|$$\n1 | 2 | 3", "| 1       | 2 | 3  |")
+        ] {
+            let typed = try await typing(["1"], after: "First", in: "First\n\n\(table)\n\nLast\n")
+            XCTAssertEqual(typed.formulas, [], table)
+            XCTAssertTrue(typed.saved.hasSuffix(" |\n\(last)\n\nLast\n"), typed.saved)
+        }
+    }
+
+    func testAFormulaWithWordsInItEndsWhereItsSignIs() async throws {
+        let original = "First\n\nIt is $$\nlargest of a,\nsmallest of b\n$$\nif a = b.\n\nThe size is $$x + 1\n$$\n\nLast\n"
+        let typed = try await typing(["1"], after: "First", in: original)
+        XCTAssertEqual(typed.formulas, ["\nlargest of a,\nsmallest of b\n", "x + 1\n"])
+        XCTAssertEqual(typed.saved, original.replacingOccurrences(of: "First", with: "First1"))
+    }
+
     func testAFormulaLineThatStartsWithABarIsNotATable() async throws {
         let original = "First\n\nIt is $$\n|x| +\n$$ here.\n\nLast\n"
         let typed = try await typing(["1"], after: "First", in: original)
