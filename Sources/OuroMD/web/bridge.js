@@ -1981,8 +1981,10 @@
         return part.replace(/\ufdd0/g, cell ? "|" : "\\|");
       });
     };
-    engine.SpinVditorIRDOM = function (html) { return redraw.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
+    engine.SpinVditorIRDOM = function (html) { return redraw.call(this, holdBars(html, false, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
     engine.VditorIRDOM2Md = function (html) { return write.call(this, holdBars(html)).replace(/\ufdd0/g, "\\|"); };
+    var print = engine.VditorIRDOM2HTML;
+    engine.VditorIRDOM2HTML = function (html) { return print.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
   }
 
   // Lute draws code that is only indented, but writes it back without its indent, as ordinary words. So each such block
@@ -2132,7 +2134,7 @@
     return before && !(pasted ? /^<\/t[dh]>/ : /^<(?:\/t[dh]|\/?table|li)[ >]|^<[^!][^>]* data-block=/).test(tag);
   }
 
-  function holdBars(html, pasted) {
+  function holdBars(html, pasted, redrawn) {
     if (!/<t[dh][ >]/.test(html)) { return html; }
     var cell = false, code = false, pre = false, slashes = "", tag = "";
     var inline = /^<(?!\/?(?:address|article|aside|blockquote|br|center|d[dlt]|div|figcaption|figure|footer|h[1-6r]|header|li|main|nav|[ou]l|p|pre|section|t[dhr]|table|tbody|tfoot|thead)\b)/;
@@ -2151,6 +2153,8 @@
       var length = part.length;
       if (cell) {
         part = part.replace(/(\\*)\|/g, function (all, own, at) {
+          // Lute takes a bar for the next column when the caret is between it and its backslash.
+          if (redrawn && !at && tag === "<wbr>") { return own + CELL_BAR; }
           // A pasted backslash is one of the words, except that code in a cell can't have one in front of a bar.
           return (!pasted || code) && ((at ? "" : slashes) + own).length % 2 ? all : own + CELL_BAR;
         });
@@ -2710,7 +2714,10 @@
         if (hasSelection) {
           var words = copiedWords(sel.getRangeAt(0));
           var indented = /^[^<]*<[^>]* data-indent=/.test(words.html);
-          md = lute.VditorIRDOM2Md(words.html);
+          var inside = sel.getRangeAt(0).commonAncestorContainer;
+          inside = (inside.nodeType === 1 ? inside : inside.parentElement).closest("td,th");
+          // The words of one cell come without the cell, and a table's Markdown needs a backslash before each bar.
+          md = lute.VditorIRDOM2Md(mode === "markdown" && inside ? holdBars("<td>" + words.html).slice(4) : words.html);
           md = indented ? md.replace(/^\n+|\s+$/g, "") : md.trim();
           plain = sel.toString();
           // The trim takes the spaces at the ends of the selection too, and they keep two words apart.
@@ -4010,6 +4017,14 @@
         else if (inside.contains(range.endContainer)) { part.setStart(range.endContainer, range.endOffset); }
         return hasWordsIn(part);
       };
+      // A backslash that's already there, or the last one pasted, stays a word when a bar comes right after it.
+      var beside = document.createRange();
+      beside.selectNodeContents(line);
+      beside.setEnd(range.startContainer, range.startOffset);
+      if (/^\\*\ufdd0/.test(lines) && /\\*$/.exec(beside.toString())[0].length % 2) { lines = "\\" + lines; }
+      beside.selectNodeContents(line);
+      beside.setStart(range.endContainer, range.endOffset);
+      if (/^\|/.test(beside.toString()) && /\\*$/.exec(lines)[0].length % 2) { lines += "\\"; }
       insertAtCursor((/^ /.test(text) && words(false) ? " " : "") + lines +
         (/ [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : ""));
       return;
@@ -4223,7 +4238,9 @@
     // together puts a non-breaking one in the file. A tab can't make a column there, so it's a space between two words.
     // Lute keeps the backslash of a bar in a link's address.
     return plain.trim().replace(code, function (run) { return run.replace(/\s*\n\s*/g, " "); }).replace(/\s*\n\s*/g, "<br />").replace(/[ \t]+/g, " ")
-      .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); }).replace(/\\?\|/g, "\\|");
+      .replace(/\]\((?:[^()\s]|\([^()\s]*\))*/g, function (link) { return link.replace(/\\?\|/g, "%7C"); })
+      // One backslash is only there for the bar. In a run of them, the pairs are words.
+      .replace(/\\*\|/g, function (bar) { return bar.slice(0, bar.length - (bar.length % 2 ? 1 : 2)) + CELL_BAR; });
   }
 
   function onTransfer(e) {
