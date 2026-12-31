@@ -168,8 +168,9 @@ run() {
     menu:*) menu "$a"; sleep 0.8;; click:*) click "$a";;
     drag:*) IFS='|' read -r x b c <<<"$a"; hand drag $(at "$x" "$b") $(at "$x" "$c") 200; sleep 0.4;;
     move:*) IFS='|' read -r x b c h how <<<"$a"; hand move $(at "$x" "$b") $(at "$c" "$h") $how; sleep 0.8;;
+    moveq:*) IFS='|' read -r x b c h how <<<"$a"; hand move $(at "$x" "$b") $(at "$c" "$h") $how;;
     optword) hand optword; sleep 0.3;;
-    two) printf 'Boats sail.\n\nOther end\n' > "$D/other-$n.md"; cp "$D/other-$n.md" "$D/other-was.md"; o="$D/other-$n.md"; open -a "$app" "$o"; sleep 3; tile; [[ -n "$SRC2" ]] && { key cmd+/; sleep 1.5; }; "$T/ax" windows "$(pid)" | grep window;;
+    two) printf '%b' "${OTHER:-Boats sail.\n\nOther end\n}" > "$D/other-$n.md"; cp "$D/other-$n.md" "$D/other-was.md"; o="$D/other-$n.md"; open -a "$app" "$o"; sleep 3; tile; [[ -n "$SRC2" ]] && { key cmd+/; sleep 1.5; }; "$T/ax" windows "$(pid)" | grep window;;
     othersame) key cmd+s; sleep 1; cmp -s "$D/other-was.md" "$o"; verdict $? "the other file is as it was";;
     span:*) IFS='|' read -r x b c h <<<"$a"; hand drag $(at "$x" "$b") $(at "$c" "$h") 200; sleep 0.4;;
     shiftclick:*) IFS='|' read -r x b <<<"$a"; hand clickshift $(at "$x" "$b"); sleep 0.4;;
