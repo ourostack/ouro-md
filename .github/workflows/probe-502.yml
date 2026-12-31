@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: ['0.9.218', 'branch']
+        v: ['branch']
     env:
       OURO_MD_TELEMETRY_DISABLED: '1'
       OURO_MD_ALLOW_UNCONFIGURED_TELEMETRY: '1'

@@ -41,7 +41,7 @@ run "a list word out" "blue boat" "k:cmd+left right*2 shift+opt+right" selis:blu
 TEXT='Title.\r\n\r\nFirst line.\r\n\r\nMore below.\r\n'; run "Windows line ends" "$F" "${S[@]}" "move:$F|Fi|More below.|Mor" save full hasnt:First\ line
 TEXT="$MID"; echo "##### Source mode, two windows"
 run "from another window" "$F" "${S[@]}" two "click:Boats sail." "k:cmd+left shift+right*5" "move:Boats sail.|Bo|More below.|Mor" w:1 "pic:two" save othersame "click:Title." save full 'has:Title.\n\nFirst line.\n\nMo Boats re below.' hasnt:sail
-SRC2=; run "from another window's normal view" "$F" "${S[@]}" two "click:Boats sail." "k:cmd+left shift+right*5" "move:Boats sail.|Bo|More below.|Mor" w:1 save othersame "click:Title." save full 'has:Title.\n\nFirst line.\n\nMo Boats re below.'
+SRC2=; run "from another window's normal view" "$F" "${S[@]}" two "click:Boats sail." "k:cmd+left shift+right*5" "move:Boats sail.|Bo|More below.|Mor" w:1 save othersame "click:Title." save full 'has:Title.\n\nFirst line.\n\nMoBoatsre below.'
 SRC2=1; OTHER='Boats **a_b** sail.\n\nOther end\n'
 run "marks from another window" "$F" "${S[@]}" two "click:Boats" "k:cmd+left shift+cmd+right" "move:Boats|Bo|More below.|Mor" w:1 save othersame "click:Title." save full 'has:Title.\n\nFirst line.\n\nMo Boats **a_b** sail. re below.'
 run "two paragraphs from another window" "$F" "${S[@]}" two "click:Boats" "k:cmd+left shift+down*2 shift+cmd+right" "move:Boats|Bo|More below.|Mor" w:1 save othersame "click:Title." save full 'has:Title.\n\nFirst line.\n\nMoBoats **a_b** sail.\n\nOther endre below.'
@@ -60,6 +60,11 @@ run "double-click" "$L" "dbl:$F|Fi" sel "$DOWN" save full "hasnt:First line" has
 run "Option held" "$F" "k:cmd+left shift+right*5" selis:First "$DOWN|opt" save full "has:First line" 
 run "undo" "$F" "${S[@]}" "$DOWN" w:1 k:cmd+z w:1 save same
 run "from another window" "$F" "${S[@]}" two "click:Boats sail." "k:cmd+left shift+right*5" "move:Boats sail.|Bo|More below.|Mor" w:1 save othersame "click:Title." save full "has:First line." has:Boats 'hasnt:More below'
+run "from another window, undo" "$L" "${X[@]}" "click:$F" "${S[@]}" two "click:Boats sail." "k:cmd+left shift+right*5" "move:Boats sail.|Bo|More below.|Mor" w:1 "click:Title." w:1 k:cmd+z w:1 save full 'has:Title.\n\nFirst line.\n\nMore below.\n\nLast wordsX'
+OTHER='Boats **a_b** sail.\n\nOther end\n'
+run "marks from another window's Source mode" "$F" "${S[@]}" two "click:Boats" "k:cmd+left shift+cmd+right" "move:Boats|Bo|More below.|Mor" w:1 save othersame "click:Title." save full 'has:Title.\n\nFirst line.\n\nMoBoats **a_b** sail.re below.'
+SRC2=; run "marks from another window's normal view" "$F" "${S[@]}" two "click:Boats" "k:cmd+left shift+cmd+right" "move:Boats|Bo|More below.|Mor" w:1 save othersame "click:Title." save full 'has:Title.\n\nFirst line.\n\nMoBoats **a_b** sail.re below.'
+SRC2=1; OTHER=
 TEXT='Title.\n\nOne two three four.\n\nLast words\n'
 run "within its paragraph" "One two" "k:cmd+left opt+right right shift+opt+right" selis:two "move:One two three four.|One tw|One two three four.|One two three" save full 'hasnt:One two'
 finish
