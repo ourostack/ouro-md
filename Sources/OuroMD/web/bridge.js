@@ -1610,6 +1610,67 @@
     };
   }
 
+  var rawTextOpening = /<(?:iframe|textarea|title|script|style|xmp|noscript|noembed|noframes|plaintext)(?=[\s/>])/i;
+
+  // An unclosed raw-text element in Lute's preview can swallow the rest of the editor when the browser parses it.
+  // Hide its opening tag from Lute, then put it back as an HTML marker, not as executable preview HTML.
+  function keepUnclosedHTML(engine) {
+    var read = engine.Md2VditorIRDOM;
+    engine.Md2VditorIRDOM = function (text) {
+      var tags = [], prefix = "OUROHTMLTOKEN";
+      while (text.indexOf(prefix) !== -1) { prefix += "X"; }
+      var held = text.replace(/<(iframe|textarea|title|script|style|xmp|noscript|noembed|noframes|plaintext)(?=[\s/>])(?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?|\s*\/)*\s*>/gi,
+        function (tag, name, offset) {
+          var lower = name.toLowerCase(), rest = text.slice(offset + tag.length);
+          if (!/^(script|style|textarea)$/.test(lower)) { rest = rest.split(/\r?\n[ \t]*\r?\n/, 1)[0]; }
+          var close = new RegExp("</" + name + "\\s*>", "i").exec(rest);
+          if (!/\/\s*>$/.test(tag) && lower !== "plaintext" && close) {
+            if (lower !== "script" || rest.slice(0, close.index).indexOf("<!--") < 0) { return tag; }
+            var probe = document.createElement("template");
+            probe.innerHTML = tag + rest.slice(0, close.index + close[0].length) + "<i data-ouro-end></i>";
+            if (probe.content.querySelector("i[data-ouro-end]")) { return tag; }
+          }
+          var token = prefix + tags.length + "END";
+          tags.push(tag);
+          return token;
+        });
+      if (!tags.length) { return read.apply(this, arguments); }
+      var page = document.createElement("template");
+      page.innerHTML = read.call(this, held);
+      var pattern = new RegExp(prefix + "(\\d+)END", "g");
+      function original(value) {
+        return value.replace(pattern, function (_, index) { return tags[Number(index)]; });
+      }
+      page.content.querySelectorAll("*").forEach(function (element) {
+        Array.from(element.attributes).forEach(function (attribute) {
+          if (attribute.value.indexOf(prefix) !== -1) { element.setAttribute(attribute.name, original(attribute.value)); }
+        });
+      });
+      var walk = document.createTreeWalker(page.content, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT), nodes = [], node;
+      while ((node = walk.nextNode())) { if (node.data.indexOf(prefix) !== -1) { nodes.push(node); } }
+      nodes.forEach(function (textNode) {
+        if (textNode.nodeType === Node.COMMENT_NODE) { textNode.data = original(textNode.data); return; }
+        if (textNode.parentElement && textNode.parentElement.closest("code, pre, .vditor-ir__preview")) {
+          textNode.data = original(textNode.data);
+          return;
+        }
+        var parts = textNode.data.split(pattern), fragment = document.createDocumentFragment();
+        parts.forEach(function (part, index) {
+          if (index % 2 === 0) { fragment.appendChild(document.createTextNode(part)); return; }
+          var marker = document.createElement("span"), code = document.createElement("code");
+          marker.setAttribute("data-type", "html-inline");
+          marker.className = "vditor-ir__node";
+          code.className = "vditor-ir__marker";
+          code.textContent = tags[Number(part)];
+          marker.appendChild(code);
+          fragment.appendChild(marker);
+        });
+        textNode.replaceWith(fragment);
+      });
+      return page.innerHTML;
+    };
+  }
+
   // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,
   // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways.
   var CELL_BAR = "\ufdd0";
@@ -1914,12 +1975,13 @@
 
   function create() {
     ready = false;
+    var deferIRValue = state.mode !== "sv" && rawTextOpening.test(state.value);
     document.body.classList.toggle("ouro-source-mode", state.mode === "sv");
     vditor = new Vditor("editor", {
       cdn: "vditor",
       lang: "en_US",
       mode: state.mode,
-      value: withOpeningRule(state.value),   // Vditor reads this before keepOpeningRules is in place
+      value: deferIRValue ? "" : withOpeningRule(state.value),   // Vditor reads this before the guards are in place
       placeholder: "Start writing — Markdown renders as you type.",
       theme: state.uiTheme,
       cache: { enable: false },
@@ -1963,9 +2025,12 @@
         if (state.mode === "sv") {
           vditor.getValue = function () { return (this.vditor.sv.element.textContent + "\n").replace(/\n\n$/, "\n"); };
           keepSourceText(vditor.vditor.lute);
-        } else { keepBarsInCells(vditor.vditor.lute); }
+        } else {
+          keepBarsInCells(vditor.vditor.lute);
+          keepUnclosedHTML(vditor.vditor.lute);
+        }
         keepPicturesOutOf(vditor.vditor.lute);
-        if (state.mode === "sv" || /^[ >]*\|.*\\\|.*$/m.test(state.value)) {
+        if (deferIRValue || state.mode === "sv" || /^[ >]*\|.*\\\|.*$/m.test(state.value)) {
           vditor.setValue(state.value, true);   // Vditor read the text before these guards were in place
         }
         applyHeaderFlowPadding();

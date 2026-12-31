@@ -96,6 +96,23 @@ final class TypingCountsAtOnceTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Last."))
     }
 
+    func testOpeningAndSavingFileWithSelfClosedIframeKeepsAllParagraphs() async throws {
+        let original = "Top line\n\n<iframe src=\"about:blank\" />\n\nMiddle words\n\nLast\n"
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertTrue(model.loadInitialFile(file.path))
+        for _ in 0..<200 where try await text().contains("Middle words") == false {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let page = try await text()
+        XCTAssertTrue(page.contains("Middle words"), page)
+        XCTAssertTrue(page.contains("Last"), page)
+        try await type(" edited")
+        model.save()
+        try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
+                       original.replacingOccurrences(of: "Top line", with: "Top line edited"))
+    }
+
     func testUnclosedRawHTMLKeepsFollowingParagraphsWhenEditedAndSaved() async throws {
         let tags = ["iframe", "textarea", "title", "script", "style", "xmp", "noscript",
                     "noembed", "noframes", "plaintext"]
@@ -127,6 +144,33 @@ final class TypingCountsAtOnceTests: XCTestCase {
                                    "\(tag) \(ending), inline: \(inline)")
                 }
             }
+        }
+    }
+
+    func testRawHTMLProtectionDoesNotExecuteScriptsOrChangeCode() async throws {
+        let examples = [
+            "```html\n<iframe />\n```\n\nLast\n",
+            "`<textarea />` and text\n\nLast\n",
+            "<iframe>\n\nMiddle words\n\nLast\n\n`</iframe>`\n",
+            "<iframe title=Don't>\n\nMiddle words\n\nLast\n",
+            "<iframe data-example=\"a > b\" />\n\nMiddle words\n\nLast\n",
+            "<script><!--<script></script>\n\nMiddle words\n\nLast\n",
+            "<script>window.__rawHTMLRan = true</script>\n\nLast\n",
+            "<script />\n\nwindow.__rawHTMLRan = true\n\nLast\n"
+        ]
+        for original in examples {
+            let result = try await web.callAsyncJavaScript("""
+            window.__rawHTMLRan = false;
+            window.ouro.setValue(original);
+            await new Promise(resolve => setTimeout(resolve, 100));
+            const page = document.querySelector('.vditor-ir .vditor-reset');
+            return { markdown: window.__ouroEditor.getValue(), text: page.textContent,
+                     ran: window.__rawHTMLRan };
+            """, arguments: ["original": original], contentWorld: .page) as? [String: Any]
+            let state = try XCTUnwrap(result)
+            XCTAssertEqual(state["markdown"] as? String, original)
+            XCTAssertTrue((state["text"] as? String ?? "").contains("Last"))
+            XCTAssertEqual(state["ran"] as? Bool, false)
         }
     }
 
