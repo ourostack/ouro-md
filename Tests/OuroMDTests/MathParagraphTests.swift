@@ -447,6 +447,58 @@ final class MathParagraphTests: XCTestCase {
         XCTAssertTrue(typed.saved.hasSuffix("| $$ | $$x$$ |\n\n$$\na\n- b\n$$\n\nLast\n"), typed.saved)
     }
 
+    // Lute leaves out an empty line at the start of a block's formula, and puts one between a block and the words around it.
+    func testBlocksThatStartWithAnEmptyLineLeaveTheSentencesAroundThemAlone() async throws {
+        let blocks = "$$\n\na\n$$\nso\n\n$$\n\nc\n$$\nThis gives $$b$$\n\nLast\n"
+        let written = "$$\na\n$$\n\nso\n\n$$\nc\n$$\n\nThis gives $$b$$\n\nLast\n"
+        for (words, formulas) in [
+            ("The sum is $$\nx\n$$\nwhich is big.\n\n", ["\nx\n", "b"]),
+            ("It costs $$ now.\n\nThe sum is $$\nx\n$$\nwhich is big.\n\n", ["\nx\n", "b"]),
+            ("It is $$ high:\n", ["b"])
+        ] {
+            let typed = try await typing(["1"], after: "First", in: "First\n\n" + words + blocks)
+            XCTAssertEqual(typed.formulas, formulas, words)
+            XCTAssertEqual(typed.saved, "First1\n\n" + words + (words.hasSuffix(":\n") ? "\n" : "") + written)
+        }
+    }
+
+    func testASignOnItsOwnLeavesABlockThatStartsWithAnEmptyLineAlone() async throws {
+        let typed = try await typing(["1"], after: "First", in: "First\n\nIt is $$ high:\n$$\n\nx\n$$\n\n$$b$$\n")
+        XCTAssertEqual(typed.formulas, [])
+        XCTAssertEqual(typed.saved, "First1\n\nIt is $$ high:\n\n$$\nx\n$$\n\n$$\nb\n$$\n")
+    }
+
+    // Lute takes a line straight under a table for a row, and leaves out what doesn't fit in the table's columns.
+    func testAFormulaWithBarsStraightUnderATableKeepsItsSentence() async throws {
+        let table = "K | L\n--- | ---\nc | d\n", drawn = "| K | L |\n| - | - |\n| c | d |\n"
+        for (text, formula) in [
+            ("It is $$|x| +\n$$ here.", "|x| +\n"),
+            ("It is $$\n|x| +\n$$ here.", "\n|x| +\n"),
+            ("It is $$|x| +\ny$$ here.", "|x| +\ny"),
+            ("It is $$|x|$$ here.", "|x|")
+        ] {
+            let typed = try await typing(["1"], after: "First", in: "First\n\n\(table)\(text)\n\nLast\n")
+            XCTAssertEqual(typed.formulas, [formula], text)
+            XCTAssertEqual(typed.saved, "First1\n\n\n\(drawn)\n\(text)\n\nLast\n")
+        }
+        let quoted = try await typing(["1"], after: "First", in: "First\n\n> K | L\n> --- | ---\n> c | d\n> It is $$|x| +\n> $$ here.\n\nLast\n")
+        XCTAssertEqual(quoted.formulas, ["|x| +\n"])
+        XCTAssertTrue(quoted.saved.hasSuffix("> | c | d |\n>\n> It is $$|x| +\n> $$ here.\n\nLast\n"), quoted.saved)
+    }
+
+    func testARowWithASignOfItsOwnStaysInItsTable() async throws {
+        let typed = try await typing(["1"], after: "First", in: "First\n\nRun | Does\n--- | ---\necho $$ | prints it\n$$ | the number\n\nLast\n")
+        XCTAssertEqual(typed.formulas, [])
+        XCTAssertTrue(typed.saved.hasSuffix("| echo $$ | prints it  |\n| $$      | the number |\n\nLast\n"), typed.saved)
+    }
+
+    func testAFormulaLineThatStartsWithABarIsNotATable() async throws {
+        let original = "First\n\nIt is $$\n|x| +\n$$ here.\n\nLast\n"
+        let typed = try await typing(["1"], after: "First", in: original)
+        XCTAssertEqual(typed.formulas, ["\n|x| +\n"])
+        XCTAssertEqual(typed.saved, original.replacingOccurrences(of: "First", with: "First1"))
+    }
+
     func testSignsInAFilesPropertiesLeaveItsFormulasAlone() async throws {
         let typed = try await typing(["1"], after: "First", in: "---\nk: |\n  a\n\n  $$\nq: 1\n---\n\nThe $$x$$ and $$y$$ here.\n\nFirst\n")
         XCTAssertEqual(typed.formulas, ["x", "y"])
