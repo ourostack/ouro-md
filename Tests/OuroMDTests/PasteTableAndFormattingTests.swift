@@ -562,13 +562,15 @@ final class PasteTableAndFormattingTests: XCTestCase {
     }
 
     func testTheMarksForSpacesStayWhereSomeoneWroteThem() async throws {
-        let text = "First\n\nk `data\u{fdd5}\u{2003}tail`"
+        // Swift takes neither of them as an escape.
+        let held = String(UnicodeScalar(UInt32(0xFDD5))!), hard = String(UnicodeScalar(UInt32(0xFDD6))!)
+        let text = "First\n\nk `data\(held)\u{2003}tail`"
         let edited = try await paste("x", in: text, at: "First", after: 5)
         XCTAssertEqual(edited, "Firstx" + text.dropFirst(5))
         let title = try await paste("x", in: "First\n\n[x](u \"a &#xFDD5; b\")", at: "First", after: 5)
-        XCTAssertTrue(title.contains("\u{fdd5}") || title.contains("&#xFDD5;"), title)
+        XCTAssertTrue(title.contains(held) || title.contains("&#xFDD5;"), title)
         let pasted = try await paste("x", html: "<p>A&#xFDD6;B</p>", in: "First.", at: "First.", after: 6)
-        XCTAssertTrue(pasted.contains("A\u{fdd6}B"), pasted)
+        XCTAssertTrue(pasted.contains("A\(hard)B"), pasted)
     }
 
     func testATitledLinkOrPictureInATableCellIsPrintedAsOne() async throws {
