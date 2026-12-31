@@ -2401,6 +2401,7 @@
     el.__ouroImg = true;
     el.addEventListener("paste", onTransfer, true);
     el.addEventListener("drop", onTransfer, true);
+    el.addEventListener("dragstart", dragFromSource, true);
     el.addEventListener("input", plainSpaceBeforeWord, true);
     el.addEventListener("mousedown", caretMoved, true);
     el.addEventListener("keydown", caretMoved, true);
@@ -3184,21 +3185,61 @@
     });
   }
 
-  // Words dragged within Source mode's text. WebKit would drop them as rich text, which splits the line's block and loses a line end.
-  function dropInSource(e, dt) {
-    var side = vditor.vditor.sv.element, sel = window.getSelection();
-    if (state.mode !== "sv" || !state.editable || !dt.getData("application/editor") || !sel.rangeCount) { return; }
-    var words = sel.getRangeAt(0), spot = document.caretRangeFromPoint(e.clientX, e.clientY);
-    if (!spot || !side.contains(spot.startContainer) || !side.contains(words.commonAncestorContainer)) { return; }
+  // Another window or app would get the words as rich text, and reading that back as Markdown changes them.
+  function dragFromSource(e) {
+    var words = window.getSelection().toString() && window.getSelection().getRangeAt(0);
+    if (state.mode === "sv" && words && e.dataTransfer && vditor.vditor.sv.element.contains(words.commonAncestorContainer)) {
+      e.dataTransfer.clearData();
+      e.dataTransfer.setData("text/plain", words.toString());
+    }
+  }
+
+  // Text from another window or app is pasted where it was dropped. Vditor would paste it over the selection, and WebKit's own drop
+  // can't be undone. Source mode's plain text needs no reading, so dropInSource takes it.
+  function pasteDrop(e, dt) {
+    var side = editingSurface(), html = dt.getData("text/html"), text = dt.getData("text/plain"), source = state.mode === "sv";
+    var spot = document.caretRangeFromPoint(e.clientX, e.clientY), under = document.elementFromPoint(e.clientX, e.clientY);
+    // A block's drawing isn't in the file, so words dropped into it would be lost. Leave them where they came from.
+    if ([under, spot && spot.startContainer.parentElement].some(function (place) { return place && place.closest(".vditor-ir__preview"); })) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (!state.editable || dt.getData("application/editor") || !(html || (text && !source)) || !spot || !side.contains(spot.startContainer)) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
-    var was = side.textContent, all = was, text = words.toString(), from = sourceOffset(words.startContainer, words.startOffset), to = from + text.length;
-    var at = sourceOffset(spot.startContainer, spot.startOffset);
-    if (!text || (!e.altKey && at >= from && at <= to)) { return; }
+    var at = source && sourceOffset(spot.startContainer, spot.startOffset), carried = new DataTransfer();
+    if (html) { carried.setData("text/html", html); }
+    carried.setData("text/plain", text);
+    side.focus({ preventScroll: true });
+    if (source) {
+      recordSourceEdits();
+      putSourceCursor(side, at);
+    } else { window.getSelection().collapse(spot.startContainer, spot.startOffset); }
+    var near = window.getSelection().focusNode;
+    (near.nodeType === 1 ? near : near.parentElement).dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: carried }));
+  }
+
+  // Words dragged within Source mode's text, or plain text dragged into it. WebKit would drop them as rich text, which splits the line's block and loses a line end.
+  function dropInSource(e, dt) {
+    // Only the page a drag began in can read this, so the words are the ones selected here.
+    var own = !!dt.getData("application/editor");
+    var side = vditor.vditor.sv.element, sel = window.getSelection();
+    if (state.mode !== "sv" || !state.editable || (own ? !sel.rangeCount : dt.getData("text/html") || !dt.getData("text/plain"))) { return; }
+    var words = own ? sel.getRangeAt(0) : null, spot = document.caretRangeFromPoint(e.clientX, e.clientY);
+    if (!spot || !side.contains(spot.startContainer) || (own && !side.contains(words.commonAncestorContainer))) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var was = side.textContent, all = was, text = own ? words.toString() : dt.getData("text/plain").replace(/\r\n?/g, "\n");
+    var at = sourceOffset(spot.startContainer, spot.startOffset), from = own ? sourceOffset(words.startContainer, words.startOffset) : at;
+    var to = own ? from + text.length : at;
+    // Option copies. The event's altKey is the last key press the page saw, which may be long over; this is the drag as it is now.
+    var copies = !own || dt.effectAllowed === "copy";
+    if (!text || (!copies && at >= from && at <= to)) { return; }
     // Whole words bring the space they need, as they do in any Mac app.
-    var whole = /^\S(?:.*\S)?$/.test(text) && !(WORD_END.test(was.slice(0, from)) && WORD_START.test(text)) &&
-      !(WORD_END.test(text) && WORD_START.test(was.slice(to)));
-    if (!e.altKey) {
+    var whole = /^\S(?:.*\S)?$/.test(text) && (!own || (!(WORD_END.test(was.slice(0, from)) && WORD_START.test(text)) &&
+      !(WORD_END.test(text) && WORD_START.test(was.slice(to)))));
+    if (!copies) {
       var before = all.slice(0, from), after = all.slice(to), later = at >= to;
       if (later) { at -= to; }
       // A word takes the space beside it along, except one that belongs to a marker such as "- ".
@@ -3216,13 +3257,26 @@
     if (whole && /[\p{L}\p{N}.,;:!?)]$/u.test(left) && /^[\p{L}\p{N}(]/u.test(text) && !UNSPACED.test(left.slice(-1) + text.charAt(0))) { left += " "; }
     var end = left.length + text.length;
     if (whole && /[\p{L}\p{N}.,;:!?)]$/u.test(text) && /^[\p{L}\p{N}(]/u.test(right) && !UNSPACED.test(text.slice(-1) + right.charAt(0))) { right = " " + right; }
-    if (left + text + right !== was) { setSourceText(left + text + right, end); }
+    if (left + text + right !== was) {
+      recordSourceEdits();
+      setSourceText(left + text + right, end);
+    }
     side.focus({ preventScroll: true });
   }
 
   var WORD_START = /^[\p{L}\p{N}]/u, WORD_END = /[\p{L}\p{N}]$/u;
   // Scripts written without spaces between words.
   var UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+  // Vditor adds an edit to undo 0.8 seconds after it. Add one still waiting now, so it's a step of its own and undoing at once finds it.
+  function recordSourceEdits() {
+    var inner = vditor.vditor, side = inner.sv.element, undo = inner.undo;
+    if (inner.currentMode !== "sv" || inner.sv.composingLock) { return; }
+    var known = new DOMParser().parseFromString(undo.sv.lastText, "text/html").body.textContent;
+    if (known === side.textContent) { return; }
+    clearTimeout(inner.sv.processTimeoutId);
+    undo.addToUndoStack(inner);
+  }
 
   // Vditor draws the new text and adds it to undo.
   function setSourceText(text, cursor) {
@@ -3962,21 +4016,16 @@
     clean.setData("text/plain", fence + "\n" + code.replace(/\n+$/, "") + "\n" + fence);
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     paste.ouroBelowTable = true;
-    pasteInEditor(paste);
+    vditor.vditor.ir.element.dispatchEvent(paste);
     return true;
   }
 
-  function under(e, selector) {
-    var at = e.target.nodeType === 1 ? e.target : e.target.parentElement;
-    return at && at.closest(selector);
-  }
-
-  // Vditor writes what lands on inline code into it, line ends too, which would split a table's row. It does the same
-  // with several lines dropped anywhere in a cell. Pasted in the editor instead, the row stays whole.
+  // Vditor writes what lands on inline code into it, line ends too, which would split a table's row. Pasted in the
+  // editor instead, it stays whole.
   function linesOffCellCode(e, dt) {
     var text = dt.getData("text/plain"), html = dt.getData("text/html");
-    var drop = e.type === "drop";
-    if (state.mode === "sv" || !state.editable || (!html && !drop) || !/[\r\n]/.test(text) || !under(e, drop ? "td,th" : "td code,th code")) { return; }
+    var at = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+    if (state.mode === "sv" || !state.editable || !html || !/[\r\n]/.test(text) || !at || !at.closest("td code,th code")) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     var clean = new DataTransfer();
@@ -3985,29 +4034,7 @@
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     // Typed into inline code, blocks of code would become one line.
     paste.ouroBelowTable = !!new DOMParser().parseFromString(html, "text/html").querySelector("pre");
-    pasteInEditor(paste);
-  }
-
-  // Sent to inline code, Vditor would write it in there.
-  function pasteInEditor(paste) { vditor.vditor.ir.element.dispatchEvent(paste); }
-
-  // Vditor puts a drop where the cursor was, over any words selected there. This puts the cursor where the drop is.
-  function cursorToDrop(e) {
-    var sel = window.getSelection(), at = under(e, "td,th") || under(e, "*"), spot = document.caretRangeFromPoint(e.clientX, e.clientY);
-    if (spot && at.contains(spot.startContainer)) {
-      sel.removeAllRanges();
-      sel.addRange(spot);
-    } else if (!sel.rangeCount || !at.contains(sel.getRangeAt(0).endContainer)) {
-      sel.selectAllChildren(at);
-    }
-    sel.collapseToEnd();
-  }
-
-  function selectionInCell() {
-    var sel = window.getSelection();
-    return [sel.anchorNode, sel.focusNode].some(function (at) {
-      return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
-    });
+    vditor.vditor.ir.element.dispatchEvent(paste);
   }
 
   var plainSpaces = 0;
@@ -4196,15 +4223,7 @@
       }
     }
     if (!dt.files || dt.files.length === 0) {
-      if (e.type === "drop") {
-        dropInSource(e, dt);
-        if (!e.defaultPrevented && !dt.getData("application/editor") && state.mode !== "sv" && state.editable && (under(e, "td,th") || selectionInCell())) {
-          cursorToDrop(e);
-          // Outside a table, inline code can take several lines, so what is dropped on it goes into it.
-          if (under(e, "td,th") || !under(e, "code")) { codeBelowTable(e, dt); }
-          if (!e.defaultPrevented) { linesOffCellCode(e, dt); }
-        }
-      }
+      if (e.type === "drop") { pasteDrop(e, dt); if (!e.defaultPrevented) { dropInSource(e, dt); } }
       if (e.type === "paste") {
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteRule(e, dt); }
@@ -4809,6 +4828,7 @@
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }
       try {
+        recordSourceEdits();
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
         var root = editingSurface(), changed = root.textContent;
@@ -4824,6 +4844,7 @@
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }
       try {
+        recordSourceEdits();
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.redoStack || undoState.redoStack.length === 0) { return; }
         vditor.vditor.undo.redo(vditor.vditor);
