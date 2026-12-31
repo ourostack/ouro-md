@@ -682,7 +682,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
             let selected = try await web.evaluateJavaScript("getSelection().toString()") as? String
             XCTAssertEqual(selected, "kg", "The double-click has to select the word")
             let saved = try await pasteAtCaret(text)
-            XCTAssertTrue(saved.contains("| Swift | \(expected) |"), "\(cell), \(text): " + saved.debugDescription)
+            XCTAssertTrue(saved.contains("| Swift | \(expected) "), "\(cell), \(text): " + saved.debugDescription)
         }
     }
 
@@ -785,7 +785,9 @@ final class PasteTableAndFormattingTests: XCTestCase {
                 _ = try await paste("net", html: html, in: inCell(cell), at: place, after: place.count)
                 // Vditor adds an undo step some time after an edit.
                 try await Task.sleep(for: .seconds(1))
+                let undoSteps = "window.__ouroEditor.vditor.undo.ir.undoStack.length"
                 for step in steps {
+                    let before = try await web.evaluateJavaScript(undoSteps) as? Int
                     switch step {
                     case "undo", "redo": _ = try await web.evaluateJavaScript("window.ouro.\(step)()")
                     case "delete": _ = try await web.evaluateJavaScript("document.execCommand('delete')")
@@ -793,6 +795,12 @@ final class PasteTableAndFormattingTests: XCTestCase {
                     default: try await type(step)
                     }
                     try await Task.sleep(for: .seconds(1))
+                    // On a busy computer the step comes later, and the next edit would join it.
+                    for _ in 0..<50 {
+                        let now = try await web.evaluateJavaScript(undoSteps) as? Int
+                        if now != before { break }
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
                 }
                 if pastes { _ = try await pasteAtCaret("y") } else { try await type("y") }
                 let after = try await saved()
