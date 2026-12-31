@@ -656,7 +656,7 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             try await waitForMode("sv")
             model.bridge?.setMarkdown(document)
             try await Task.sleep(for: .milliseconds(400))
-            let before = try await web.callAsyncJavaScript("""
+            let before = try await web.callAsyncJavaScript(letterAt + """
             const side = window.__ouroEditor.vditor.sv.element, walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT), spots = [];
             let text = '', at = -1;
             while (walk.nextNode()) { spots.push([walk.currentNode, text.length]); text += walk.currentNode.data; }
@@ -666,8 +666,8 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             getSelection().collapse(node, at - start);
             letter.setStart(node, at - start);
             letter.setEnd(node, at - start + 1);
-            side.scrollTop += letter.getBoundingClientRect().top - 300;
-            return letter.getBoundingClientRect().top;
+            side.scrollTop += topOf(letter) - 300;
+            return topOf(letter);
             """, arguments: ["words": words, "nth": nth], contentWorld: .page) as? Double
             model.setMode("ir")
             try await waitForMode("ir")
@@ -745,17 +745,17 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         try await waitForMode("sv")
         model.bridge?.setMarkdown("\(around)\n\n```js\n\(code)\n```\n\n\(around)\n")
         try await Task.sleep(for: .milliseconds(400))
-        let before = try await web.callAsyncJavaScript(top + """
+        let before = try await web.callAsyncJavaScript(letterAt + top + """
         side.focus({ preventScroll: true });
         const cursor = letters(side, 'let row2 ');
         getSelection().collapse(cursor.startContainer, cursor.startOffset);
-        side.scrollTop += letters(side, 'row61 ').getBoundingClientRect().top - 60;
-        return letters(side, 'row61 ').getBoundingClientRect().top;
+        side.scrollTop += topOf(letters(side, 'row61 ')) - 60;
+        return topOf(letters(side, 'row61 '));
         """, contentWorld: .page) as? Double
         model.setMode("ir")
         try await waitForMode("ir")
         let start = try XCTUnwrap(before)
-        for now in try await tops(for: 2500, top + "return letters(side, 'row61 ').getBoundingClientRect().top;") {
+        for now in try await tops(for: 2500, top + "return topOf(letters(side, 'row61 '));") {
             XCTAssertEqual(now, start, accuracy: 25, "the line's height in the window")
         }
     }
@@ -771,12 +771,14 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
 
     /// How far down the window a letter is. Vditor splits the text at the cursor, so it can be in the next piece.
     private let letterAt = """
+    // For a line's first letter, WebKit on a Mac also lists the end of the line above, so its own box comes last.
+    const topOf = (letter) => [...letter.getClientRects()].at(-1).top;
     const letterAt = (node, offset) => {
       while (offset >= node.length && node.nextSibling) { offset -= node.length; node = node.nextSibling; }
       const letter = document.createRange();
       letter.setStart(node, offset);
       letter.setEnd(node, offset + 1);
-      return letter.getBoundingClientRect().top;
+      return topOf(letter);
     };
 
     """
