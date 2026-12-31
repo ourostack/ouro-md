@@ -377,14 +377,15 @@
     };
   }
 
-  // After undo or redo, the space in front of the caret may not be the one that was typed.
-  function forgetTypedSpacesOnUndo() {
+  // After undo or redo, the space in front of the caret may not be the last one typed.
+  function recallTypedSpacesOnUndo() {
     var undo = vditor.vditor.undo;
+    typedSpaces = {};
     ["undo", "redo"].forEach(function (way) {
       var step = undo[way];
       undo[way] = function () {
-        plainSpaces = 0;
-        return step.apply(undo, arguments);
+        step.apply(undo, arguments);
+        recallTypedSpaces();
       };
     });
   }
@@ -2618,7 +2619,7 @@
         installWritingToolsGuard();
         countEditsVditorMakes();
         keepSelectionAtFirstKey();
-        forgetTypedSpacesOnUndo();
+        recallTypedSpacesOnUndo();
         installPasteHighlight();
         changeMarks.update();
         postCount(state.value);
@@ -4259,6 +4260,7 @@
         }
         // Typing a word makes WebKit turn it non-breaking again.
         plainSpaces = 1;
+        noteTypedSpaces();
       }, 0);
     }
   }
@@ -4336,7 +4338,23 @@
     var word = /^insert(Text|FromComposition)$/.test(e.inputType) && e.data || "";
     if (plainSpaces && /^\S/.test(word) && caretCell()) { breakableSpaces(word, plainSpaces); }
     plainSpaces = word === " " ? plainSpaces + 1 : 0;
+    if (/^\s$/.test(word)) { noteTypedSpaces(); }
   }
+  // How many spaces were typed in front of the caret, by the table's text up to there, which undo brings back as it was.
+  var typedSpaces = {};
+  function tableToCaret() {
+    var cell = caretCell(), sel = window.getSelection();
+    if (!cell) { return ""; }
+    var range = document.createRange();
+    range.setStart(cell.closest("table"), 0);
+    range.setEnd(sel.anchorNode, sel.anchorOffset);
+    return range.toString().replace(/\u200b/g, "");
+  }
+  function noteTypedSpaces() {
+    var text = tableToCaret();
+    if (text) { typedSpaces["=" + text] = plainSpaces; }
+  }
+  function recallTypedSpaces() { plainSpaces = typedSpaces["=" + tableToCaret()] || 0; }
   function caretMoved(e) {
     if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) { plainSpaces = 0; }
   }
@@ -5055,6 +5073,7 @@
         var root = editingSurface(), changed = root.textContent;
         vditor.vditor.undo.undo(vditor.vditor);
         caretAtChange(root, changed);
+        recallTypedSpaces();
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
         setDirty(true);
