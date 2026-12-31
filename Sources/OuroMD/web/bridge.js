@@ -1788,8 +1788,8 @@
     var line = rows[at], after = at + 1, whole = WHOLE_BLOCK.test(line);
     var block = 1 + (whole ? left.words : left.block)[after], odd = signsIn(line) % 2;
     var words = (odd ? left.words : left.open)[after] + wordy(formula.split("\n"));
-    // With a partner for every sign from here on, there is nothing for a block to put right.
-    if (!(odd ? signs.words : signs.open)[after]) { return false; }
+    // What the words look like only decides between two readings that leave as many signs without a partner.
+    if (1 + (whole ? signs.words : signs.block)[after] > (odd ? signs.words : signs.open)[after]) { return false; }
     if (!whole && line.indexOf("$$", 2) >= 0) { return false; }
     if (block === Infinity || words === Infinity) { return block < Infinity; }
     if (whole) { return block <= words; }
@@ -1825,8 +1825,6 @@
         var formula = text.slice(start + at + 2, end), bars = formula.replace(/\\[\s\S]/g, "").split("|").length - 1;
         var lines = /\n/.test(formula), paired = bars % 2 === 0 && !/(?:^|\s)\|(?:\s|$)/.test(formula);
         if (paired && (lines ? !wordy(formula.split("\n")) : bars && cells > columns) && !/^[^\n]*\|/.test(barsOutside(text.slice(end + 2, end + 2000)))) {
-          // A `$$` at the start of a row would open a block, which takes in all that follows.
-          if (/\n[ \t>]*$/.test(formula)) { return i; }
           if (end > lastBar) {
             lastBar = end + 2 + barsOutside(text.slice(end + 2)).lastIndexOf("|");
           }
@@ -1888,8 +1886,10 @@
     // Whether the `$$` that this line starts with is the end of a formula in the words above. The line can leave out the
     // marks of the quote or item those are in: a block there would be outside it, `depth` deep, so that is where to look.
     var endsAFormula = function (lines, index, rest, depth) {
-      // A sentence under a table's rows is not long, and a big table has many rows to look back through.
-      var rule = tableRule(), under = words.slice(rule < 0 ? 0 : Math.max(rule + 1, words.length - 20)), bar = /^[ \t>]*\|/;
+      // A big table can have signs in every row, so look back past 20 of those at most.
+      var rule = tableRule(), from = rule < 0 ? 0 : words.length, bar = /^[ \t>]*\|/;
+      for (var signed = 0; from > rule + 1 && signed < 20; ) { signed += /\$\$/.test(words[--from]); }
+      var under = words.slice(from);
       while (rule >= 0 && bar.test(words[rule]) && under.length && bar.test(under[0])) { under.shift(); }
       if (!under.length) { return false; }
       var above = under.join("\n") + "\n", line = lines[index];

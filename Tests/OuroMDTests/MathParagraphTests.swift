@@ -471,11 +471,13 @@ final class MathParagraphTests: XCTestCase {
     // Lute takes a line straight under a table for a row, and leaves out what doesn't fit in the table's columns.
     func testAFormulaWithBarsStraightUnderATableKeepsItsSentence() async throws {
         let table = "K | L\n--- | ---\nc | d\n", drawn = "| K | L |\n| - | - |\n| c | d |\n"
+        let long = String(repeating: "x +\n", count: 24)
         for (text, formula) in [
             ("It is $$|x| +\n$$ here.", "|x| +\n"),
             ("It is $$\n|x| +\n$$ here.", "\n|x| +\n"),
             ("It is $$|x| +\ny$$ here.", "|x| +\ny"),
-            ("It is $$|x|$$ here.", "|x|")
+            ("It is $$|x|$$ here.", "|x|"),
+            ("It is $$\n\(long)$$ here.", "\n\(long)")
         ] {
             let typed = try await typing(["1"], after: "First", in: "First\n\n\(table)\(text)\n\nLast\n")
             XCTAssertEqual(typed.formulas, [formula], text)
@@ -495,6 +497,7 @@ final class MathParagraphTests: XCTestCase {
     func testRowsThatOnlyLookLikeASentenceStayInTheirTable() async throws {
         for (table, last) in [
             ("K | L\n--- | ---\necho $$\nkill $$\nc | d", "| c       | d |"),
+            ("K | L\n--- | ---\necho $$ a\n$$ b\nc | d", "| c         | d |"),
             ("A | B | C\n--- | --- | ---\nnorm $$|x|$$\n1 | 2 | 3", "| 1       | 2 | 3  |")
         ] {
             let typed = try await typing(["1"], after: "First", in: "First\n\n\(table)\n\nLast\n")
@@ -504,10 +507,12 @@ final class MathParagraphTests: XCTestCase {
     }
 
     func testAFormulaWithWordsInItEndsWhereItsSignIs() async throws {
-        let original = "First\n\nIt is $$\nlargest of a,\nsmallest of b\n$$\nif a = b.\n\nThe size is $$x + 1\n$$\n\nLast\n"
-        let typed = try await typing(["1"], after: "First", in: original)
-        XCTAssertEqual(typed.formulas, ["\nlargest of a,\nsmallest of b\n", "x + 1\n"])
-        XCTAssertEqual(typed.saved, original.replacingOccurrences(of: "First", with: "First1"))
+        for last in ["Last", "Last $$"] {
+            let original = "First\n\nIt is $$\nlargest of a,\nsmallest of b\n$$\nif a = b.\n\nThe size is $$x + 1\n$$\n\n\(last)\n"
+            let typed = try await typing(["1"], after: "First", in: original)
+            XCTAssertEqual(typed.formulas, ["\nlargest of a,\nsmallest of b\n", "x + 1\n"])
+            XCTAssertEqual(typed.saved, original.replacingOccurrences(of: "First", with: "First1"))
+        }
     }
 
     func testAFormulaLineThatStartsWithABarIsNotATable() async throws {
