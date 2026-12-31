@@ -3614,7 +3614,7 @@
   // are gone from the page. A list's "- " or "1. " still makes a list.
   function keepPastedSigns(body) {
     var line = "", parts = [], emoji = {};
-    var signs = [/^[^\S\n]*(?=>)/gm, /^[^\S\n]*(?=#{1,6}(?:\s|$))/gm, /^[^\S\n]*(?=<[a-z\/!?])/gim, /(?=<[a-z\/!?][^>]*>)/gi, /(?=<[^>\n]*[:\u0002][^>\n]*>)/g, /(?=&#?\w+;)/g,
+    var signs = [/^[^\S\n]*(?=>)/gm, /^[^\S\n]*(?=#{1,6}(?:\s|$))/gm, /^[^\S\n]*(?=<[a-z\/!?])/gim, /(?=<[a-z\/!?][^>]*>)/gi, /(?=<(?![\s=\d<-])[^\n]*[:\u0002])/g, /(?=&#?\w+;)/g,
       /(?=\]\()/g, /^[^\S\n]*(?=\[[^\]\n]+\]:)/gm, /(?=!\u0001)/g, /\n[^\S\n]*(?=(?:=+|-+)[^\S\n]*$)/gm];
     var end = function (heading) {
       var places = new Set();
@@ -3828,9 +3828,9 @@
         return /[^\s\p{P}\p{S}]/u.test(sign) ? sign : "";
       });
       var misread = function (words) {
-        var wanted = lookedWords(words);
-        wanted[0] = ends[0] + wanted[0] + ends[1];
-        var shown = shownWords(ends[0] + vditor.vditor.lute.HTML2Md("<p>" + words.innerHTML + "</p>").replace(/\u200b/g, "").trim() + ends[1]);
+        var wanted = lookedWords(words), text = words.textContent, before = /^\s/.test(text) ? "" : ends[0], after = /\s$/.test(text) ? "" : ends[1];
+        wanted[0] = before + wanted[0] + after;
+        var shown = shownWords(before + vditor.vditor.lute.HTML2Md("<p>" + words.innerHTML + "</p>").replace(/\u200b/g, "").trim() + after);
         return shown[0] !== wanted[0] ? 2 : wanted.some(function (part, at) { return part !== shown[at]; }) ? 1 : 0;
       };
       var copy = function () {

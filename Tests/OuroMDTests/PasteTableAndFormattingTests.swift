@@ -422,7 +422,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("<strong><a href=\"https://e.com\"><h3>Title</h3><p>Sub</p></a></strong>", "First.[**Title Sub**](https://e.com)"),
             ("<p>\(plain("<a name=\"top\">one</a>"))</p>", "First.one"),
             ("<p>one <a name=\"top\">two</a> three</p>", "First.one two three"),
-            ("<a href=\"https://e.com\"><h3>One</h3></a><p>\(plain("q"))</p>", "First.[One](https://e.com)q"),
+            ("<a href=\"https://e.com\"><h3>One</h3></a><p>\(plain("q"))</p>", "First.\n\n[One](https://e.com)\n\nq"),
             ("<strong><a href=\"https://e.com\"><h3 style=\"font-weight:400\">One</h3></a></strong>", "First.[One](https://e.com)"),
             ("<p>\(plain("<i><b>one</b> <a href=\"https://e.com\">two</a> three<b>four</b></i>"))</p>", "First.***one** [two](https://e.com)* three**four**"),
             ("<p>\(plain("<i>これは<b>重要</b>な本で<b>注意</b>してください。</i>"))</p>", "First.*これ*は**重要**な*本*で**注意**し*てください。*"),
@@ -433,13 +433,12 @@ final class PasteTableAndFormattingTests: XCTestCase {
             ("<p>\(plain("<i>น้ำ<b>ดื่ม</b>ได้ เก่า<b>น้ำ</b>ำมาก</i>"))</p>", "First.น้ำ**ดื่ม**ไ*ด้ เก่*า**น้ำ**ำ*มาก*"),
             ("<p>Type <b><code>git</code></b><code>status</code> \(plain("q"))</p>", "First.Type **`git`**`status` q"),
             ("<h3>Usage</h3><b><code>npm i</code></b> \(plain("works"))", "First.\n\n### Usage\n\n**`npm i`** works"),
-            ("<p>\(plain("Look<b>!</b><a href=\"https://e.com\">here</a>"))</p>", "First.Look**!**[here](https://e.com)"),
-            // Lute reads text such as <div> as a tag, so these signs keep the marks beside them.
+            ("<p>\(plain("Look<b>!</b><a href=\"https://e.com\">here</a>"))</p>", "First.Look\\![here](https://e.com)"),
             ("<p><span style=\"font-weight:600\">By <a href=\"https://e.com\">One</a></span><small>3h</small> \(plain("q"))</p>",
              "First.**By** [**One**](https://e.com)3h q"),
-            ("<p>\(plain("use <b>&lt;</b>div<b>&gt;</b>."))</p>", "First.use **<**div**>**."),
+            ("<p>\(plain("use <b>&lt;</b>div<b>&gt;</b>."))</p>", "First.use \\<div>."),
             ("<a href=\"https://e.com\"><h3><b>One</b></h3></a><a href=\"https://e.com\"><h3><b>Two</b></h3></a><p>text \(plain("q"))</p>",
-             "First.[**One**](https://e.com)[**Two**](https://e.com)text q")
+             "First.\n\n[**One**](https://e.com)\n\n[**Two**](https://e.com)\n\ntext q")
         ] {
             let page = try await paste("one two\nthree", html: html, in: "First.", at: "First.", after: 6)
             XCTAssertEqual(page, saved, html)
@@ -447,6 +446,41 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let cell = try await paste("one two three, four", html: "<p><b><span>one \(plain("two")) three</span>, four</b></p>",
                                    in: table, at: "Green", selecting: 5)
         XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", "**one** two **three, four**"])
+    }
+
+    /// ourostack/ouro-md#521: every copied word and sign is still there, with no marks showing.
+    func testBoldThatEndsInASignPastesBesideALetter() async throws {
+        let plain = { (words: String) in "<b style=\"font-weight:normal\">\(words)</b>" }
+        let link = { (words: String) in "<a href=\"https://e.com\">\(words)</a>" }
+        for (html, text, onPage, inCell) in [
+            ("<p><b>注意：</b>文字</p>", "注意：文字", "The**注意**：文字first.", "**注意**：文字Green"),
+            ("<p><b>Note:</b>text</p>", "Note:text", "The**Note**:textfirst.", "**Note**:textGreen"),
+            ("<p><b>Note:</b> </p>", "Note: ", "The**Note:** first.", "**Note:** Green"),
+            ("<p>one<b>:two</b></p>", "one:two", "Theone:**two**first.", "one:**two**Green"),
+            ("<p>\(plain("<b>&gt;</b>quote"))</p>", ">quote", "The\\>quotefirst.", "\\>quoteGreen"),
+            ("<p>use <b>&lt;</b>div<b>&gt;</b>.</p>", "use <div>.", "Theuse \\<div>.first.", "use \\<div>.Green"),
+            ("<p>~<b>\(link("One"))</b><del>:</del><b>two</b></p>", "~One:two", "The\\~[**One**](https://e.com):**two**first.",
+             "\\~[**One**](https://e.com):**two**Green"),
+            ("<p><b>By \(link("One"))</b><del>old</del> x</p>", "By One old x", "The**By** [**One**](https://e.com)~~old~~ xfirst.",
+             "**By** [**One**](https://e.com)~~old~~ xGreen"),
+            ("<p><b>By \(link("One"))</b><!-- x -->text</p>", "By Onetext", "The**By** [**One**](https://e.com)textfirst.",
+             "**By** [**One**](https://e.com)textGreen"),
+            ("<p><code>a</code><code>b</code> [b](c) &lt;:x&gt;</p>", "ab [b](c) <:x>", "The`ab` [b\\](c) \\<:x>first.",
+             "`ab` [b\\](c) \\<:x>Green")
+        ] {
+            let page = try await paste(text, html: html, in: "Thefirst.", at: "first")
+            XCTAssertEqual(page, onPage, html)
+            let cell = try await paste(text, html: html, in: table, at: "Green")
+            XCTAssertEqual(cells(cell), ["Boat", "Colour", "Swift", inCell], html)
+        }
+        for (html, saved) in [
+            ("<b>\(link("One"))</b><b>\(link("Two"))</b><p>text</p>", "First.\n\n**[One](https://e.com)[Two](https://e.com)**\n\ntext"),
+            ("<p>&gt; quote</p><p># one</p>", "First.\n\n\\> quote\n\n\\# one"),
+            ("<ul><li>x<b>1. y:</b>z</li></ul>", "First.\n\n* x**1\\. y**:z")
+        ] {
+            let page = try await paste("one\n\ntwo", html: html, in: "First.", at: "First.", after: 6)
+            XCTAssertEqual(page, saved, html)
+        }
     }
 
     /// ourostack/ouro-md#373
