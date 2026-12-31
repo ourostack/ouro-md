@@ -1993,12 +1993,13 @@
   // the text, so in front of a tag it ends in a sign, which leaves the formatting behind it as it is.
   var AFTER_SPACE = "\u2003", BEFORE_TAG = "\u203b";
 
-  // A letter for a mark that the text doesn't have, as it is or by its number.
+  // A letter for a mark that the text doesn't have, as it is or by its number, or nothing when it has them all.
   function freeLetter(text) {
     for (var code = 0xfdd5; code !== 0xf8ff; code = code === 0xfddf ? 0xe000 : code + 1) {
       var letter = String.fromCharCode(code);
       if (text.indexOf(letter) < 0 && !new RegExp("#(?:x0*" + code.toString(16) + "|0*" + code + ")", "i").test(text)) { return letter; }
     }
+    return "";
   }
 
   // Markdown doesn't take the letter in a bar's place for a sign, which formatting right beside the bar needs.
@@ -2079,11 +2080,11 @@
      ["VditorIRDOM2Md", holdCellSpacesOnPage], ["VditorIRDOM2HTML", holdCellSpacesOnPage]].forEach(function (way) {
       var call = engine[way[0]];
       engine[way[0]] = function (text) {
-        var mark = freeLetter(text), marks = new RegExp(mark + "[\u2003\u203b]?", "g");
+        var mark = freeLetter(text), marks = mark && new RegExp(mark + "[\u2003\u203b]?", "g");
         var plain = function (words) {
-          return words.replace(marks, "").replace(/\u203b\ufdd0\u203b/g, CELL_BAR).replace(/%E2%80%BB%EF%B7%90%E2%80%BB/g, "%EF%B7%90");
+          return (mark ? words.replace(marks, "") : words).replace(/\u203b\ufdd0\u203b/g, CELL_BAR).replace(/%E2%80%BB%EF%B7%90%E2%80%BB/g, "%EF%B7%90");
         };
-        var said = call.call(this, signed(way[1](text, mark)));
+        var said = call.call(this, signed(mark ? way[1](text, mark) : text));
         return plain(way[0] === "VditorIRDOM2Md" ? padWithoutMarks(said, plain) : said);
       };
     });
@@ -2218,14 +2219,29 @@
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
   var CELL_SPACE = "\ufdd1";
 
+  // A space that isn't an ordinary one gets a letter the text doesn't have, and another that says which space it was.
+  var OTHER_SPACES = "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000";
+
+  function holdOtherSpaces(text, letter) {
+    return !letter ? text : text.replace(/&nbsp;/g, "\u00a0").replace(/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, function (space) {
+      return letter + String.fromCharCode(97 + OTHER_SPACES.indexOf(space));
+    });
+  }
+
+  function otherSpaces(text, letter) {
+    return !letter ? text : text.replace(new RegExp(letter + "([a-p])", "g"), function (_, which) { return OTHER_SPACES[which.charCodeAt(0) - 97]; });
+  }
+
   // Lute writes a pasted table's bars as they are when they're in a span.
   function keepPastedBars(engine) {
     var show = engine.HTML2VditorIRDOM, write = engine.HTML2Md;
-    engine.HTML2VditorIRDOM = function (html) { return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " ").split(freeLetter(html)).join("\u00a0"); };
+    engine.HTML2VditorIRDOM = function (html) { return otherSpaces(show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " "), freeLetter(html)); };
     engine.HTML2Md = function (html) {
-      // Lute takes that letter for part of a word, and adds invisible spaces to bold beside it.
-      return write.call(this, holdBars(html, true)).replace(/((?:\ufdd1|\| *)[*~]+)\u200b/g, "$1").replace(/\u200b(?=[*~]+(?:\ufdd1| *\|))/g, "")
-        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ").split(freeLetter(html)).join("\u00a0");
+      // Lute takes such a letter for part of a word, and adds invisible spaces to bold beside it.
+      var letter = freeLetter(html), space = letter ? "\ufdd1|" + letter + "[a-p]" : "\ufdd1";
+      return otherSpaces(write.call(this, holdBars(html, true)).replace(new RegExp("((?:" + space + "|\\| *)[*~]+)\u200b", "g"), "$1")
+        .replace(new RegExp("\u200b(?=[*~]+(?:" + space + "| *\\|))", "g"), "")
+        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " "), letter);
     };
   }
 
@@ -2238,6 +2254,7 @@
 
   function holdBars(html, pasted, redrawn) {
     if (!/<t[dh][ >]/.test(html)) { return html; }
+    var letter = pasted ? freeLetter(html) : "";
     var cell = false, code = false, exact = false, pre = false, slashes = "", tag = "";
     var inline = /^<(?!\/?(?:address|article|aside|blockquote|br|center|d[dlt]|div|figcaption|figure|footer|h[1-6r]|header|li|main|nav|[ou]l|p|pre|section|t[dhr]|table|tbody|tfoot|thead)\b)/;
     return html.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[^<]+/g, function (part, at) {
@@ -2266,11 +2283,20 @@
         });
       }
       if (cell && pasted && !code) {
-        part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)+(?=\\)/g, function (spaces) {
-          return spaces.replace(/[ \t]*\n[ \t\n]*|[ \t]/g, CELL_SPACE).replace(/\u00a0|&nbsp;/g, freeLetter(html));
+        part = part.replace(/&#(?:x([\da-f]+)|(\d+));/gi, function (all, hex, number) {
+          var space = String.fromCharCode(hex ? parseInt(hex, 16) : number);
+          return space !== "\u00a0" && OTHER_SPACES.indexOf(space) >= 0 ? space : all;
         });
-        if (inline.test(tag)) { part = part.replace(/^(?:[ \n\t\u00a0]|&nbsp;)+/, CELL_SPACE); }
-        if (inline.test(html.slice(at + length, at + length + 12))) { part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)+$/, CELL_SPACE); }
+        part = part.replace(/(?:[ \n\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)+(?=\\)/g, function (spaces) {
+          return holdOtherSpaces(spaces.replace(/[ \t]*\n[ \t\n]*|[ \t]/g, CELL_SPACE), letter);
+        });
+        var next = html.slice(at + length, at + length + 12), before = inline.test(tag), after = inline.test(next);
+        // Formatting can't start or end with a space, so only those outside it are kept as they are.
+        var beside = function (spaces) { return holdOtherSpaces(spaces.replace(/(?:[ \n\t\u00a0]|&nbsp;)+/g, CELL_SPACE), letter); };
+        var only = /^(?:[ \n\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)+$/.test(part);
+        var opened = before && tag[1] !== "/", closes = after && next[1] === "/";
+        if (before) { part = part.replace(opened || only && closes ? /^(?:[ \n\t\u00a0]|&nbsp;)+/ : /^(?:[ \n\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)+/, beside); }
+        if (after) { part = part.replace(closes || only && opened ? /(?:[ \n\t\u00a0]|&nbsp;)+$/ : /(?:[ \n\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)+$/, beside); }
       }
       var end = /\\*$/.exec(part)[0];
       slashes = end.length === part.length ? slashes + end : end;
