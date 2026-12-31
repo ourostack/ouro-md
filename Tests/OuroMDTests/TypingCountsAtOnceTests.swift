@@ -96,6 +96,40 @@ final class TypingCountsAtOnceTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Last."))
     }
 
+    func testUnclosedRawHTMLKeepsFollowingParagraphsWhenEditedAndSaved() async throws {
+        let tags = ["iframe", "textarea", "title", "script", "style", "xmp", "noscript",
+                    "noembed", "noframes", "plaintext"]
+        for tag in tags {
+            for ending in [">", " />"] {
+                for inline in [false, true] {
+                    let element = "<\(tag) data-example=\"&amp;\"\(ending)"
+                    let line = inline ? "Before \(element) after" : element
+                    let original = "Top line\n\n\(line)\n\nMiddle words\n\nLast\n"
+                    model.bridge?.setMarkdown(original)
+                    let result = try await web.callAsyncJavaScript("""
+                    const page = document.querySelector('.vditor-ir .vditor-reset');
+                    const paragraphs = [...page.querySelectorAll(':scope > p')];
+                    const middle = paragraphs.find(p => p.textContent === 'Middle words');
+                    const last = paragraphs.find(p => p.textContent === 'Last');
+                    if (!middle || !last) return false;
+                    page.focus();
+                    const node = middle.firstChild;
+                    getSelection().collapse(node, node.length);
+                    document.execCommand('insertText', false, ' edited');
+                    return true;
+                    """, arguments: [:], contentWorld: .page) as? Bool ?? false
+                    XCTAssertTrue(result, "\(tag) \(ending), inline: \(inline)")
+                    guard result else { continue }
+                    model.save()
+                    try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+                    XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
+                                   original.replacingOccurrences(of: "Middle words", with: "Middle words edited"),
+                                   "\(tag) \(ending), inline: \(inline)")
+                }
+            }
+        }
+    }
+
     func testTypingWhileASaveIsWritingIsStillAnEdit() async throws {
         try await type(" New words.")
         model.save()
