@@ -83,6 +83,91 @@ final class PasteCaretVisibilityTests: XCTestCase {
         XCTAssertEqual(text, "left\n\nzebra\n\nright\n\nAfter.\n")
     }
 
+    func testParagraphsPastedIntoALineStayWhereTheCursorIs() async throws {
+        let boat = "leftBoatright\n\nAfter.\n"
+        for (text, at, words, html, expected) in [
+            (boat, "left", false, nil, "left\n\none\n\nzebra\n\nBoatright\n\nAfter.\n"),
+            (boat, "Boat", true, nil, "left\n\none\n\nzebra\n\nright\n\nAfter.\n"),
+            (boat, "left", false, "<p><b>one</b></p><p>zebra</p>", "left\n\n**one**\n\nzebra\n\nBoatright\n\nAfter.\n"),
+            ("> leftBoat\n\nAfter.\n", "left", false, nil, "> left\n>\n> one\n>\n> zebra\n>\n> Boat\n\nAfter.\n"),
+            ("Some **left words** here\n", "left", false, nil, "Some **left words**\n\none\n\nzebra\n\n here\n"),
+            ("left![](image.png)\n\nAfter.\n", "left", false, nil, "left\n\none\n\nzebra\n\n![](image.png)\n\nAfter.\n"),
+        ] as [(String, String, Bool, String?, String)] {
+            let (_, web, close) = try await editor(mode: "ir", text: text)
+            defer { close() }
+            try await select(at, in: web, words: words)
+            try pasteboard("one\n\nzebra")
+            if let html { XCTAssertTrue(NSPasteboard.general.setString(html, forType: .html)) }
+            XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
+            try await waitForText(web, present: true)
+            let pasted = try await value(of: web)
+            XCTAssertEqual(pasted, expected)
+        }
+    }
+
+    func testParagraphsPastedAtAQuotesStartGoAboveItsWords() async throws {
+        let (_, web, close) = try await editor(mode: "ir", text: "> Boat\n\nAfter.\n")
+        defer { close() }
+        _ = try await web.evaluateJavaScript("""
+        (() => {
+          const root = window.__ouroEditor.vditor.ir.element;
+          root.focus(); getSelection().collapse(root.querySelector('blockquote p').firstChild, 0);
+          return 1;
+        })()
+        """)
+        try pasteboard("one\n\nzebra")
+        XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
+        try await waitForText(web, present: true)
+        let pasted = try await value(of: web)
+        XCTAssertEqual(pasted, "> one\n>\n> zebra\n>\n> Boat\n\nAfter.\n")
+    }
+
+    func testPastingOnlyALineEndKeepsTheSelectedWords() async throws {
+        let (_, web, close) = try await editor(mode: "ir", text: "leftBoatright\n\nAfter.\n")
+        defer { close() }
+        try await select("Boat", in: web, words: true)
+        let kept = try await web.callAsyncJavaScript("""
+        const clip = new DataTransfer();
+        clip.setData('text/plain', '\\n');
+        getSelection().anchorNode.parentElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: clip }));
+        await new Promise(done => setTimeout(done, 100));
+        return window.__ouroEditor.getValue();
+        """, contentWorld: .page) as? String
+        XCTAssertEqual(kept, "leftBoatright\n\nAfter.\n")
+    }
+
+    func testWordsPastedAfterARuleStayWords() async throws {
+        for html in [nil, "<hr><p><b>zebra</b></p>"] {
+            let (_, web, close) = try await editor(mode: "ir", text: "Before.\n\nAfter.\n")
+            defer { close() }
+            try await select("Before.", in: web, words: false)
+            try pasteboard("---\n\nzebra")
+            if let html { XCTAssertTrue(NSPasteboard.general.setString(html, forType: .html)) }
+            XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
+            try await waitForText(web, present: true)
+            let lines = try await value(of: web).split(separator: "\n").map(String.init)
+            XCTAssertEqual(lines, ["Before.", "---", html == nil ? "zebra" : "**zebra**", "After."])
+        }
+    }
+
+    func testFrontMatterPastedAtTheTopStaysFrontMatter() async throws {
+        let (_, web, close) = try await editor(mode: "ir", text: "After.\n")
+        defer { close() }
+        _ = try await web.evaluateJavaScript("""
+        (() => {
+          const root = window.__ouroEditor.vditor.ir.element;
+          root.focus(); getSelection().collapse(root.querySelector('p').firstChild, 0);
+          return 1;
+        })()
+        """)
+        try pasteboard("---\ntitle: zebra\n---\n")
+        XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
+        try await waitForText(web, present: true)
+        let pasted = try await value(of: web)
+        XCTAssertTrue(pasted.hasPrefix("---\ntitle: zebra\n---\n"), pasted)
+        XCTAssertTrue(pasted.hasSuffix("\n\nAfter.\n"), pasted)
+    }
+
     func testAnAddressPastedAsPlainTextOverWordsReplacesThem() async throws {
         for mode in ["ir", "sv"] {
             let (model, web, close) = try await editor(mode: mode, text: "Before.\n\nBoat harbour\n\nAfter.\n")
