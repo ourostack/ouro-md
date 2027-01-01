@@ -25,14 +25,20 @@ concurrency:
 # harness, the rendered text audit still fails by itself.
 jobs:
   # A pull request that changes only documents, agent notes and the like runs its checks here on Linux and holds no Mac. The
-  # full set runs for everything else, on every push to main, and whenever this job fails. The merge queue's builds ask too.
-  # scripts/needs-mac.py has the list.
+  # full set runs for everything else, and whenever this job fails. The merge queue's builds ask too. scripts/needs-mac.py has
+  # the list. A push to main asks for the full set, less each job the merge queue passed on a Mac for the same commit
+  # (scripts/queue-passes.py), and this job's summary links those.
   needs-mac:
     name: Does this change need a Mac?
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
       mac: ${{ steps.decide.outputs.mac }}
+      passed: ${{ steps.queue.outputs.passed }}
+      harness: ${{ steps.queue.outputs.harness }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -40,6 +46,7 @@ jobs:
           # A queue build needs the history back to main.
           fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
       - run: python3 -I scripts/needs-mac.py --selftest
+      - run: python3 -I scripts/queue-passes.py --selftest
       - id: decide
         run: |
           set -o pipefail
@@ -52,13 +59,20 @@ jobs:
           git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD > "$RUNNER_TEMP/changed"
           cat "$RUNNER_TEMP/changed"
           python3 -I scripts/needs-mac.py < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+      # Only on a push: a run by hand is how others ask whether main passes, so it runs everything.
+      - id: queue
+        name: What did the merge queue already pass?
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/queue-passes.py
 
-  # Always runs, because `main` requires it: on Linux when the change needs no Mac, without the steps that do.
+  # Always runs before a merge, because `main` requires it: on Linux when the change needs no Mac, without the steps that do.
   # A skipped check would count as passed, so it doesn't depend on needs-mac passing.
   swift-test:
     name: Swift tests
     needs: needs-mac
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !fromJSON(needs.needs-mac.outputs.passed || '{}')['Swift tests'] }}
     env:
       MAC: ${{ needs.needs-mac.outputs.mac != 'false' }}
     runs-on: ${{ needs.needs-mac.outputs.mac == 'false' && 'ubuntu-latest' || (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || 'macos-latest' }}
@@ -145,7 +159,8 @@ jobs:
           ./scripts/check-signing-readiness.sh --selftest
           ./scripts/sign-notarize-app.sh --selftest
           ./scripts/prepare-ci-signing-assets.sh
-      # The typing and pasting tests; `Coverage` runs every other test, so each test runs once before a merge.
+      # The tests that open the editor's page, three classes at a time; `Coverage` runs every other test, so each runs once
+      # before a merge.
       # next-version.yml's pull request skips `Coverage`, so there this runs the other tests, the version's among them.
       - name: Run this job's share of the tests
         if: env.MAC == 'true'
@@ -179,6 +194,7 @@ jobs:
           path: |
             .build/ouro-swift-test.log
             .build/ouro-test-timings.tsv
+            .build/ouro-typing-share/
 
   app-bundle:
     name: App bundle
@@ -187,9 +203,9 @@ jobs:
     # built the same app again and held one more of the organization's macOS slots on every pull request. The
     # behaviour stage (AppIntentsTesting) is a named skip: macOS refuses it for an ad-hoc-signed app (error 800), and CI
     # holds no Apple Development certificate. config/xray-expected.json lists what holds and why the rest is open.
-    # next-version.yml's pull request changes only the version, which `Swift tests` checks. `main` runs everything on it.
+    # next-version.yml's pull request changes only the version, which `Swift tests` checks. The merge queue runs everything on it.
     needs: needs-mac
-    if: ${{ !cancelled() && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
+    if: ${{ !cancelled() && !fromJSON(needs.needs-mac.outputs.passed || '{}')['App bundle'] && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 35
     steps:
@@ -272,7 +288,7 @@ jobs:
   native-scenario-verifier:
     name: Native scenario verifier
     needs: needs-mac
-    if: ${{ !cancelled() && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
+    if: ${{ !cancelled() && !fromJSON(needs.needs-mac.outputs.passed || '{}')['Native scenario verifier'] && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 25
     steps:
@@ -314,16 +330,23 @@ jobs:
     # runs on macos-26; folding this back in is a later change.)
     # Not in the merge queue: nothing requires it, and the next build would wait for it. The push to main runs it. Nor when CI
     # is run by hand, which is how scripts/merge-queue.py asks whether main itself passes what's required.
-    needs: native-scenario-verifier
-    if: ${{ !cancelled() && needs.native-scenario-verifier.result == 'success' && github.event_name != 'merge_group' && github.event_name != 'workflow_dispatch' }}
+    # When the queue already passed the verifier on this commit, this takes the harness from that run.
+    needs: [needs-mac, native-scenario-verifier]
+    if: ${{ !cancelled() && (needs.native-scenario-verifier.result == 'success' || needs.needs-mac.outputs.harness) && github.event_name != 'merge_group' && github.event_name != 'workflow_dispatch' }}
     runs-on: macos-15
     timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v8
         with:
           name: ouro-md-harness
           path: ${{ runner.temp }}
+          # Without a token this reads its own run.
+          github-token: ${{ needs.needs-mac.outputs.harness && github.token }}
+          run-id: ${{ needs.needs-mac.outputs.harness || github.run_id }}
       - name: Run the rendered-text checks with text recognition
         run: |
           mkdir -p "$RUNNER_TEMP/harness"
@@ -343,7 +366,7 @@ jobs:
   coverage:
     name: Coverage
     needs: needs-mac
-    if: ${{ !cancelled() && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
+    if: ${{ !cancelled() && !fromJSON(needs.needs-mac.outputs.passed || '{}')['Coverage'] && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 25
     steps:

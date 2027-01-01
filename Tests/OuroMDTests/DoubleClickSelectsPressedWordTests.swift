@@ -8,13 +8,17 @@ import XCTest
 /// selected a star or the word before (ourostack/ouro-md#415).
 @MainActor
 final class DoubleClickSelectsPressedWordTests: XCTestCase {
+    private var folder: URL!
     private var file: URL!
     private var model: AppModel!
     private var window: NSWindow!
     private var web: WKWebView!
 
     override func setUp() async throws {
-        file = FileManager.default.temporaryDirectory.appendingPathComponent("double-click-\(UUID().uuidString).md")
+        // In a folder of its own: the app lists the file's whole folder, and again each time anything in it changes.
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("double-click-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = folder.appendingPathComponent("double-click.md")
         let filler = (1...60).map { "Further \($0).\n" }.joined(separator: "\n")
         try "Some ~~loud words~~ here, then **one two three** and plain ends.\n\nThen **mmmmmmmm i** too.\n\nAnd _soft hush_ now.\n\nThen _calm_ too.\n\n\(filler)".write(to: file, atomically: true, encoding: .utf8)
         model = AppModel()
@@ -31,9 +35,11 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
             (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
         }
         host.layoutSubtreeIfNeeded()
+        web = try XCTUnwrap(editor(in: host))
+        // Before the page loads: WebKit slows a hidden page, its loading included.
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
         for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(model.isReady)
-        web = try XCTUnwrap(editor(in: host))
         model.loadInitialFile(file.path)
         for _ in 0..<200 {
             let text = try await web.evaluateJavaScript("document.querySelector('.vditor-ir .vditor-reset')?.textContent ?? ''") as? String
@@ -50,7 +56,7 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
         web = nil
         model = nil
         window = nil
-        try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.removeItem(at: folder)
     }
 
     /// Presses twice on the middle of `letter` in `word`, with the cursor first in `from`, and drags on to `through`.

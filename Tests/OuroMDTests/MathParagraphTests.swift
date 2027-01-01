@@ -6,13 +6,17 @@ import XCTest
 
 @MainActor
 final class MathParagraphTests: XCTestCase {
+    private var folder: URL!
     private var file: URL!
     private var model: AppModel!
     private var window: NSWindow!
     private var web: WKWebView!
 
     override func setUp() async throws {
-        file = FileManager.default.temporaryDirectory.appendingPathComponent("math-\(UUID().uuidString).md")
+        // In a folder of its own: the app lists the file's whole folder, and again each time anything in it changes.
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("math-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = folder.appendingPathComponent("math.md")
         try "First\n".write(to: file, atomically: true, encoding: .utf8)
         model = AppModel()
         model.autoSaveEnabled = false
@@ -41,7 +45,7 @@ final class MathParagraphTests: XCTestCase {
         web = nil
         model = nil
         window = nil
-        try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.removeItem(at: folder)
     }
 
     /// The first formula also loads the library that draws it, which a slow runner can take a while over.

@@ -16,23 +16,64 @@
 # OURO_TEST_STALL_RETRY_MAX (default 2) tests are over budget nothing is retried:
 # that is a slowdown, not a stall. OURO_TEST_STALL_RETRY=0 turns the retry off.
 #
-# CI splits the suite over two jobs: OURO_TEST_SHARE=typing runs the classes in
-# typing_classes below, and OURO_TEST_SHARE=rest runs every test that isn't in
-# them, new ones included. Without it the whole suite runs.
+# CI splits the suite over two jobs. OURO_TEST_SHARE=typing runs the classes that open the editor's page, which mostly
+# wait for it: each class in a process of its own, OURO_TEST_JOBS (default 3) at a time. OURO_TEST_SHARE=rest runs every
+# other test. typing_classes below picks the classes by what their files say, so a new one needs no list. Without a share
+# the whole suite runs, one test after another.
 set -euo pipefail
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
 cd "$(dirname "$self")/.."
 
-typing_classes=(
-  DoubleClickSelectsPressedWordTests
-  PasteCaretVisibilityTests
-  PasteKeepsSpacesTests
-  PasteTableAndFormattingTests
-  SourceModeKeepsTextTests
-  SourceModeTypingSideScrollsTests
-  TypingCountsAtOnceTests
-)
+tests_dir="${OURO_TEST_SOURCES:-Tests/OuroMDTests}"
+
+# Test classes that open the editor's page, the longest file first because it tends to take the longest. Left out is any
+# that would disturb a test running beside it: one that comes to the front, puts a window on the screen, or saves a theme or text size.
+typing_classes() {
+  local file
+  grep -lE 'EditorWebView\(model' "$tests_dir"/*.swift | while IFS= read -r file; do
+    grep -qE 'NSApp\.activate|NSScreen\.main|\.setTheme\(id|\.setTextScale\(' "$file" || wc -c "$file"
+  done | sort -rn | awk '{ print $2 }' | while IFS= read -r file; do
+    sed -nE 's/^(@MainActor )?(final )?class ([A-Za-z0-9_]+) *: *XCTestCase.*/\3/p' "$file"
+  done
+}
+
+# What to run side by side, one line each. Classes that use the clipboard share a line, so they run one after another.
+typing_queue() {
+  local class clipboard=""
+  while IFS= read -r class; do
+    if grep -lE "class ${class} *:" "$tests_dir"/*.swift | xargs grep -q 'NSPasteboard\.general'; then
+      clipboard="${clipboard:+$clipboard,}OuroMDTests.${class}"
+    else
+      echo "OuroMDTests.${class}"
+    fi
+  done < <(typing_classes)
+  [[ -z "$clipboard" ]] || echo "$clipboard"
+}
+
+# Xcode 27 builds one bundle per test target; Xcode 26 builds one combined bundle.
+# Newest first, so a stale bundle from another toolchain is not picked.
+test_bundle() {
+  find .build -type d \( -name "$1.xctest" -o -name '*PackageTests.xctest' \) ! -path '*dSYM*' -exec ls -dt {} + 2>/dev/null | head -1
+}
+
+if [[ "${1:-}" == "--run-classes" ]]; then
+  # One line of the queue: run_typing_share calls this.
+  classes="$2" bundle="$3" logs="$4" started="$SECONDS" status=0
+  out="$logs/${classes//,/+}.log"
+  xcrun xctest -XCTest "$classes" "$bundle" > "$out" 2>&1 || status=$?
+  # A class that is gone or empty would otherwise pass without a test.
+  IFS=, read -r -a each <<< "$classes"
+  for class in "${each[@]}"; do
+    if ! grep -qF "Test Case '-[${class} " "$out"; then
+      echo "error: ${class} ran no tests" >> "$out"
+      status=1
+    fi
+  done
+  echo "==> ${classes}: $([[ "$status" -eq 0 ]] && echo passed || echo "FAILED (exit $status)") in $((SECONDS - started)) s"
+  [[ "$status" -eq 0 ]] || exit 1
+  exit 0
+fi
 
 if [[ "${1:-}" == "--selftest" ]]; then
   # Drives this script against stub `swift` and `xcrun` commands, so the
@@ -53,7 +94,16 @@ STUB
   cat > "$work/bin/xcrun" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_XCRUN_CALLS"
-[[ "$1" == "xctest" && "$2" == "-XCTest" && "$3" == OuroMDTests.PrintTests/test* ]] || exit 64
+[[ "$1" == "xctest" && "$2" == "-XCTest" ]] || exit 64
+if [[ "$3" != */* ]]; then
+  for class in ${3//,/ }; do
+    [[ "$class" != "${STUB_EMPTY_CLASS:-}" ]] || continue
+    echo "Test Case '-[${class} testTyping]' passed (1.000 seconds)."
+  done
+  [[ "$3" != "${STUB_FAILING_CLASS:-}" ]] || exit 1
+  exit 0
+fi
+[[ "$3" == OuroMDTests.PrintTests/test* ]] || exit 64
 [[ "$LLVM_PROFILE_FILE" == *ouro-test-budget-retry* ]] || exit 65
 test="${3#*/}"
 [[ "${STUB_RETRY_RESULT:-passed}" != crash ]] || exit 134
@@ -99,18 +149,29 @@ STUB
   expect retry-disabled 3 0 "budget exceeded" "" OURO_TEST_STALL_RETRY=0
   expect swift-failure-keeps-status 1 0 "budget exceeded" "" STUB_SWIFT_STATUS=1
   expect parser-error-fails 1 0 "Traceback" "" OURO_TEST_MAX_SECONDS=abc
-  listed="$(IFS='|'; echo "${typing_classes[*]}")"
-  expect typing-share-runs-the-list 0 0 "arguments: test --filter ^OuroMDTests\\\\.(${listed})/" "--skip" STUB_FIRST_SECONDS=3.000 OURO_TEST_SHARE=typing
-  expect rest-share-skips-the-same-list 0 0 "arguments: test --skip ^OuroMDTests\\\\.(${listed})/" "--filter" STUB_FIRST_SECONDS=3.000 OURO_TEST_SHARE=rest
+  # Made-up test files: two that open the editor's page, two that also use the clipboard, and four that stay in `rest`.
+  mkdir "$work/tests"
+  write_class() { printf 'final class %s: XCTestCase {\n%s\n}\n' "$1" "$2" > "$work/tests/$1.swift"; }
+  page='let host = EditorWebView(model: model)'
+  write_class TypingTests "$page"
+  write_class LongTypingTests "$page // $(printf 'x%.0s' {1..200})"
+  write_class PasteTests "$page; NSPasteboard.general.clearContents()"
+  write_class CopyTests "$page; NSPasteboard.general.clearContents() // xxx"
+  write_class FrontTests "$page; NSApp.activate()"
+  write_class ThemeTests "$page; model.setTheme(id: theme)"
+  write_class TextSizeTests "$page; model.setTextScale(2)"
+  write_class PlainTests "let x = 1"
+  listed="LongTypingTests|CopyTests|PasteTests|TypingTests"
+  made_up=(OURO_TEST_SOURCES="$work/tests" STUB_FIRST_SECONDS=3.000)
+  expect typing-share-builds-once 0 3 "arguments: build --build-tests$" "arguments: test" "${made_up[@]}" OURO_TEST_SHARE=typing
+  expect clipboard-classes-run-in-turn 0 3 "OuroMDTests.CopyTests,OuroMDTests.PasteTests: passed" "" "${made_up[@]}" OURO_TEST_SHARE=typing
+  expect failing-class-fails-the-share 1 3 "OuroMDTests.TypingTests: FAILED" "" "${made_up[@]}" OURO_TEST_SHARE=typing STUB_FAILING_CLASS=OuroMDTests.TypingTests
+  expect class-without-tests-fails 1 3 "OuroMDTests.PasteTests ran no tests" "" "${made_up[@]}" OURO_TEST_SHARE=typing STUB_EMPTY_CLASS=OuroMDTests.PasteTests
+  expect failed-build-runs-no-class 1 0 "arguments: build" "passed in" "${made_up[@]}" OURO_TEST_SHARE=typing STUB_SWIFT_STATUS=1
+  expect rest-share-skips-the-same-classes 0 0 "arguments: test --skip ^OuroMDTests\\\\.(${listed})/" "--filter" "${made_up[@]}" OURO_TEST_SHARE=rest
   expect no-share-runs-everything 0 0 "arguments: test$" "" STUB_FIRST_SECONDS=3.000
   expect unknown-share-fails 2 0 "unknown OURO_TEST_SHARE" "" OURO_TEST_SHARE=half
-  expect share-that-runs-nothing-fails 1 0 "ran no tests" "" STUB_NO_TESTS=1 OURO_TEST_SHARE=typing
-  for class in "${typing_classes[@]}"; do
-    if ! grep -rqE "^(@MainActor )?(final )?class ${class}:" Tests/OuroMDTests; then
-      echo "selftest FAIL typing_classes names ${class}, which is not in Tests/OuroMDTests" >&2
-      failures=$((failures + 1))
-    fi
-  done
+  expect share-that-runs-nothing-fails 1 0 "ran no tests" "" STUB_NO_TESTS=1 OURO_TEST_SHARE=rest
   [[ "$failures" -eq 0 ]] || { echo "swift-test-budget selftest: $failures failure(s); work dir $work" >&2; exit 1; }
   echo "swift-test-budget selftest passed"
   exit 0
@@ -123,17 +184,34 @@ timings="${OURO_TEST_TIMINGS:-.build/ouro-test-timings.tsv}"
 
 mkdir -p "$(dirname "$log")" "$(dirname "$timings")"
 
-share="^OuroMDTests\\.($(IFS='|'; echo "${typing_classes[*]}"))/"
+run_typing_share() {
+  local logs bundle queue status=0
+  logs="$(dirname "$log")/ouro-typing-share"
+  swift build --build-tests "$@" || return
+  bundle="${OURO_TEST_BUNDLE:-$(test_bundle OuroMDTests)}"
+  queue="$(typing_queue)"
+  [[ -n "$queue" ]] || { echo "error: found no test class that opens the editor's page" >&2; return 1; }
+  rm -rf "$logs"
+  mkdir -p "$logs"
+  xargs -P "${OURO_TEST_JOBS:-3}" -I{} "$self" --run-classes {} "$bundle" "$logs" <<< "$queue" || status=1
+  cat "$logs"/*.log
+  return "$status"
+}
+
+share="^OuroMDTests\\.($(typing_classes | paste -sd '|' -))/"
+set +e
 case "${OURO_TEST_SHARE:-}" in
-  "") ;;
-  typing) set -- "$@" --filter "$share" ;;
-  rest) set -- "$@" --skip "$share" ;;
+  typing)
+    echo "==> the classes that open the editor's page, ${OURO_TEST_JOBS:-3} at a time"
+    run_typing_share "$@" 2>&1 | tee "$log"
+    ;;
+  rest | "")
+    [[ -z "${OURO_TEST_SHARE:-}" ]] || set -- "$@" --skip "$share"
+    echo "==> swift test $*"
+    swift test "$@" 2>&1 | tee "$log"
+    ;;
   *) echo "error: unknown OURO_TEST_SHARE '${OURO_TEST_SHARE}' (typing or rest)" >&2; exit 2 ;;
 esac
-
-echo "==> swift test $*"
-set +e
-swift test "$@" 2>&1 | tee "$log"
 swift_status=${PIPESTATUS[0]}
 set -e
 
@@ -216,11 +294,7 @@ if [[ "$budget_status" -eq 3 ]]; then
     filter="${inner%% *}/${inner#* }"
     module="${filter%%.*}"
     bundle="${OURO_TEST_BUNDLE:-}"
-    if [[ -z "$bundle" ]]; then
-      # Xcode 27 builds one bundle per test target; Xcode 26 builds one combined bundle.
-      # Newest first, so a stale bundle from another toolchain is not picked.
-      bundle="$(find .build -type d \( -name "${module}.xctest" -o -name '*PackageTests.xctest' \) ! -path '*dSYM*' -exec ls -dt {} + 2>/dev/null | head -1)"
-    fi
+    [[ -n "$bundle" ]] || bundle="$(test_bundle "$module")"
     mkdir -p "$retry_dir"
     retry_log="$retry_dir/$(echo "$filter" | tr '/.' '__').log"
     echo "==> ${name} took ${seconds}s in the suite run; timing it once on its own"

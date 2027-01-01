@@ -56,12 +56,17 @@ STUB
     fi
     echo "selftest ok   $name"
   }
-  # name, tries that fail, tries that never return, seconds a try may take; then the exit code and the number of tries
-  expect fetches-at-once 0 0 60 0 1
-  expect network-comes-back 2 0 60 0 3
-  expect never-fetches 99 0 60 1 3
-  expect answers-after-a-hang 0 1 15 0 2
-  expect never-answers 99 99 8 1 3
+  # name, tries that fail, tries that never return, seconds a try may take; then the exit code and the number of tries.
+  # All at once, because the last two mostly wait.
+  cases=()
+  expect fetches-at-once 0 0 60 0 1 & cases+=($!)
+  expect network-comes-back 2 0 60 0 3 & cases+=($!)
+  expect never-fetches 99 0 60 1 3 & cases+=($!)
+  expect answers-after-a-hang 0 1 15 0 2 & cases+=($!)
+  expect never-answers 99 99 8 1 3 & cases+=($!)
+  failed=0
+  for case in "${cases[@]}"; do wait "$case" || failed=1; done
+  [[ "$failed" -eq 0 ]] || exit 1
   echo "fetch-packages selftest passed"
   exit 0
 fi

@@ -20,7 +20,7 @@ NO_MAC = [re.compile(pattern) for pattern in (
     # These never build or release the app. The second line's start their own Mac jobs on a pull request that changes them.
     r"\.github/workflows/(app-store|auto-revert|branch-prune|closed-pr-runs|merge-queue|see-it-working|signing-expiry)\.yml",
     r"\.github/workflows/(native-document-polish|site-media|store-scenes|window-chrome)\.yml",
-    r"scripts/(check-ci-runners|merge-queue)\.py",  # their self-tests run on Linux too
+    r"scripts/(check-ci-runners|merge-queue|queue-passes)\.py",  # their self-tests run on Linux too
 )]
 
 
