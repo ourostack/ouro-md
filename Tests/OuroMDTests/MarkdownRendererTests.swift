@@ -556,6 +556,28 @@ final class MarkdownRendererTests: XCTestCase {
         XCTAssertTrue(html.contains("<div>raw</div>"))
     }
 
+    /// ourostack/ouro-md#560
+    func testTextBelowASelfClosedTagIsOnThePage() {
+        for name in ["iframe", "textarea", "title", "script", "style", "details"] {
+            let html = render("Top\n\n<\(name) id=\"a\" />\n\n**Middle**\n\n- One\n\n  <\(name) />\n\n  Two\n")
+            XCTAssertTrue(html.contains("<\(name) id=\"a\" /></\(name)>\n<p><strong>Middle</strong></p>"), html)
+            XCTAssertTrue(html.contains("<\(name) /></\(name)>\n<p>Two</p>"), html)
+        }
+        XCTAssertTrue(render("Before <title /> after").contains("<p>Before <title /></title> after</p>"))
+    }
+
+    func testTagsThatHideNothingAreLeftAsWritten() {
+        for html in [
+            "<br />", "<iframe src=\"a\" /></iframe>", "<textarea />\n\nin it\n</textarea>",
+            "<!--\n<textarea />\n-->", "<script>\nlet a = '<iframe />'\n<style />\n\nlet b\n</script>",
+            "<img src=\"a\" alt=\"<iframe />\" />",
+        ] {
+            XCTAssertTrue(render(html + "\n\nLast").contains(html + "\n<p>Last</p>"), render(html + "\n\nLast"))
+        }
+        XCTAssertEqual(render("```\n<textarea />\n<iframe />\n```"),
+                       "<pre><code>&lt;textarea /&gt;\n&lt;iframe /&gt;</code></pre>\n")
+    }
+
     func testThemeStore() {
         XCTAssertGreaterThanOrEqual(ThemeStore.shared.themes.count, 4)
         XCTAssertEqual(ThemeStore.shared.theme(id: "quartz").id, "quartz")

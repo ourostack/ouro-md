@@ -1662,8 +1662,8 @@
     };
     engine.SpinVditorIRDOM = function (html) { return redraw.call(this, holdBars(html, false, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
     engine.VditorIRDOM2Md = function (html) { return write.call(this, holdBars(html)).replace(/\ufdd0/g, "\\|"); };
-    var print = engine.VditorIRDOM2HTML;
-    engine.VditorIRDOM2HTML = function (html) { return print.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
+    // Lute's own VditorIRDOM2HTML is these two, without what this file adds to Md2HTML.
+    engine.VditorIRDOM2HTML = function (html) { return this.Md2HTML(write.call(this, holdBars(html))).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
   }
 
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
@@ -2023,6 +2023,48 @@
 
   function plainLine(line) { return line ? '<span data-type="text">' + escapeSource(line) + "</span>" : ""; }
 
+  // A browser has no self-closed "<iframe />": it takes what follows for the tag's content and doesn't show it. Lute also
+  // takes the text below "<textarea />", "<script />" and "<style />" for theirs, so those are a <div> while it reads.
+  // MarkdownRenderer.swift's SelfClosedTags does the same for `--render`.
+  function keepTextBelowClosedTags(engine) {
+    var print = engine.Md2HTML;
+    engine.Md2HTML = function (text) {
+      var mark = "ouroheld";
+      while (text.indexOf(mark) !== -1) { mark += "x"; }
+      var held = text.replace(/^([ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t>]+)*<)((script|style|textarea)(?=[\s\/])(?:"[^"]*"|'[^']*'|[^"'<>])*\/>)/gim, function (all, start, tag, name, at) {
+        return /\n[ \t]*\r?\n/.test(tag) || closesLater(name, text, at + all.length) ? all : start + "div " + mark + tag;
+      });
+      return closeTags(print.call(this, held).split("div " + mark).join(""));
+    };
+  }
+
+  // Whether the next tag with this name is a closing one.
+  function closesLater(name, html, from) {
+    var next = new RegExp("<(/?)" + name + "(?=[\\s/>])", "gi");
+    next.lastIndex = from;
+    return (next.exec(html) || [])[1] === "/";
+  }
+
+  function closeTags(html) {
+    var hides = /^(?:iframe|textarea|title|script|style|xmp|noembed|noframes|noscript|template|select|datalist|details|dialog|object|video|audio|canvas)$/i;
+    var words = /^(?:iframe|textarea|title|script|style|xmp|noembed|noframes)$/i;   // nothing in these is a tag
+    var tags = /<!--(?:-?>|[\s\S]*?(?:-->|$))|<(\/?)([a-z][^\s\/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi;
+    var out = "", from = 0, found;
+    while ((found = tags.exec(html))) {
+      var name = found[2], end = tags.lastIndex;
+      if (!name || found[1] || !hides.test(name)) { continue; }
+      if (/\/$/.test(found[3]) && !closesLater(name, html, end)) {
+        out += html.slice(from, end) + "</" + name + ">";
+        from = end;
+      } else if (words.test(name)) {
+        var close = html.slice(end).search(new RegExp("</" + name + "(?=[\\s/>])", "i"));
+        if (close < 0) { break; }
+        tags.lastIndex = end + close;
+      }
+    }
+    return out + html.slice(from);
+  }
+
   // Lute reads every byte it converts, about 1 s per MB, on each paste, edit and
   // save. It never needs an embedded picture's base64, so it gets a short token
   // in its place and the picture goes back into what it returns.
@@ -2093,6 +2135,7 @@
         ready = true;
         keepPicturesOutOf(window.Lute);
         keepOpeningRules(vditor.vditor.lute);
+        keepTextBelowClosedTags(vditor.vditor.lute);
         keepPastedBars(vditor.vditor.lute);
         if (state.mode === "sv") {
           vditor.getValue = function () { return (this.vditor.sv.element.textContent + "\n").replace(/\n\n$/, "\n"); };
