@@ -389,6 +389,29 @@
     };
   }
 
+  // After undo or redo, the space in front of the caret may not be the last one typed. So each undo step keeps a note of
+  // the spaces typed where it ended, and of where a paste after them began.
+  function keepTypedSpacesWithUndo() {
+    var undo = vditor.vditor.undo, add = undo.addToUndoStack;
+    typedSpaces = pastedAt = null;
+    undo.addToUndoStack = function () {
+      var before = undoStep();
+      add.apply(undo, arguments);
+      if (undoStep() !== before) {
+        undoStep().typedSpaces = typedSpaces;
+        if (before) { before.pastedAt = pastedAt; }
+      }
+      pastedAt = null;
+    };
+    ["undo", "redo"].forEach(function (way) {
+      var step = undo[way];
+      undo[way] = function () {
+        step.apply(undo, arguments);
+        recallTypedSpaces();
+      };
+    });
+  }
+
   // A paste, and anything else Vditor puts in the page itself, sends no input event. In the normal view Vditor sets a
   // timer to report every edit, so count the edit when the timer is set. Its setValue sets the timer too, and reports
   // nothing. (Source mode reports at once.)
@@ -2046,6 +2069,113 @@
     engine.VditorIRDOM2HTML = function (html) { return print.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
   }
 
+  // Lute drops the space between a table cell's first words and whatever comes next that isn't plain words, such as bold
+  // text, a tag, a link or a backslash. So a mark goes behind each such space, and is taken out of what Lute returns. It
+  // ends in a space, which Markdown reads as it would the real one. From the page, Lute drops that space before it reads
+  // the text, so in front of a tag it ends in a sign, which leaves the formatting behind it as it is.
+  var AFTER_SPACE = "\u2003", BEFORE_TAG = "\u203b";
+
+  // A letter for a mark that the text doesn't have, as it is or by its number, or nothing when it has them all.
+  function freeLetter(text) {
+    for (var code = 0xfdd5; code !== 0xf8ff; code = code === 0xfddf ? 0xe000 : code + 1) {
+      var letter = String.fromCharCode(code);
+      if (text.indexOf(letter) < 0 && !new RegExp("#(?:x0*" + code.toString(16) + "|0*" + code + ")", "i").test(text)) { return letter; }
+    }
+    return "";
+  }
+
+  // Markdown doesn't take the letter in a bar's place for a sign, which formatting right beside the bar needs.
+  var BAR_SIGN = "\u203b" + CELL_BAR + "\u203b";
+  var SPACE_THEN_MARKUP = /[^ \t\n\r|] *(?:[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)(?=[*_~`\[<$\\&!:\x11\x12\ufdd4])/g;
+
+  function markSpaces(text, mark) {
+    return text.replace(SPACE_THEN_MARKUP, function (words) { return words.replace(/ (?=&nbsp;$)/, "$&" + mark) + mark; });
+  }
+
+  function holdCellSpaces(text, mark) {
+    return text.replace(/^.*\|.*$/gm, function (line) {
+      // What makes a line a list item, a quote or a heading has to stay right in front of its words.
+      var lead = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)]|#{1,6}|\[[ xX]\]|\[\^[^\]]+\]:)(?=[ \t]))*/.exec(line)[0];
+      if (/#/.test(lead)) { return line; }
+      return lead + markSpaces(line.slice(lead.length), mark + AFTER_SPACE);
+    });
+  }
+
+  function holdCellSpacesOnPage(html, mark) {
+    if (!/<t[dh][ >]/.test(html)) { return html; }
+    var cell = false, words = false, link = false;
+    return html.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[^<]+/g, function (part, at) {
+      if (part[0] === "<") {
+        if (/^<t[dh][ >]/.test(part)) { words = false; }
+        cell = inCell(part, cell);
+        if (part !== "<wbr>") { link = /vditor-ir__marker--(?:link|title)"/.test(part); }
+        return part;
+      }
+      if (!cell || link) { return part; }
+      var behind = /^(?:<wbr>)?<(?!\/|wbr>|span class="vditor-ir__marker vditor-ir__marker--title")/.test(html.slice(at + part.length, at + part.length + 70));
+      words = words || /\S/.test(part);
+      part = markSpaces(part, mark + AFTER_SPACE);
+      return behind && words ? part.replace(/(?:[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)$/, "$&" + mark + BEFORE_TAG) : part;
+    });
+  }
+
+  // Lute pads a table's columns to its widest cell with the marks in it, and counts each of their letters as two. This
+  // pads the same way without them. A table Lute wouldn't have written is left alone.
+  function padWithoutMarks(text, plain) {
+    if (plain(text) === text) { return text; }
+    var lines = text.split("\n");
+    var rows = lines.map(function (line) {
+      var pieces = [""];
+      (line.match(/\\[\s\S]|[\s\S]/g) || []).forEach(function (piece) {
+        if (piece === "|") { pieces.push(""); } else { pieces[pieces.length - 1] += piece; }
+      });
+      return pieces;
+    });
+    var width = function (words) { return Array.from(words).reduce(function (sum, letter) { return sum + (letter > "\u007f" ? 2 : 1); }, 0); };
+    var padded = function (table, bare) {
+      var cells = table.map(function (row) { return row.slice(1, -1).map(function (cell) { return cell.replace(/^ +| +$/g, ""); }); });
+      var widths = cells[0].map(function (_, column) {
+        return Math.max.apply(null, cells.map(function (row, index) { return index === 1 ? 0 : width(bare(row[column])); }));
+      });
+      return table.map(function (row, index) {
+        return row[0] + "|" + cells[index].map(function (cell, column) {
+          var side = cells[1][column], left = side[0] === ":", right = side.slice(-1) === ":";
+          if (index === 1) { return " " + (left ? ":" : "") + "-".repeat(Math.max(1, widths[column] - left - right)) + (right ? ":" : "") + " "; }
+          var spare = widths[column] - width(bare(cell)), before = !right ? 0 : left ? Math.floor(spare / 2) : spare;
+          return " ".repeat(before + 1) + cell + " ".repeat((left && right ? before : spare - before) + 1);
+        }).join("|") + "|" + row[row.length - 1];
+      });
+    };
+    for (var rule = 1; rule < lines.length; rule++) {
+      var count = rows[rule].length;
+      if (count < 3 || !TABLE_RULE.test(lines[rule]) || rows[rule - 1].length !== count) { continue; }
+      var end = rule + 1;
+      while (end < lines.length && rows[end].length === count) { end++; }
+      var table = rows.slice(rule - 1, end), written = lines.slice(rule - 1, end).join("\n");
+      if (plain(written) !== written && padded(table, String).join("\n") === written) {
+        lines.splice.apply(lines, [rule - 1, table.length].concat(padded(table, plain)));
+      }
+      rule = end;
+    }
+    return lines.join("\n");
+  }
+
+  function keepCellWords(engine) {
+    var signed = function (text) { return text.replace(/\ufdd0/g, BAR_SIGN); };
+    [["Md2VditorIRDOM", holdCellSpaces], ["SpinVditorIRDOM", holdCellSpacesOnPage],
+     ["VditorIRDOM2Md", holdCellSpacesOnPage], ["VditorIRDOM2HTML", holdCellSpacesOnPage]].forEach(function (way) {
+      var call = engine[way[0]];
+      engine[way[0]] = function (text) {
+        var mark = freeLetter(text), marks = mark && new RegExp(mark + "[\u2003\u203b]?", "g");
+        var plain = function (words) {
+          return (mark ? words.replace(marks, "") : words).replace(/\u203b\ufdd0\u203b/g, CELL_BAR).replace(/%E2%80%BB%EF%B7%90%E2%80%BB/g, "%EF%B7%90");
+        };
+        var said = call.call(this, signed(mark ? way[1](text, mark) : text));
+        return plain(way[0] === "VditorIRDOM2Md" ? padWithoutMarks(said, plain) : said);
+      };
+    });
+  }
+
   // Lute draws code that is only indented, but writes it back without its indent, as ordinary words. So each such block
   // carries the indent it had, goes to Lute as a fenced block with a letter for its language, and is taken out again.
   var INDENTED = "\ufdd2";
@@ -2175,14 +2305,29 @@
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
   var CELL_SPACE = "\ufdd1";
 
+  // A space that isn't an ordinary one gets a letter the text doesn't have, and another that says which space it was.
+  var OTHER_SPACES = "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000";
+
+  function holdOtherSpaces(text, letter) {
+    return !letter ? text : text.replace(/&nbsp;/g, "\u00a0").replace(/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, function (space) {
+      return letter + String.fromCharCode(97 + OTHER_SPACES.indexOf(space));
+    });
+  }
+
+  function otherSpaces(text, letter) {
+    return !letter ? text : text.replace(new RegExp(letter + "([a-p])", "g"), function (_, which) { return OTHER_SPACES[which.charCodeAt(0) - 97]; });
+  }
+
   // Lute writes a pasted table's bars as they are when they're in a span.
   function keepPastedBars(engine) {
     var show = engine.HTML2VditorIRDOM, write = engine.HTML2Md;
-    engine.HTML2VditorIRDOM = function (html) { return show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " "); };
+    engine.HTML2VditorIRDOM = function (html) { return otherSpaces(show.call(this, holdBars(html, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|").replace(/\ufdd1/g, " "), freeLetter(html)); };
     engine.HTML2Md = function (html) {
-      // Lute takes that letter for part of a word, and adds invisible spaces to bold beside it.
-      return write.call(this, holdBars(html, true)).replace(/((?:\ufdd1|\| *)[*~]+)\u200b/g, "$1").replace(/\u200b(?=[*~]+(?:\ufdd1| *\|))/g, "")
-        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " ");
+      // Lute takes such a letter for part of a word, and adds invisible spaces to bold beside it.
+      var letter = freeLetter(html), space = letter ? "\ufdd1|" + letter + "[a-p]" : "\ufdd1";
+      return otherSpaces(write.call(this, holdBars(html, true)).replace(new RegExp("((?:" + space + "|\\| *)[*~]+)\u200b", "g"), "$1")
+        .replace(new RegExp("\u200b(?=[*~]+(?:" + space + "| *\\|))", "g"), "")
+        .replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "\\|").replace(/\ufdd1/g, " "), letter);
     };
   }
 
@@ -2195,14 +2340,19 @@
 
   function holdBars(html, pasted, redrawn) {
     if (!/<t[dh][ >]/.test(html)) { return html; }
-    var cell = false, code = false, pre = false, slashes = "", tag = "";
+    var letter = pasted ? freeLetter(html) : "";
+    var cell = false, code = false, exact = false, pre = false, slashes = "", tag = "";
     var inline = /^<(?!\/?(?:address|article|aside|blockquote|br|center|d[dlt]|div|figcaption|figure|footer|h[1-6r]|header|li|main|nav|[ou]l|p|pre|section|t[dhr]|table|tbody|tfoot|thead)\b)/;
     return html.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[^<]+/g, function (part, at) {
       if (part[0] === "<") {
         tag = part;
         if (/^<t[dh][ >]/.test(part)) { slashes = ""; }
         cell = inCell(part, cell, pasted);
-        if (/^<\/?code[ >]/.test(part)) { code = part[1] !== "/"; }
+        if (/^<\/?code[ >]/.test(part)) {
+          code = part[1] !== "/";
+          // Other code on the page, such as a formula's, is written as it is in the file.
+          exact = code && !/ class=/.test(part);
+        }
         if (/^<\/?pre[ >]/.test(part)) { pre = part[1] !== "/"; }
         // A pasted link's address and title and a picture's description end up in the row too.
         return cell && pasted ? part.replace(/\|/g, CELL_BAR) : part;
@@ -2214,13 +2364,25 @@
         part = part.replace(/(\\*)\|/g, function (all, own, at) {
           // Lute takes a bar for the next column when the caret is between it and its backslash.
           if (redrawn && !at && tag === "<wbr>") { return own + CELL_BAR; }
-          // A pasted backslash is one of the words, except that code in a cell can't have one in front of a bar.
-          return (!pasted || code) && ((at ? "" : slashes) + own).length % 2 ? all : own + CELL_BAR;
+          // A backslash that was pasted, or is in inline code, is one of the words.
+          return !pasted && !exact && ((at ? "" : slashes) + own).length % 2 ? all : own + CELL_BAR;
         });
       }
       if (cell && pasted && !code) {
-        if (inline.test(tag)) { part = part.replace(/^(?:[ \n\t\u00a0]|&nbsp;)+/, CELL_SPACE); }
-        if (inline.test(html.slice(at + length, at + length + 12))) { part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)+$/, CELL_SPACE); }
+        part = part.replace(/&#(?:x([\da-f]+)|(\d+));/gi, function (all, hex, number) {
+          var code = hex ? parseInt(hex, 16) : +number, space = String.fromCharCode(code);
+          return code >= 0xa0 && code < 0x10000 && OTHER_SPACES.indexOf(space) >= 0 ? space : all;
+        });
+        part = part.replace(/(?:[ \n\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)+(?=\\)/g, function (spaces) {
+          return holdOtherSpaces(spaces.replace(/[ \t]*\n[ \t\n]*|[ \t]/g, CELL_SPACE), letter);
+        });
+        var next = html.slice(at + length, at + length + 12), before = inline.test(tag), after = inline.test(next);
+        // Formatting can't start or end with a space, so only those outside it are kept as they are.
+        var beside = function (spaces) { return holdOtherSpaces(spaces.replace(/(?:[ \n\t\u00a0]|&nbsp;)+/g, CELL_SPACE), letter); };
+        var only = /^(?:[ \n\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)+$/.test(part);
+        var opened = before && tag[1] !== "/", closes = after && next[1] === "/";
+        if (before) { part = part.replace(opened || only && closes ? /^(?:[ \n\t\u00a0]|&nbsp;)+/ : /^(?:[ \n\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)+/, beside); }
+        if (after) { part = part.replace(closes || only && opened ? /(?:[ \n\t\u00a0]|&nbsp;)+$/ : /(?:[ \n\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]|&nbsp;)+$/, beside); }
       }
       var end = /\\*$/.exec(part)[0];
       slashes = end.length === part.length ? slashes + end : end;
@@ -2696,13 +2858,14 @@
           keepOpeningRules(vditor.vditor.lute);
           keepSourceText(vditor.vditor.lute);
         } else {
+          keepCellWords(vditor.vditor.lute);   // first, so it sees what the others give Lute
           keepLeadingMath(vditor.vditor.lute);
           keepBarsInCells(vditor.vditor.lute);
           keepBlockText(vditor.vditor.lute);
           keepOpeningRules(vditor.vditor.lute);   // last, so it reads the text as it will be saved
         }
         keepPicturesOutOf(vditor.vditor.lute);
-        if (state.mode === "sv" || /\\\||\$\$/.test(state.value) ||
+        if (state.mode === "sv" || /\\\||\$\$/.test(state.value) || holdCellSpaces(state.value) !== state.value ||
             document.querySelector('#editor .vditor-ir [data-type="code-block"] > .vditor-ir__marker--pre:first-child')) {
           vditor.setValue(state.value, true);   // Vditor read the text before these guards were in place
         }
@@ -2715,6 +2878,7 @@
         countEditsVditorMakes();
         reportWhatWasDue();
         keepSelectionAtFirstKey();
+        keepTypedSpacesWithUndo();
         installPasteHighlight();
         changeMarks.update();
         postCount(state.value);
@@ -2731,12 +2895,10 @@
   function currentText() {
     var inner = vditor.vditor;
     if (inner.currentMode !== "ir") { return vditor.getValue(); }
-    restoreTableCellSpaces();
     var now = vditor.getValue();
     if (now === state.given) { return now; }
     // A parsed page loads no pictures.
     var given = new DOMParser().parseFromString(inner.lute.Md2VditorIRDOM(state.given), "text/html").body;
-    restoreTableCellSpaces(false, given);
     return inner.lute.VditorIRDOM2Md(given.innerHTML) === now ? state.given : now;
   }
 
@@ -3694,7 +3856,6 @@
 
   function postRender() {
     if (writingToolsActive) { return; }
-    try { restoreTableCellSpaces(true); } catch (e) { /* never block a render */ }
     rewriteRelativeImages();
     renderHTMLLineBreaks();
     styleAlerts();
@@ -4769,6 +4930,19 @@
     var text = dt.getData("text/plain"), html = dt.getData("text/html"), source = state.mode === "sv";
     var sel = window.getSelection();
     if (!text || !state.editable || !sel.rangeCount) { return; }
+    if (caretCell() && /\S/.test(text)) {
+      var from = sel.anchorNode, at = sel.anchorOffset, to = sel.focusNode, until = sel.focusOffset;
+      if (sel.isCollapsed) {
+        if (plainSpaces && breakableSpaces("", plainSpaces)) { pastedAt = placeInCell(); }
+      } else {
+        // WebKit deletes a space along with a word that was double-clicked, but not along with letters selected one by one.
+        sel.collapse(from, at);
+        sel.setBaseAndExtent(from, at, to, until);
+        keepSpacesAround(sel.getRangeAt(0), text);
+      }
+      plainSpaces = 0;
+      typedSpaces = null;
+    }
     var range = sel.getRangeAt(0);
     var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
     var line = node && node.closest(source ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");
@@ -4781,7 +4955,30 @@
       insertAtCursor(inCode ? text.replace(/\s*\n\s*/g, " ") : text);
       return;
     }
-    var lines = !source && /^(TD|TH)$/.test(line.tagName) && linesForCell(text, html);
+    var cell = !source && /^(TD|TH)$/.test(line.tagName) ? line : null, lines = null;
+    if (cell) {
+      // A backslash that's already there, or the last one pasted, stays a word when a bar comes right after it.
+      var beside = document.createRange(), odd = function (words) { return /\\*$/.exec(words)[0].length % 2 === 1; };
+      beside.selectNodeContents(cell);
+      beside.setEnd(range.startContainer, range.startOffset);
+      var afterBackslash = odd(beside.toString());
+      beside.selectNodeContents(cell);
+      beside.setStart(range.endContainer, range.endOffset);
+      var beforeBar = /^\|/.test(beside.toString());
+      if (beforeBar && odd(text) && isOneParagraph(text, html)) {
+        var typed = html ? vditor.vditor.lute.HTML2Md(html).trim() : text.trim();
+        if (odd(typed) && !/[\r\n\u2028\u2029]/.test(typed)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          // Pasted, not typed: typing would put a non-breaking space where code has two together.
+          var whole = new DataTransfer();
+          whole.setData("text/plain", / {0,3}$/.exec(text.slice(0, text.search(/\S/)))[0] + typed + "\\");
+          e.target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: whole }));
+          return;
+        }
+      }
+      lines = linesForCell(text, html);
+    }
     if (lines) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -4794,16 +4991,20 @@
         else if (inside.contains(range.endContainer)) { part.setStart(range.endContainer, range.endOffset); }
         return hasWordsIn(part);
       };
-      // A backslash that's already there, or the last one pasted, stays a word when a bar comes right after it.
-      var beside = document.createRange();
-      beside.selectNodeContents(line);
-      beside.setEnd(range.startContainer, range.startOffset);
-      if (/^\\*\ufdd0/.test(lines) && /\\*$/.exec(beside.toString())[0].length % 2) { lines = "\\" + lines; }
-      beside.selectNodeContents(line);
-      beside.setStart(range.endContainer, range.endOffset);
-      if (/^\|/.test(beside.toString()) && /\\*$/.exec(lines)[0].length % 2) { lines += "\\"; }
-      insertAtCursor((/^ /.test(text) && words(false) ? " " : "") + lines +
-        (/ [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : ""));
+      var front = /^ /.test(text) && words(false) ? " " : "", behind = / [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : "";
+      if (!front && afterBackslash && /^\\*\ufdd0/.test(lines)) { lines = "\\" + lines; }
+      if (!behind && beforeBar && odd(lines)) { lines += "\\"; }
+      // Typed over a selection, they take its formatting. At the end of a cell only a typed space is kept.
+      if (range.collapsed) {
+        beside.selectNodeContents(cell);
+        beside.setStart(range.endContainer, range.endOffset);
+        var more = /[^\s\u200b]/.test(beside.toString());
+        putWords(range, front + lines + (more ? behind : ""));
+        vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        if (behind && !more) { insertAtCursor(behind); }
+      } else {
+        insertAtCursor(front + lines + behind);
+      }
       return;
     }
     // Several blocks go below the line, where only the space behind them counts.
@@ -4820,14 +5021,18 @@
       return;
     }
     var edges = /^( {0,3})\S(?:[\s\S]*\S)?( *)$/.exec(text);
+    // Vditor puts this line in the cell, where a bar would take the backslash that's already there.
+    if (cell && afterBackslash && /^\\*\|/.test(text)) { insertAtCursor("\\"); }
     // Source mode keeps plain text as it is.
     if (!edges || !(edges[1] || edges[2]) || (source && !html)) { return; }
     var side = document.createRange();
     side.selectNodeContents(line);
     side.setEnd(range.startContainer, range.startOffset);
     if (edges[1] && (source || side.toString().trim())) {
-      insertAtCursor(edges[1]);
-      breakableSpaces();
+      if (!cell) {
+        insertAtCursor(edges[1]);
+        breakableSpaces();
+      } else if (range.collapsed) { putWords(range, edges[1]); } else { typeSpacesOver(cell, range, edges[1]); }
     }
     if (edges[2]) {
       setTimeout(function () {
@@ -4844,6 +5049,7 @@
         }
         // Typing a word makes WebKit turn it non-breaking again.
         plainSpaces = 1;
+        noteTypedSpaces();
       }, 0);
     }
   }
@@ -4852,6 +5058,84 @@
   function caretCell() {
     var at = window.getSelection().anchorNode;
     return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
+  }
+
+  // Every character in a cell and where it is. A formula's picture and the hidden mark that holds a caret aren't words.
+  function cellLetters(cell) {
+    var walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT), letters = [];
+    while (walk.nextNode()) {
+      var node = walk.currentNode;
+      if (node.parentElement.closest(".vditor-ir__preview")) { continue; }
+      for (var i = 0; i < node.data.length; i++) {
+        if (node.data[i] !== "\u200b") { letters.push({ node: node, at: i, letter: node.data[i] }); }
+      }
+    }
+    return letters;
+  }
+  // Puts words in a cell at the caret, as Vditor's own paste does. Typed, they'd make WebKit pick new kinds for all the
+  // spaces beside them.
+  function putWords(range, words) {
+    var typed = document.createTextNode(words);
+    range.insertNode(typed);
+    window.getSelection().collapse(typed, words.length);
+  }
+  function lettersAround(cell, range) {
+    var front = [], back = [];
+    cellLetters(cell).forEach(function (one) {
+      if (range.comparePoint(one.node, one.at) < 0) { front.push(one.letter); }
+      else if (range.comparePoint(one.node, one.at + 1) > 0) { back.push(one.letter); }
+    });
+    return { front: front, back: back };
+  }
+  // Typed over a selection, spaces take its formatting, as other words would. Then the spaces beside them are put back.
+  function typeSpacesOver(cell, range, spaces) {
+    var words = lettersAround(cell, range), sel = window.getSelection();
+    insertAtCursor(spaces);
+    cell = caretCell();
+    if (!cell) { return; }
+    // WebKit can drop one of several spaces that come together.
+    var now = lettersAround(cell, sel.getRangeAt(0)), run = function (letters) { return /[ \u00a0]*$/.exec(letters.join(""))[0].length; };
+    var ahead = run(words.front) + spaces.length - run(now.front), behind = run(words.back.slice().reverse()) - run(now.back.slice().reverse());
+    if (ahead > 0) { putWords(sel.getRangeAt(0), " ".repeat(ahead)); }
+    if (behind > 0) {
+      var node = sel.anchorNode, offset = sel.anchorOffset;
+      if (node.nodeType === 3) { node.insertData(offset, " ".repeat(behind)); sel.collapse(node, offset); }
+    }
+    var caret = sel.getRangeAt(0);
+    var typed = cellLetters(cell).filter(function (one) { return caret.comparePoint(one.node, one.at) < 0; });
+    keepSpaces(typed.slice(-spaces.length), spaces.split(""));
+    keepSpaces(cellLetters(cell), words.front);
+    keepSpaces(cellLetters(cell).reverse(), words.back.reverse());
+  }
+  function cellNumber(cell) { return Array.from(editingSurface().querySelectorAll("td,th")).indexOf(cell); }
+  // Putting `text` over a selection can leave non-breaking spaces at its ends, which would stay in the file.
+  function keepSpacesAround(range, text) {
+    var cell = caretCell(), words = cell.contains(range.startContainer) && cell.contains(range.endContainer) && lettersAround(cell, range);
+    if (!words) { return; }
+    var front = words.front, back = words.back.reverse();
+    // Vditor drops a pasted end space that comes next to a non-breaking one.
+    if (/\S/.test(front.join("")) && !/^[^\S\u00a0]+\u00a0/.test(text)) { front = front.concat(/^ */.exec(text)[0].split("")); }
+    if (/\S/.test(back.join("")) && !/\u00a0[^\S\u00a0]+$/.test(text)) { back = back.concat(/ *$/.exec(text)[0].split("")); }
+    var place = cellNumber(cell);
+    setTimeout(function () {
+      cell = caretCell();
+      if (!cell || cellNumber(cell) !== place) { return; }
+      var ahead = keepSpaces(cellLetters(cell), front), behind = keepSpaces(cellLetters(cell).reverse(), back);
+      if (ahead || behind) { vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true })); }
+    }, 0);
+  }
+  // Goes only as far as the words are the same: formatting's own marks can change when part of it is deleted.
+  function keepSpaces(letters, words) {
+    var sel = window.getSelection(), caret = sel.anchorNode, offset = sel.anchorOffset, changed = false;
+    for (var i = 0; i < words.length && letters[i]; i++) {
+      var now = letters[i].letter;
+      if (now === words[i]) { continue; }
+      if (!/[ \u00a0]/.test(now) || !/[ \u00a0]/.test(words[i])) { break; }
+      letters[i].node.replaceData(letters[i].at, 1, words[i]);
+      changed = true;
+    }
+    if (changed) { sel.collapse(caret, offset); }
+    return changed;
   }
 
   // In a table cell WebKit types a non-breaking space beside formatted text or at the cell's end, which would stay in
@@ -4874,6 +5158,42 @@
     var word = /^insert(Text|FromComposition)$/.test(e.inputType) && e.data || "";
     if (plainSpaces && /^\S/.test(word) && caretCell()) { breakableSpaces(word, plainSpaces); }
     plainSpaces = word === " " ? plainSpaces + 1 : 0;
+    noteTypedSpaces();
+  }
+  // The last spaces typed in a table: how many, and the table's text up to them.
+  var typedSpaces = null;
+  function tableToCaret() {
+    var cell = caretCell(), sel = window.getSelection();
+    if (!cell) { return ""; }
+    var range = document.createRange();
+    range.setStart(cell.closest("table"), 0);
+    range.setEnd(sel.anchorNode, sel.anchorOffset);
+    var words = range.cloneContents();
+    // A formula is drawn some time after undo.
+    words.querySelectorAll(".vditor-ir__preview").forEach(function (drawn) { drawn.remove(); });
+    return words.textContent.replace(/\u200b/g, "");
+  }
+  function noteTypedSpaces() { typedSpaces = plainSpaces && caretCell() ? { count: plainSpaces, text: tableToCaret() } : null; }
+  function undoStep() { return vditor.vditor.undo[vditor.vditor.currentMode].undoStack.slice(-1)[0]; }
+  function recallTypedSpaces() {
+    var step = undoStep();
+    typedSpaces = step && step.typedSpaces || null;
+    plainSpaces = typedSpaces && typedSpaces.text === tableToCaret() ? typedSpaces.count : 0;
+  }
+  // Where a paste began, when it made the spaces in front of it plain. By its text, undo looks like it changed those too.
+  var pastedAt = null;
+  function cellWords(letters) { return letters.map(function (one) { return one.letter; }).join("").replace(/\u00a0/g, " "); }
+  function placeInCell() {
+    var cell = caretCell(), letters = cellLetters(cell), caret = window.getSelection().getRangeAt(0);
+    var front = letters.filter(function (one) { return caret.comparePoint(one.node, one.at) < 0; });
+    return { cell: cellNumber(cell), front: front.length, words: cellWords(letters) };
+  }
+  function caretWherePasted() {
+    var step = undoStep(), place = step && step.pastedAt, cell = place && editingSurface().querySelectorAll("td,th")[place.cell];
+    var letters = cell ? cellLetters(cell) : [], last = place && letters[place.front - 1];
+    if (!last || cellWords(letters) !== place.words) { return false; }
+    window.getSelection().collapse(last.node, last.at + 1);
+    return true;
   }
   function caretMoved(e) {
     if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) { plainSpaces = 0; }
@@ -4991,7 +5311,8 @@
   }
 
   // Lines of ordinary text stay in the table cell they're pasted into, as Markdown. Null for anything a cell can't
-  // hold, such as a list, code or rows from a spreadsheet, which Vditor puts below the table.
+  // hold, such as a list, code or rows from a spreadsheet, which Vditor puts below the table, and for one line of text,
+  // which Vditor puts in the cell itself.
   function linesForCell(text, html) {
     // TextEdit ends a line inside a paragraph with U+2028.
     var lute = vditor.vditor.lute, typed = text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^\n+|\s+$/g, "");
@@ -5365,56 +5686,6 @@
     if (node && node.nodeType === 1) { node.classList.add("ouro-active"); }
   }
 
-  // Vditor/lute's editor-DOM builder drops the single space before an inline-
-  // format run (**bold**, `code`, [text](url)) INSIDE A TABLE CELL — a silent,
-  // repeatable round-trip corruption (`see the **bold**` -> `see the**bold**`).
-  // lute's own Md2HTML keeps the space; only the Vditor-DOM path drops it, and
-  // only in table cells (prose is unaffected). lute is GopherJS-compiled and not
-  // patchable, so we restore the space at the DOM level right before
-  // serialization. Working on the DOM (not the Markdown string) keeps it
-  // precise: we only touch a text-node -> inline-format-element boundary, so a
-  // closing `**`, an array index like `arr[0]` (plain text, not an inline node),
-  // or `2*3` are never affected.
-  function isInlineFormatEl(el) {
-    if (!el || el.nodeType !== 1) { return false; }
-    var dt = el.getAttribute && el.getAttribute("data-type");   // IR-mode spans
-    if (dt && /^(strong|em|s|del|mark|code|a|u|sub|sup|inline-)/.test(dt)) { return true; }
-    var tag = el.nodeName;                                       // WYSIWYG / preview
-    return tag === "STRONG" || tag === "EM" || tag === "CODE" || tag === "A" ||
-           tag === "DEL" || tag === "S" || tag === "MARK" || tag === "U" ||
-           tag === "SUB" || tag === "SUP" || tag === "B" || tag === "I";
-  }
-  function restoreTableCellSpaces(skipFocusedCell, page) {
-    var editorEl = page || document.getElementById("editor");
-    if (!editorEl) { return; }
-    // While a cell is being actively edited, leave it alone so a mid-word caret
-    // is never nudged; getValue() (and the next render after the caret leaves)
-    // still repairs it. Only matters for the render-time pass.
-    var focusedCell = null;
-    if (skipFocusedCell) {
-      var sel = window.getSelection();
-      var anchor = sel && sel.anchorNode;
-      var el = anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement);
-      focusedCell = (el && el.closest) ? el.closest("td, th") : null;
-    }
-    var cells = editorEl.querySelectorAll("table td, table th");
-    for (var i = 0; i < cells.length; i++) {
-      if (cells[i] === focusedCell) { continue; }
-      var child = cells[i].firstChild;
-      while (child) {
-        var next = child.nextSibling;
-        // A text node butting directly against an inline-format element is where
-        // the boundary space was dropped. Restore it unless the text already
-        // ends in whitespace or an opening delimiter (where no space belonged).
-        if (child.nodeType === 3 && isInlineFormatEl(next)) {
-          var t = child.nodeValue || "";
-          if (t && !/[\s([{<"'\u201c\u2018\u00ab]$/.test(t)) { child.nodeValue = t + " "; }
-        }
-        child = next;
-      }
-    }
-  }
-
   window.__ouroAnchorTest = {
     slugs: function (texts) {
       var counts = Object.create(null);
@@ -5519,9 +5790,6 @@
       });
     },
     getValue: function () {
-      // Repair lute's dropped table-cell boundary spaces before serializing, so
-      // a save never writes `word**bold**` for the author's `word **bold**`.
-      try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
       try { lastRead = vditor ? vditor.getValue() : state.value; } catch (e) { lastRead = state.value; }
       changedSinceRead = "";
       return lastRead;
@@ -5674,7 +5942,8 @@
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
         var root = editingSurface(), changed = root.textContent;
         vditor.vditor.undo.undo(vditor.vditor);
-        caretAtChange(root, changed);
+        if (!caretWherePasted()) { caretAtChange(root, changed); }
+        recallTypedSpaces();
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
         edited();
