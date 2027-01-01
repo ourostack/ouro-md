@@ -146,6 +146,11 @@ def broke(job):
                                       for note in api(f"repos/{REPO}/check-runs/{job['id']}/annotations"))
 
 
+def on_a_mac(job):
+    """A build that needs no Mac runs "Swift tests" on Linux, without the tests. Its pass says nothing about them."""
+    return not any(label.startswith("ubuntu") for label in job["labels"])
+
+
 def tries(run, jobs):
     """The tries of this run that failed, oldest first: when each began and ended, which jobs failed, its page and its number.
     One counts as soon as a job in it fails, whatever becomes of the rest: GitHub may drop the build and stop the run then."""
@@ -168,10 +173,20 @@ def jobs_of(run):
     return RUN_JOBS[key]
 
 
+def unstarted(run, jobs):
+    """Whether GitHub couldn't start this run, as when two changes are fine alone and make ci.yml invalid together."""
+    return run["status"] == "completed" and run["conclusion"] in ("failure", "startup_failure") and not jobs
+
+
 def failed_tries(run):
     if not run or (run["conclusion"] == "success" and run["run_attempt"] == 1):
         return []
-    return tries(run, jobs_of(run))
+    jobs = jobs_of(run)
+    if unstarted(run, jobs):
+        # GitHub refuses to run it again, and it would only fail the same way, so this settles it.
+        at = seconds(run["created_at"])
+        return [{"began": at, "ended": at, "jobs": [], "url": run["html_url"], "attempt": run["run_attempt"]}] * TRIES
+    return tries(run, jobs)
 
 
 def state(run, failed=()):
@@ -181,7 +196,7 @@ def state(run, failed=()):
         return "going"
     if run["conclusion"] == "success":
         return "passed"
-    if run["conclusion"] in ("failure", "timed_out") or any(t["attempt"] == run["run_attempt"] for t in failed):
+    if run["conclusion"] in ("failure", "timed_out", "startup_failure") or any(t["attempt"] == run["run_attempt"] for t in failed):
         return "failed"
     return "none"
 
@@ -218,6 +233,9 @@ They may pass on this branch and fail only together with what merged since, so b
     "unfixed": """This has the label `fixes-the-queue`, but {job} still fails on `main`, and it failed {failures} in the merge queue with this change in: [the last failed run]({url}) shows what's still broken.
 
 Fix that here too. """ + AGAIN,
+    "unstarted": """This left the merge queue because GitHub can't start CI with this change in: [the run]({url}) says why. Most often `.github/workflows/ci.yml` isn't valid, and it can be fine on this branch and broken only together with what merged since.
+
+Bring the branch up to date with `main`, then fix it. """ + AGAIN,
     "merge_conflict": """This left the merge queue because it conflicts with `main` or with a change ahead of it. The queue replays each commit by itself, so a branch can conflict here and still merge cleanly.
 
 Bring the branch up to date with `main` and make it one commit: `git fetch origin && git merge origin/main && git reset --soft origin/main && git commit`, then push it with `--force-with-lease`. """ + AGAIN,
@@ -243,12 +261,14 @@ def times(count):
 
 
 def why_left(gone, failed):
-    """Why a pull request left the queue: judge (it failed there), again (put it back), a note to write, or None."""
+    """Why a pull request left the queue: judge (a job failed there), again (put it back), a note to write, or None."""
     def by(removal):
         return (removal["actor"] or {}).get("login")
 
     last = gone[-1]
     if last["reason"] in ("failed_checks", "checks_timed_out") or by(last) == OURS:
+        if failed and not failed[-1]["jobs"]:
+            return "unstarted"
         return "judge" if failed else "again"  # with no failure of its own it only ran out of time, waiting for its turn
     if by(last) != GITHUB or last["reason"] == "merged":
         return None  # somebody's own choice
@@ -291,6 +311,9 @@ def look(dry_run, lost):
     owner, name = REPO.split("/")
     # The runs first: a build that joins in between then has no run here, and never the other way round.
     runs = api(f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=merge_group&per_page=100")["workflow_runs"]
+    # GitHub lists a run it couldn't start as a push to the build's branch.
+    runs += [r for r in api(f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=push&status=failure&per_page=100")["workflow_runs"]
+             if r["head_branch"].startswith("gh-readonly-queue/")]
     main_runs = api(f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?branch=main&per_page=30")["workflow_runs"]
     found = graphql(QUEUE, owner=owner, name=name)["repository"]
     landed = [c["oid"] for c in found["defaultBranchRef"]["target"]["history"]["nodes"]]
@@ -306,7 +329,7 @@ def look(dry_run, lost):
     @functools.cache
     def on_main(job):
         """How this job went on main, oldest first, and whether it's running or waiting there."""
-        here = [j for j in jobs_on_main() if j["name"] == job]
+        here = [j for j in jobs_on_main() if j["name"] == job and on_a_mac(j)]
         done = [{"began": seconds(j["started_at"]), "ended": seconds(j["completed_at"]), "ok": j["conclusion"] == "success"}
                 for j in here if j["status"] == "completed" and (j["conclusion"] == "success" or broke(j))]
         # A run that was only just asked for has no jobs yet.
@@ -371,7 +394,9 @@ def look(dry_run, lost):
         failed = sorted((t for sha in dict.fromkeys(r["beforeCommit"]["oid"] for r in gone if r["beforeCommit"]) for t in failed_tries(newest.get(sha))),
                         key=lambda t: t["began"])
         said, since, facts = why_left(gone, failed), seconds(gone[-1]["createdAt"]), {}
-        if said == "judge":
+        if said == "unstarted":
+            facts = {"url": failed[-1]["url"]}
+        elif said == "judge":
             answers = {}
             for job in failed[-1]["jobs"]:
                 mine = [t for t in failed if job in t["jobs"]]
@@ -481,13 +506,23 @@ def selftest():
         if [t["attempt"] for t in found] != want or state(run, found) != stands:
             wrong.append(f"{what}: got {found}, {state(run, found)}")
 
+    RUN_JOBS.update({("bad", 1, "completed"): [], ("fine", 1, "completed"): [job("failure")]})
+    for what, run_id, conclusion, want in [("a run that couldn't start", "bad", "failure", TRIES), ("one GitHub says didn't start", "bad", "startup_failure", TRIES),
+                                           ("one stopped before it had jobs", "bad", "cancelled", 0), ("one with a failed job", "fine", "failure", 1)]:
+        run = {"id": run_id, "html_url": "run", "status": "completed", "conclusion": conclusion, "run_attempt": 1, "created_at": "2026-01-01T00:00:00Z"}
+        found = failed_tries(run)
+        if len(found) != want or state(run, found) != ("failed" if want else "none"):
+            wrong.append(f"{what}: got {found}, {state(run, found)}")
+    if why_left([{"actor": {"login": OURS}, "reason": "manual"}], [{"jobs": []}]) != "unstarted":
+        wrong.append("a build that couldn't start goes back in")
+
     for removed, failed, want in [
         ([(GITHUB, "failed_checks")], True, "judge"), ([(OURS, "manual")], True, "judge"), ([(OURS, "manual")], False, "again"),
         ([(GITHUB, "checks_timed_out")], False, "again"), ([(OURS, "manual"), (GITHUB, "checks_timed_out")], False, "again"),
         ([("somebody", "manual")], True, None), ([(GITHUB, "merge_conflict")], False, "merge_conflict"),
         ([(GITHUB, "invalid_merge_commit")], False, "other"), ([(GITHUB, "something new")], True, "other"),
     ]:
-        if (got := why_left([{"actor": {"login": who}, "reason": reason} for who, reason in removed], failed)) != want:
+        if (got := why_left([{"actor": {"login": who}, "reason": reason} for who, reason in removed], [{"jobs": ["j"]}] if failed else [])) != want:
             wrong.append(f"removed {removed}: got {got}, want {want}")
     for kind in NOTES:
         note(1, "abc", kind, failures="twice", url="u", job="j", why="w", reason="r")
@@ -506,6 +541,9 @@ def selftest():
         gone, out = removals({"timelineItems": {"nodes": items}, "isInMergeQueue": queued, "comments": {"nodes": comments}})
         if (len(gone), out) != want:
             wrong.append(f"{what}: got {(len(gone), out)}, want {want}")
+
+    if on_a_mac({"labels": ["ubuntu-latest"]}) or not on_a_mac({"labels": ["macos-26"]}):
+        wrong.append("only a Mac's run says how the tests do on main")
 
     old, new = "2026-01-01T00:00:00Z", "2026-01-01T00:59:00Z"
     runs = [{"head_sha": sha, "status": status, "created_at": at} for sha, status, at in
