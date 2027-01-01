@@ -30,6 +30,9 @@ final class UnsavedWorkQuestionTests: XCTestCase {
         controller.model.teardown()
         controller.window.delegate = nil
         controller.window.close()
+        // XCTest keeps every test case until the run ends, and with it what it holds: an editor page is a process of its own.
+        self.delegate = nil
+        self.controller = nil
         try? FileManager.default.removeItem(at: file)
     }
 

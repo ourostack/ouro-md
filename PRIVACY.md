@@ -46,6 +46,7 @@ Ouro MD does not send:
 - Raw error messages.
 - PostHog session replay or autocapture data.
 - Personal profile data; events set `$process_person_profile` to `false`.
+- A record of your internet address. PostHog sees it when an event arrives, as any website does; each event tells PostHog to store `0.0.0.0` instead and not to work out where you are. Versions released in 2026 or the first days of January 2027 may not ask for that, so PostHog may have stored the address with their events.
 
 ## Opt In and Opt Out
 
