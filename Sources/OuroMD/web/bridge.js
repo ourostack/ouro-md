@@ -3753,34 +3753,224 @@
     }
   }
 
+  var PASTED_BLOCKS = "address,article,aside,blockquote,dd,div,dl,dt,figcaption,figure,footer,h1,h2,h3,h4,h5,h6,header,hr,li,main,nav,ol,p,pre,section,table,tbody,td,tfoot,th,thead,tr,ul";
+
+  // Whether an element's own style makes its words bold or italic, or undefined if it doesn't say. Some pages show
+  // their bold at 500, so from there to 599 the tags decide.
+  function styledAs(element, kind) {
+    var value = (element.style && element.style[kind === "b" ? "fontWeight" : "fontStyle"]) || "";
+    if (kind === "b" && /^docs-internal-guid/.test(element.id)) { return false; }
+    if (/^(bold|bolder|[6-9]\d\d|1000|italic|oblique.*)$/.test(value)) { return true; }
+    return /^(normal|lighter|[1-4]?\d?\d)$/.test(value) ? false : undefined;
+  }
+
+  // Google Docs, Safari and others put plain text in a <b>, put a <b> around whole paragraphs, and mark real bold and
+  // italic by style alone. Then the nearest element that says decides how each word looks, and the marks go around those
+  // words inside their own paragraph, cell or link: Markdown's can't go around more.
+  function markPastedWords(body) {
+    var odd = Array.from(body.querySelectorAll("b,strong,i,em")).some(function (element) {
+      var kind = /^[BS]/.test(element.tagName) ? "b" : "i";
+      return styledAs(element, kind) === false || element.querySelector(PASTED_BLOCKS) ||
+        Array.from(element.querySelectorAll("[style]")).some(function (part) { return styledAs(part, kind) === false; });
+    });
+    var open = function (element) { element.replaceWith.apply(element, Array.from(element.childNodes)); };
+    var anchors = body.querySelectorAll("a:not([href])");   // places to link to, which Lute makes links to nowhere
+    if (!odd) { anchors.forEach(open); return anchors.length > 0; }
+    var looks = function (node, kind) {
+      for (var element = node.parentElement; element && element !== body; element = element.parentElement) {
+        var heading = kind === "b" && element.closest("h1,h2,h3,h4,h5,h6"), tag = element.tagName;
+        if (heading && heading.closest("a[href]")) { heading = null; }   // its words can't stay a heading
+        if (element === heading && heading) { return false; }
+        var styled = styledAs(element, kind), marks = kind === "b" ? /^(B|STRONG)$/.test(tag) : /^(I|EM)$/.test(tag);
+        if (styled === false || (styled && !heading)) { return styled; }
+        if (marks) { return true; }
+      }
+      return false;
+    };
+    var words = new Map(), walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      var text = walk.currentNode, holder = text.parentElement;
+      if (holder.closest("pre,style,script")) { continue; }
+      var leaf = holder.closest("code") || text;
+      if (!words.has(leaf)) { words.set(leaf, { b: looks(leaf, "b"), i: looks(leaf, "i"), blank: !/\S/.test(leaf.textContent) }); }
+    }
+    body.querySelectorAll("b,strong,i,em").forEach(function (element) {
+      if (!element.closest("pre")) { open(element); }
+    });
+    anchors.forEach(open);
+    // A link's words are one line, and Lute runs a description list's together.
+    body.querySelectorAll("a").forEach(function (link) {
+      if (link.querySelector("table,ul,ol,pre")) { return; }
+      link.querySelectorAll(PASTED_BLOCKS).forEach(function (block) {
+        if (block.previousSibling && !/\s$/.test(block.previousSibling.textContent)) { block.before(" "); }
+        if (block.nextSibling) { block.after(" "); }
+        open(block);
+      });
+    });
+    body.querySelectorAll("dt,dd").forEach(function (part) {
+      var line = document.createElement("p");
+      line.append.apply(line, Array.from(part.childNodes));
+      part.replaceWith(line);
+    });
+    body.querySelectorAll("span,font").forEach(function (span) {
+      if (!span.closest("pre,code,[class*='math' i],[class*='katex' i],[data-tex]")) { open(span); }
+    });
+    // Marks between a letter and a punctuation mark show as stars, so that punctuation stays outside them. A sign that
+    // could then become a tag, a picture, a list, an emoji or the like keeps its marks, or it would be gone from the page.
+    var means = function (signs, text, beside, side) {
+      var next = text.nextSibling, far = beside[side];
+      return /[<>[\]`\\$~|*_&#]/.test(signs) || (signs === text.data && /!$/.test(signs) && next && next.nodeName === "A") ||
+        (side === "previousSibling" && /^[.)]/.test(signs) && /^\s*\d+$/.test(beside.data)) ||
+        (/:/.test(signs) && /^[\w+-]+$/.test(beside.data) && far && (side === "nextSibling" ? /^:/ : /:$/).test(far.textContent));
+    };
+    Array.from(words.keys()).forEach(function (text) {
+      if (text.nodeType !== 3) { return; }
+      [["previousSibling", /^[\p{P}\p{S}]+/u, /[^\s\p{P}\p{S}]$/u], ["nextSibling", /[\p{P}\p{S}]+$/u, /^[^\s\p{P}\p{S}]/u]].forEach(function (edge) {
+        var beside = text[edge[0]], look = words.get(text), other = words.get(beside), signs = edge[1].exec(text.data);
+        if (!signs || !other || beside.nodeType !== 3 || !edge[2].test(beside.data) || means(signs[0], text, beside, edge[0])) { return; }
+        var own = { b: look.b && other.b, i: look.i && other.i, blank: false };
+        if (own.b === look.b && own.i === look.i) { return; }
+        if (signs[0] === text.data) { words.set(text, own); return; }
+        var rest = text.splitText(signs.index || signs[0].length);
+        words.set(rest, signs.index ? own : look);
+        words.set(text, signs.index ? look : own);
+        if (!signs.index) { text = rest; }
+      });
+    });
+    // Where bold or italic starts more than once in words that go together, marks between two letters are read as the
+    // wrong ones, so a word that changes there is only bold. Text without spaces, such as Japanese, can change between two letters.
+    var LETTER = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\u30fc";
+    var meets = new RegExp("[^\\s\\p{P}\\p{S}]\\n[^\\s\\p{P}\\p{S}]|[" + LETTER + "]\\n[^\\s|]|[^\\s|]\\n[" + LETTER + "]", "u");
+    // The vowel and the two marks here belong to the letter before them, though they count as letters.
+    var between = new RegExp("\\s\n|\n\\s|(?:[" + LETTER + "]\\p{M}*\n[\\p{L}\\p{N}]|[\\p{L}\\p{N}]\\p{M}*\n[" + LETTER + "])(?<!\n[\\p{M}\\u0e33\\uff9e\\uff9f])", "u");
+    var together = [];
+    var settle = function () {
+      var starts = 0, was = {}, line = "", changes = [];
+      together.forEach(function (leaf, at) {
+        var look = words.get(leaf);
+        if (!look) { line += "|"; return; }   // a link's or a picture's edge
+        starts += (look.b && !was.b) + (look.i && !was.i);
+        if (at && (look.b !== was.b || look.i !== was.i) && meets.test(line.slice(-2) + "\n" + leaf.textContent.slice(0, 2))) {
+          changes.push(line.length);
+        }
+        was = look;
+        line += leaf.textContent;
+      });
+      var from = 0;
+      if (starts > 2 && changes.length) {
+        var splits = function (at) { return at <= 0 || at >= line.length || between.test(line.slice(Math.max(0, at - 8), at) + "\n" + line.slice(at, at + 2)); };
+        var plain = changes.map(function (change) {
+          var start = change - 1, end = change + 1;
+          while (!splits(start)) { start--; }
+          while (!splits(end)) { end++; }
+          return [start, end];
+        });
+        together.forEach(function (leaf) {
+          var look = words.get(leaf), start = from;
+          if (!look) { from++; return; }
+          var ends = [from + leaf.textContent.length], add = function (at) { if (at > from && at < ends[0]) { ends.push(at); } };
+          if (leaf.nodeType === 3 && look.b) {
+            leaf.data.replace(/\s+|\S+/g, function (piece, at) { add(start + at); });
+          } else if (leaf.nodeType === 3) {
+            plain.forEach(function (part) { part.forEach(add); });
+          }
+          from = ends[0];
+          ends.sort(function (one, other) { return one - other; }).forEach(function (end) {
+            if (end === start) { return; }
+            var rest = end < from && leaf.splitText(end - start), piece = leaf.textContent;
+            var changed = /\S/.test(piece) && plain.some(function (part) { return part[0] < end && part[1] > start; });
+            words.set(leaf, { b: look.b, i: look.i && !changed, blank: look.blank || !/\S/.test(piece) });
+            start = end;
+            leaf = rest;
+          });
+        });
+      }
+      together = [];
+    };
+    (function visit(node) {
+      var look = words.get(node), apart = node.nodeType === 1 && node.matches(PASTED_BLOCKS + ",br"), edge = node.nodeType === 1 && node.matches("a,img");
+      if (apart || (look && !look.b && !look.i)) { settle(); }
+      if (edge) { together.push(node); }
+      if (look) { if (look.b || look.i) { together.push(node); } } else { Array.from(node.childNodes).forEach(visit); }
+      if (edge) { together.push(node); }
+      if (apart) { settle(); }
+    })(body);
+    settle();
+    // Whether every word in a node looks like that; undefined if it has none, such as a picture.
+    var all = function (node, kind) {
+      var leaf = words.get(node);
+      if (leaf) { return !leaf[kind] ? false : leaf.blank ? undefined : true; }
+      if (node.nodeType !== 1) { return undefined; }
+      if (node.matches(PASTED_BLOCKS + ",br") || node.querySelector(PASTED_BLOCKS + ",br")) { return false; }
+      return Array.from(node.childNodes).reduce(function (sofar, child) {
+        var own = sofar === false ? false : all(child, kind);
+        return own === undefined ? sofar : own;
+      }, undefined);
+    };
+    var reads = function (nodes) { return nodes.map(function (node) { return node.textContent; }).join(""); };
+    // Whether a link or the like has a letter right beside it, or a link has one in the paragraph or the like after it,
+    // which Lute puts on the same line. Marks between the two would show as stars.
+    var touches = function (node, side) {
+      var beside = node[side];
+      return node.nodeType === 1 && beside && (beside.nodeType === 3 || /^[BI]$/.test(beside.tagName) ||
+        (side === "nextSibling" && node.tagName === "A" && !/^(?:A|BR|CODE|DEL|HR|IMG|OL|PRE|S|STRIKE|TABLE|UL)$/.test(beside.tagName))) &&
+        (side === "nextSibling" ? /^[^\s\p{P}\p{S}]/u : /[^\s\p{P}\p{S}]$/u).test(beside.textContent);
+    };
+    var mark = function (nodes, kinds) {
+      for (var at = 0; at < nodes.length;) {
+        var node = nodes[at], end = at, kind = "";
+        kinds.forEach(function (each) {
+          if (!all(node, each)) { return; }
+          for (var next = at, last = at, look; next < nodes.length && (look = all(nodes[next], each)) !== false; next++) {
+            if (look) { last = next; }
+          }
+          if (last + 1 > end) { end = last + 1; kind = each; }   // the longer run goes outside the other
+        });
+        kinds.forEach(function (other) {
+          if (!kind || other === kind || end === nodes.length || !all(nodes[end], other)) { return; }
+          var from = end;
+          while (from > at && all(nodes[from - 1], other) !== false) { from--; }
+          if (from === at || from === end) { return; }
+          // The other look starts in this run and goes on after it. Marks can't cross, so one of them stops at a space;
+          // without one, the words that are both are only bold.
+          if (/\s$/.test(reads(nodes.slice(at, from))) || /^\s/.test(reads(nodes.slice(from, end)))) { end = from; return; }
+          if (/\s$/.test(reads(nodes.slice(from, end))) || /^\s/.test(reads(nodes.slice(end)))) { return; }
+          words.forEach(function (look, leaf) {
+            if (nodes.slice(from, end).some(function (part) { return part.contains(leaf); })) { look.i = false; }
+          });
+          if (kind === "i") { end = from; }
+        });
+        while (end > at + 1 && touches(nodes[end - 1], "nextSibling")) { end--; }
+        if (!kind || (end === at + 1 && node.tagName === "A") || touches(node, "previousSibling") ||
+            (end === at + 1 && touches(node, "nextSibling"))) {
+          if (node.nodeType === 1 && !words.has(node) && node.tagName !== "PRE") { mark(Array.from(node.childNodes), kinds); }
+          at++;
+          continue;
+        }
+        var run = nodes.slice(at, end), element = document.createElement(kind);
+        node.before(element);
+        element.append.apply(element, run);
+        mark(run, kinds.filter(function (each) { return each !== kind; }));
+        at = end;
+      }
+    };
+    mark(Array.from(body.childNodes), ["b", "i"]);
+    return true;
+  }
+
   // Rich text copied from chat, mail and web pages: emoji sent as pictures become
   // characters, a blob: picture (it exists only in the app it came from) becomes
-  // its description, a span's hover title goes, Google Docs' bold wrapper goes, and spaces at the edges of emphasis
-  // move outside it so Lute doesn't put them inside Markdown's emphasis markers.
+  // its description, a span's hover title goes, bold and italic go to the words that look it, and spaces at the edges
+  // of emphasis move outside it so Lute doesn't put them inside Markdown's emphasis markers.
   function pasteCleaned(e, dt) {
     if (e.ouroCleaned) { return; }
     var body = new DOMParser().parseFromString(dt.getData("text/html"), "text/html").body;
     var spaced = false;
-    // Google Docs puts everything it copies in one <b> that isn't bold, and marks real bold and italic by style alone.
-    var docs = body.querySelector("b[id^='docs-internal-guid']");
-    if (docs) {
-      // Spans side by side share their marks: Markdown doesn't read **one****two** as bold.
-      [["b", function (span) { return /^(bold|[6-9]00)$/.test(span.style.fontWeight) && !span.closest("h1,h2,h3,h4,h5,h6"); }],
-       ["i", function (span) { return span.style.fontStyle === "italic"; }]].forEach(function (style) {
-        docs.querySelectorAll("span").forEach(function (span) {
-          if (span.closest(style[0] + ":not([id^='docs-internal-guid'])") || !style[1](span)) { return; }
-          var mark = document.createElement(style[0]);
-          span.before(mark);
-          while (span && span.nodeName === "SPAN" && style[1](span)) { mark.append(span); span = mark.nextSibling; }
-          if (!mark.textContent.trim()) { mark.replaceWith.apply(mark, mark.childNodes); }
-        });
-      });
-      docs.replaceWith.apply(docs, docs.childNodes);
-    }
+    var marked = markPastedWords(body);
     Array.from(body.querySelectorAll("b,strong,i,em,del,s,strike")).reverse().forEach(function (element) {
       if (element.querySelector("table")) { return; }
       function edge(node, side) {
-        while (node && node.nodeType === 1 && /^(SPAN|FONT|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
+        while (node && node.nodeType === 1 && /^(SPAN|FONT|A|B|STRONG|I|EM|DEL|S|STRIKE)$/.test(node.tagName)) {
           node = node[side];
         }
         return node;
@@ -3807,7 +3997,7 @@
         /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3])[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(img.alt);
     });
     var titled = body.querySelectorAll("span[title]");
-    if (!pictures.length && !titled.length && !spaced && !docs) { return; }
+    if (!pictures.length && !titled.length && !spaced && !marked) { return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     pictures.forEach(function (img) { img.replaceWith(img.alt || "[image]"); });
