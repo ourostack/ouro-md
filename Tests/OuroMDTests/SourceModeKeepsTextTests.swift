@@ -64,6 +64,9 @@ final class SourceModeKeepsTextTests: XCTestCase {
     override func tearDown() async throws {
         model?.teardown()
         window?.close()
+        // XCTest keeps every test case until the run ends, and with it what it holds: an editor page is a process of its own.
+        model = nil
+        window = nil
     }
 
     private func sourceEditor() async throws -> WKWebView {

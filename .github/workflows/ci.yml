@@ -132,12 +132,6 @@ jobs:
           npm run build
       - name: Verify Apple distribution kit contract
         run: ./scripts/check-apple-distribution-kit.sh
-      - name: Verify App Store packaging contract
-        if: env.MAC == 'true'
-        run: |
-          plutil -lint config/app-store-entitlements.plist
-          ./scripts/package-app-store.sh --help >/dev/null
-          ./scripts/check-app-store-build.sh
       - name: Verify app control deck
         run: ./scripts/check-app-control-deck.py
       - name: Verify shared shell boundary selftest
@@ -151,13 +145,17 @@ jobs:
           ./scripts/check-signing-readiness.sh --selftest
           ./scripts/sign-notarize-app.sh --selftest
           ./scripts/prepare-ci-signing-assets.sh
-      - name: Run tests
+      # The typing and pasting tests; `Coverage` runs every other test, so each test runs once before a merge.
+      # next-version.yml's pull request skips `Coverage`, so there this runs the other tests, the version's among them.
+      - name: Run this job's share of the tests
         if: env.MAC == 'true'
+        env:
+          OURO_TEST_SHARE: ${{ github.head_ref == 'automation/next-version' && github.actor == 'ouro-current[bot]' && 'rest' || 'typing' }}
         run: ./scripts/swift-test-budget.sh
       - name: Test agent-change cue model
         run: node --test scripts/test-change-marks.cjs
       # Pictures of Add to Markdown Document running its declared action (light and dark, 2x), for Ouro UI's
-      # adoption ledger. One test, on the build "Run tests" already made.
+      # adoption ledger. One test, on the build the step above already made.
       - name: Draw Add to Markdown Document
         if: env.MAC == 'true'
         env:
@@ -172,9 +170,6 @@ jobs:
           name: action-shots
           path: .build/action-shots/
           if-no-files-found: warn
-      - name: Check file watcher concurrency
-        if: env.MAC == 'true'
-        run: swift test --sanitize=thread --filter FileWatcher
       - name: Upload Swift test timings
         if: always() && env.MAC == 'true'
         uses: actions/upload-artifact@v6
@@ -184,7 +179,6 @@ jobs:
           path: |
             .build/ouro-swift-test.log
             .build/ouro-test-timings.tsv
-            .build/print-layout-test-artifacts/preview-state-screenshots-*/*.png
 
   app-bundle:
     name: App bundle
@@ -267,6 +261,13 @@ jobs:
           name: ax-xray
           path: .build/xray
           if-no-files-found: ignore
+      # Last, because it puts an App Store build in OuroMD.app's place. Here, because it reuses the release build above.
+      - name: Verify App Store packaging contract
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        run: |
+          plutil -lint config/app-store-entitlements.plist
+          ./scripts/package-app-store.sh --help >/dev/null
+          ./scripts/check-app-store-build.sh
 
   native-scenario-verifier:
     name: Native scenario verifier
@@ -302,6 +303,9 @@ jobs:
           name: ouro-md-harness
           path: ${{ runner.temp }}/ouro-md-harness.tgz
           retention-days: 3
+      - name: Check file watcher concurrency
+        if: success() || failure()
+        run: swift test --sanitize=thread --filter FileWatcher
 
   rendered-text-audit:
     name: Rendered text audit
@@ -354,6 +358,9 @@ jobs:
       - name: Fetch the Swift packages
         run: ./scripts/fetch-packages.sh
       - name: Enforce 100% line+region coverage on pure support targets
+        # Every test `Swift tests` doesn't run. None of those is needed for the 100%.
+        env:
+          OURO_TEST_SHARE: rest
         run: ./scripts/check-coverage.sh
       - name: Upload coverage test timings
         if: always()
@@ -362,6 +369,7 @@ jobs:
         with:
           name: coverage-test-timings
           path: |
+            .build/print-layout-test-artifacts/preview-state-screenshots-*/*.png
             .build/ouro-coverage-swift-test.log
             .build/ouro-coverage-test-timings.tsv
             .build/ouro-coverage.json

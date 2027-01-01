@@ -15,10 +15,24 @@
 # The stall seen is one test per run, so when more than
 # OURO_TEST_STALL_RETRY_MAX (default 2) tests are over budget nothing is retried:
 # that is a slowdown, not a stall. OURO_TEST_STALL_RETRY=0 turns the retry off.
+#
+# CI splits the suite over two jobs: OURO_TEST_SHARE=typing runs the classes in
+# typing_classes below, and OURO_TEST_SHARE=rest runs every test that isn't in
+# them, new ones included. Without it the whole suite runs.
 set -euo pipefail
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
 cd "$(dirname "$self")/.."
+
+typing_classes=(
+  DoubleClickSelectsPressedWordTests
+  PasteCaretVisibilityTests
+  PasteKeepsSpacesTests
+  PasteTableAndFormattingTests
+  SourceModeKeepsTextTests
+  SourceModeTypingSideScrollsTests
+  TypingCountsAtOnceTests
+)
 
 if [[ "${1:-}" == "--selftest" ]]; then
   # Drives this script against stub `swift` and `xcrun` commands, so the
@@ -27,6 +41,8 @@ if [[ "${1:-}" == "--selftest" ]]; then
   mkdir -p "$work/bin" "$work/OuroMDTests.xctest"
   cat > "$work/bin/swift" <<'STUB'
 #!/usr/bin/env bash
+echo "swift arguments: $*"
+[[ -z "${STUB_NO_TESTS:-}" ]] || exit 0
 echo "Test Case '-[OuroMDTests.FastTests testQuick]' passed (0.100 seconds)."
 echo "Test Case '-[OuroMDTests.PrintTests testStalls]' passed (${STUB_FIRST_SECONDS:-66.000} seconds)."
 for extra in ${STUB_ALSO_SLOW:-}; do
@@ -83,6 +99,18 @@ STUB
   expect retry-disabled 3 0 "budget exceeded" "" OURO_TEST_STALL_RETRY=0
   expect swift-failure-keeps-status 1 0 "budget exceeded" "" STUB_SWIFT_STATUS=1
   expect parser-error-fails 1 0 "Traceback" "" OURO_TEST_MAX_SECONDS=abc
+  listed="$(IFS='|'; echo "${typing_classes[*]}")"
+  expect typing-share-runs-the-list 0 0 "arguments: test --filter ^OuroMDTests\\\\.(${listed})/" "--skip" STUB_FIRST_SECONDS=3.000 OURO_TEST_SHARE=typing
+  expect rest-share-skips-the-same-list 0 0 "arguments: test --skip ^OuroMDTests\\\\.(${listed})/" "--filter" STUB_FIRST_SECONDS=3.000 OURO_TEST_SHARE=rest
+  expect no-share-runs-everything 0 0 "arguments: test$" "" STUB_FIRST_SECONDS=3.000
+  expect unknown-share-fails 2 0 "unknown OURO_TEST_SHARE" "" OURO_TEST_SHARE=half
+  expect share-that-runs-nothing-fails 1 0 "ran no tests" "" STUB_NO_TESTS=1 OURO_TEST_SHARE=typing
+  for class in "${typing_classes[@]}"; do
+    if ! grep -rqE "^(@MainActor )?(final )?class ${class}:" Tests/OuroMDTests; then
+      echo "selftest FAIL typing_classes names ${class}, which is not in Tests/OuroMDTests" >&2
+      failures=$((failures + 1))
+    fi
+  done
   [[ "$failures" -eq 0 ]] || { echo "swift-test-budget selftest: $failures failure(s); work dir $work" >&2; exit 1; }
   echo "swift-test-budget selftest passed"
   exit 0
@@ -94,6 +122,14 @@ log="${OURO_TEST_LOG:-.build/ouro-swift-test.log}"
 timings="${OURO_TEST_TIMINGS:-.build/ouro-test-timings.tsv}"
 
 mkdir -p "$(dirname "$log")" "$(dirname "$timings")"
+
+share="^OuroMDTests\\.($(IFS='|'; echo "${typing_classes[*]}"))/"
+case "${OURO_TEST_SHARE:-}" in
+  "") ;;
+  typing) set -- "$@" --filter "$share" ;;
+  rest) set -- "$@" --skip "$share" ;;
+  *) echo "error: unknown OURO_TEST_SHARE '${OURO_TEST_SHARE}' (typing or rest)" >&2; exit 2 ;;
+esac
 
 echo "==> swift test $*"
 set +e
@@ -151,6 +187,11 @@ if [[ "$budget_status" -ne 0 && "$budget_status" -ne 3 ]]; then
   echo "error: could not read XCTest timings (exit $budget_status)" >&2
   [[ "$swift_status" -eq 0 ]] || exit "$swift_status"
   exit "$budget_status"
+fi
+
+if [[ -n "${OURO_TEST_SHARE:-}" && "$swift_status" -eq 0 && "$(wc -l < "$timings")" -le 1 ]]; then
+  echo "error: the '${OURO_TEST_SHARE}' share ran no tests" >&2
+  exit 1
 fi
 
 budget_failures=()
