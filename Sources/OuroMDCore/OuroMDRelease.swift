@@ -6,7 +6,7 @@ public enum OuroMDRelease {
     public static let repository = "ourostack/ouro-md"
     public static let version = "0.9.226"
     public static let userAgent = "OuroMD/\(version)"
-    public static let releaseDate = "2026-12-31"
+    public static let releaseDate = "2027-01-01"
     public static let positioningSubtitle = "Local Markdown workspace for Mac files."
     public static let releaseHighlights = [
         "Tables keep every cell. A bar inside a cell, in code or in what you paste, could push the last words of its row out of the file.",
