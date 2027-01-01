@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ourostack/ouro-ui-apple.git",
       "state" : {
-        "revision" : "7f85e188b1555ffd5a668b601ce5c9d9f7d80148",
-        "version" : "1.27.0"
+        "revision" : "b39b02006a6c8c686d09e2eaf80982d710ca50eb",
+        "version" : "1.28.0"
       }
     },
     {
