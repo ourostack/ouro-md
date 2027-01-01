@@ -47,7 +47,7 @@ jobs:
     if: ${{ !cancelled() }}
     env:
       MAC: ${{ needs.needs-mac.outputs.mac != 'false' }}
-    runs-on: ${{ needs.needs-mac.outputs.mac == 'false' && 'ubuntu-latest' || 'macos-26' }}
+    runs-on: ${{ needs.needs-mac.outputs.mac == 'false' && 'ubuntu-latest' || github.ref == 'refs/heads/main' && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
@@ -178,7 +178,7 @@ jobs:
     # next-version.yml's pull request changes only the version, which `Swift tests` checks. `main` runs everything on it.
     needs: needs-mac
     if: ${{ !cancelled() && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
-    runs-on: macos-26
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
@@ -252,7 +252,7 @@ jobs:
     name: Native scenario verifier
     needs: needs-mac
     if: ${{ !cancelled() && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
-    runs-on: macos-26
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
@@ -317,7 +317,7 @@ jobs:
     name: Coverage
     needs: needs-mac
     if: ${{ !cancelled() && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
-    runs-on: macos-26
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5

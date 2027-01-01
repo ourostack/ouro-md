@@ -37,7 +37,7 @@ def problems(name, text):
                  if re.search(r"\bxcode-27\b", line) and not re.match(r"\s*(#|name:)", line)]
         if picks and not PUSH_ONLY.search(setup):
             out.append(f"{name}: job {head.group(1)} can run on xcode-27 for a pull request. "
-                       "Fix: run it on macos-26, or gate it with `if: github.event_name == 'push' && ...`.")
+                       "Fix: run it on macos-latest, or gate it with `if: github.event_name == 'push' && ...`.")
     return out
 
 

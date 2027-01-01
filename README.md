@@ -200,7 +200,7 @@ platform glass qualification.
 
 ### CI runners
 
-Pull requests run only on GitHub's free standard runners (`macos-26`, `macos-26-intel`, `macos-15`). The billed
+Pull requests run only on GitHub's free standard runners (`macos-latest`, `macos-26-intel`, `macos-15`). The billed
 `xcode-27` runner is for checks that truly need Xcode 27 and the macOS 27 SDK the app ships with, and runs only on
 pushes to `main` and for releases: the **Xcode 27 SDK** job in `ci.yml` and the harness, package and verify jobs in
 `release.yml`. They select Xcode 27.2 (`/Applications/Xcode_27.2.app`), the same SDK as local builds: the image's
