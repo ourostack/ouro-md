@@ -59,7 +59,7 @@ jobs:
   refresh-shell-dependency:
     needs: look
     if: needs.look.outputs.refresh == 'true'
-    runs-on: macos-26
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 20
     steps:
       # The refresh branch and its pull request are written as the Ouro Current app, not as GitHub Actions: a pull

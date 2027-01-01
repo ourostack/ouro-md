@@ -40,7 +40,7 @@ concurrency:
 jobs:
   scenes:
     name: Photograph the scenes
-    runs-on: macos-26
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5

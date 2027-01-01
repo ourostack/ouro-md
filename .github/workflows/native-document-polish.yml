@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [macos-26]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-26' && github.ref != 'refs/heads/main' && 'macos-latest' || matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
