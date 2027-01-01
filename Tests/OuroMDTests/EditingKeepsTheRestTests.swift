@@ -97,6 +97,22 @@ final class EditingKeepsTheRestTests: XCTestCase {
         }
     }
 
+    func testRuleAboveCodeDoesNotAddABlankLine() async throws {
+        for rule in ["---", "***", "___", ""] {
+            for fence in ["```", "~~~"] {
+                for code in ["---", "ordinary words"] {
+                    let text = (rule.isEmpty ? "" : rule + "\n\n") +
+                        "Boat harbour here\n\n\(fence)\n\(code)\n\(fence)\n\nAfter\n"
+                    try await open(text)
+                    try await type("X", after: "here")
+                    let result = try await saved()
+                    XCTAssertEqual(result, text.replacingOccurrences(of: "here", with: "hereX"),
+                                   "rule: \(rule), fence: \(fence), code: \(code)")
+                }
+            }
+        }
+    }
+
     func testTypingBesideATableInItsQuoteLeavesTheTable() async throws {
         try await open(quote)
         try await type("X", after: "Quoted words.")
