@@ -250,6 +250,55 @@ final class ExportedDrawingsTests: XCTestCase {
         XCTAssertTrue((found?["font"] as? String ?? "").contains("Times New Roman"), "\(found ?? [:])")
     }
 
+    func testAChartThatMovesIsKeptAsItEnds() async throws {
+        let nodes = (0..<12).map { "{\"name\": \"n\($0)\"}" }.joined(separator: ",")
+        let links = (1..<12).map { "{\"source\": \"n\($0)\", \"target\": \"n\(($0 - 1) / 2)\"}" }.joined(separator: ",")
+        let many = (0..<12_000).map { "[\($0),\($0 % 97)]" }.joined(separator: ",")
+        let icon = "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="
+        try await open("""
+        ```echarts
+        {"graphic": {"elements": [{"type": "rect", "scaleX": 0, "shape": {"width": 50, "height": 50}, "keyframeAnimation": {"duration": 9000, "keyframes": [{"percent": 1, "scaleX": 1}]}}]}}
+        ```
+
+        ```echarts
+        {"series": [{"type": "graph", "layout": "force", "symbolSize": 20, "force": {"repulsion": 100}, "data": [\(nodes)], "links": [\(links)]}]}
+        ```
+
+        ```echarts
+        {"baseOption": {"xAxis": {}, "yAxis": {}}, "media": [{"option": {"series": [{"type": "scatter", "large": true, "data": [\(many)]}]}}]}
+        ```
+
+        ```echarts
+        {"title": {"text": "{icon|}Unsized", "textStyle": {"rich": {"icon": {"height": 30, "backgroundColor": {"image": "\(icon)"}}}}}}
+        ```
+
+        ```echarts
+        {"title": {"text": "Spaced", "textStyle": {"fontFamily": "x;mask-image:url(\\" http://example.invalid/a\\")"}}}
+        ```
+        """)
+        let found = try await web.callAsyncJavaScript("""
+        const stage = document.createElement("div");
+        stage.style.cssText = "position:fixed;left:0;top:0;width:720px";
+        stage.innerHTML = html;
+        document.body.appendChild(stage);
+        const charts = [...stage.querySelectorAll("svg[aria-label=Chart]")];
+        const boxes = [...charts[1].querySelectorAll("path")].map(path => path.getBoundingClientRect()).filter(box => Math.abs(box.width - box.height) < 1 && box.width > 15);
+        let nearest = Infinity;
+        boxes.forEach((a, i) => boxes.slice(i + 1).forEach(b => { nearest = Math.min(nearest, Math.hypot(a.x - b.x, a.y - b.y) / a.width); }));
+        const result = {
+          charts: charts.length, grown: Math.max(...[...charts[0].querySelectorAll("path")].map(path => path.getBoundingClientRect().width)),
+          nodes: boxes.length, nearest, points: [...charts[2].querySelectorAll("path")].reduce((sum, path) => sum + (path.getAttribute("d").match(/M/g) || []).length, 0)
+        };
+        stage.remove();
+        return result;
+        """, arguments: ["html": try await exportedHTML()], contentWorld: .page) as? [String: Any]
+        XCTAssertEqual(found?["charts"] as? Int, 3, "a picture of unknown size, or one on a server, leaves the chart as text")
+        XCTAssertGreaterThan(found?["grown"] as? Double ?? 0, 40, "\(found ?? [:])")
+        XCTAssertEqual(found?["nodes"] as? Int, 12)
+        XCTAssertGreaterThan(found?["nearest"] as? Double ?? 0, 1, "no circle covers another")
+        XCTAssertGreaterThanOrEqual(found?["points"] as? Int ?? 0, 12_000, "every point")
+    }
+
     func testAWideFormulaIsAllOnThePageWhereverItStands() async throws {
         let terms = (1...40).map { "a_{\($0)}" }.joined(separator: " + ")
         try await open("""

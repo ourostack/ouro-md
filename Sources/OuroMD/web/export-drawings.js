@@ -14,6 +14,48 @@
   function hasPicture(item) { return !!item.querySelector("svg") || item.classList.contains("vditor-reset--error"); }
   function pause(milliseconds) { return new Promise(function (resolve) { setTimeout(resolve, milliseconds); }); }
 
+  // Makes a chart draw whole and at rest in one go. Otherwise ECharts draws a big one in parts, of which some never reach the
+  // SVG, and a moving one is caught at its start. A preprocessor of ECharts' own would miss a `media` entry with no query.
+  function atOnce(node, holder) {
+    if (!node || typeof node !== "object") { return; }
+    if (Array.isArray(node)) { node.forEach(function (part) { atOnce(part, holder); }); return; }
+    if (node.animation) { node.animation = false; }
+    [].concat(node.keyframeAnimation || []).forEach(function (motion) {
+      var last = (motion.keyframes || []).reduce(function (a, b) { return b.percent >= a.percent ? b : a; }, { percent: 0 });
+      Object.keys(last).forEach(function (key) {
+        if (key === "percent" || key === "easing") { return; }
+        node[key] = last[key] && typeof last[key] === "object" ? Object.assign({}, node[key], last[key]) : last[key];
+      });
+    });
+    delete node.keyframeAnimation;
+    // SVG doesn't measure a picture as a canvas does: one without both sizes goes missing or lands elsewhere.
+    if (typeof node.image === "string" && ![node, holder || {}].some(function (sized) { return sized.width > 0 && sized.height > 0; })) {
+      throw new Error("a picture of unknown size");
+    }
+    [].concat(node.series || []).forEach(function (series) {
+      if (!series || typeof series !== "object") { return; }
+      series.animation = false;
+      series.progressive = 0;
+      if (series.type === "graph") { series.force = Object.assign({}, series.force, { layoutAnimation: false }); }
+      var renderItem = series.renderItem;
+      if (typeof renderItem === "function") {
+        series.renderItem = function () {
+          var drawn = renderItem.apply(this, arguments);
+          atOnce(drawn);
+          return drawn;
+        };
+      }
+    });
+    Object.keys(node).forEach(function (key) { atOnce(node[key], node); });
+  }
+
+  // True for what would need its server whenever the file is read.
+  function isElsewhere(attribute) {
+    var value = attribute.value;
+    if (attribute.localName === "href") { return !/^(#|data:image\/)/.test(value); }
+    return /(image-set|src)\(/i.test(value) || (value.match(/url\(\s*["']?\s*[^"')\s]/gi) || []).some(function (start) { return !/#$/.test(start); });
+  }
+
   // ECharts draws on a canvas unless it is told otherwise. HTML can't carry a canvas, and a Mac whose WebKit can't read one
   // back hands over an empty picture without an error. So charts are drawn as SVG here, like every other diagram. Vditor
   // loads ECharts itself, and leaves that out when its script is on the page already.
@@ -25,14 +67,15 @@
       script.src = CDN + "/dist/js/echarts/echarts.min.js";
       script.onload = function () {
         var init = window.echarts.init;
-        window.echarts.init = function (item, theme) { return init(item, theme, { renderer: "svg" }); };
-        // Whole and at rest from the first stroke: a big chart is otherwise drawn in parts, and some never reach the SVG.
-        window.echarts.registerPreprocessor(function (option) {
-          option.animation = false;
-          [].concat(option.series || []).forEach(function (series) {
-            if (series) { series.animation = false; series.progressive = 0; }
-          });
-        });
+        window.echarts.init = function (item, theme) {
+          var chart = init(item, theme, { renderer: "svg" }), setOption = chart.setOption;
+          chart.setOption = function (option) {
+            atOnce(option);
+            option.animation = false;
+            return setOption.apply(chart, arguments);
+          };
+          return chart;
+        };
         resolve();
       };
       script.onerror = function () { reject(new Error("no charts")); };
@@ -51,12 +94,7 @@
     svg.setAttribute("role", "figure");
     svg.setAttribute("aria-label", "Chart");
     item.replaceChildren(svg);
-    // Anything from elsewhere would need its server whenever the file is read.
-    if (Array.from(svg.querySelectorAll("*")).some(function (node) {
-      return Array.from(node.attributes).some(function (attribute) {
-        return attribute.localName === "href" ? !/^(#|data:image\/)/.test(attribute.value) : /url\(\s*["']?(?!["'#\s])/i.test(attribute.value);
-      });
-    })) { throw new Error("needs a server"); }
+    if (Array.from(svg.querySelectorAll("*")).some(function (node) { return Array.from(node.attributes).some(isElsewhere); })) { throw new Error("needs a server"); }
   }
 
   // The picture itself, not a link to the server that drew it: the file may be read offline, or years from now.
