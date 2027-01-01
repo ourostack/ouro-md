@@ -10,6 +10,7 @@ enum MarkdownRenderer {
     /// When `baseDirectory` is supplied, relative local images are inlined as
     /// base64 data URIs so they render without web-view file-access permissions.
     static func renderHTMLBody(_ markdown: String, baseDirectory: URL? = nil) -> String {
+        let (markdown, heldTag) = SelfClosedTags.hold(markdown)
         let authoredDocument = Document(parsing: markdown)
         let authoredRawHTMLIDs = rawHTMLFragments(authoredDocument)
             .reduce(into: Set<String>()) { ids, html in
@@ -50,7 +51,7 @@ enum MarkdownRenderer {
                 headingSlugger: &headingSlugger
             )
         }
-        return html
+        return SelfClosedTags.close(html.replacingOccurrences(of: heldTag, with: ""))
     }
 
     private static func renderFootnotes(

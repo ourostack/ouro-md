@@ -228,6 +228,22 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    /// ourostack/ouro-md#560
+    func testTextBelowASelfClosedTagIsPrinted() async throws {
+        let all = ["<iframe src=\"about:blank\" />", "<title />", "<textarea />", "<script />", "<style />"]
+        // Rich text drops what's below the first two when it opens the file (ourostack/ouro-md#541).
+        for (page, tags) in [("lute.Md2HTML(text)", all), ("lute.VditorIRDOM2HTML(lute.Md2VditorIRDOM(text))", Array(all.dropFirst(2)))] {
+            for tag in tags {
+                let found = try await web.callAsyncJavaScript("""
+                const lute = window.__ouroEditor.vditor.lute;
+                const printed = new DOMParser().parseFromString('<article>' + \(page) + '</article>', 'text/html');
+                return [...printed.querySelectorAll('p')].map(p => p.textContent);
+                """, arguments: ["text": "Top\n\n\(tag)\n\n**Middle** words\n\nLast\n"], contentWorld: .page) as? [String]
+                XCTAssertEqual(found, ["Top", "Middle words", "Last"], "\(tag) \(page)")
+            }
+        }
+    }
+
     func testLeadingTabsStayInBodyAndHeaderCells() async throws {
         for (text, inserted) in [("\tone", "one"), ("\tone\n\ttwo", "one<br />two")] {
             for (target, index) in [("Green", 3), ("Colour", 1)] {
