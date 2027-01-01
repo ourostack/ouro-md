@@ -445,7 +445,6 @@
     var inner = vditor.vditor;
     var id = setTimeout(function () {
       if (inner.currentMode === "ir") {
-        restoreTableCellSpaces();
         // Loaded afresh, the text can lose an empty line or a space at a line's end. A save since then has that version.
         if (vditor.getValue() === savedAhead) { savedAhead = dueText; }
       }
@@ -5834,7 +5833,6 @@
         var prevY = scroller ? scroller.scrollTop : window.scrollY;
         var due = reportDue, ahead = savedAhead;
         if (due) {
-          restoreTableCellSpaces();
           state.value = vditor.getValue();   // it has words `input` hasn't heard of yet
           if (dueText === null) { dueText = state.value; }
         }
