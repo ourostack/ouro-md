@@ -423,7 +423,7 @@ final class NativeDocumentMetadataTests: XCTestCase {
         func execCommand(_ command: String) {}
         func insertText(_ text: String) {}
         func setDocBase(_ directory: String?) {}
-        func markSaved() {}
+        func markSaved(_ markdown: String) {}
         func undo() {}
         func redo() {}
         func focusEditor() {}
