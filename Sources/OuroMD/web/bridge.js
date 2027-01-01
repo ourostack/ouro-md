@@ -2750,8 +2750,9 @@
         if (at < 0 || at >= text.length || text.data.charAt(at) === "\n") { continue; }
         letter.setStart(text, at);
         letter.setEnd(text, at + 1);
-        var drawn = letter.getBoundingClientRect();
-        if (drawn.height) { return drawn; }
+        // For a line's first letter, WebKit on a Mac also lists the end of the line above, so its own box comes last.
+        var boxes = letter.getClientRects(), drawn = boxes[boxes.length - 1];
+        if (drawn && drawn.height) { return drawn; }
       }
     }
     for (var el = node.nodeType === 1 ? node : node.parentElement; el && el !== root; el = el.parentElement) {
