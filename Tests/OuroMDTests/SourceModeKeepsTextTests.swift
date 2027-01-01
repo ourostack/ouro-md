@@ -282,7 +282,7 @@ final class SourceModeKeepsTextTests: XCTestCase {
         try await show("ir")
         model.bridge?.setMarkdown(text)
         try await Task.sleep(for: .milliseconds(500))
-        let normal = try await value()
+        let normal = try await web.evaluateJavaScript("window.__ouroEditor.getValue()") as? String ?? ""
         XCTAssertFalse(normal.contains("\n A line"), "the normal view no longer drops this space, so this test shows nothing")
         try await show("sv")
         let source = try await value()

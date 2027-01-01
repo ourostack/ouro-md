@@ -1640,6 +1640,72 @@
     engine.VditorIRDOM2HTML = function (html) { return print.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
   }
 
+  // Lute draws a link's title, a heading's id and a code block's first line as HTML, not as words, and leaves out a link
+  // address's title and its <>. What isn't on the page is gone from the file, so draw them as they're written.
+  var HAS_HIDDEN_TEXT = /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*\[[^\]\n]+\]:|\]\([^\n]*[<&\\'(]|\{#[^\n]*[<&]|^.*(?:`{3}|~{3}).*[<&]/m;
+  var HELD_CURSOR = "\ufdd3";
+
+  function keepHiddenText(engine) {
+    var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
+    // Lute joins the two lines of a line break into one word when a list or quote is in the same document.
+    engine.VditorIRDOM2Md = function (html) {
+      var isInCell = false;
+      return write.call(this, html.replace(/<(\/?)t[dh](?=[\s>])|<br\s*\/?>(?=(?:<wbr>)?(?:[^<\s]|<(?:span|strong|em|a|code|s|del|img)\b))/gi, function (tag, end) {
+        if (/^<b/i.test(tag)) { return isInCell ? tag : "\n"; }
+        isInCell = !end;
+        return tag;
+      }));
+    };
+    engine.Md2VditorIRDOM = function (text) { return withHiddenText(read.apply(this, arguments), function () { return text; }); };
+    engine.SpinVditorIRDOM = function (html) {
+      var lute = this;
+      return withHiddenText(redraw.apply(this, arguments), function () { return write.call(lute, html.replace(/<wbr>/g, HELD_CURSOR)); });
+    };
+  }
+
+  function asWords(html) {
+    return html.replace(/<wbr>/g, HELD_CURSOR).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(HELD_CURSOR, "<wbr>");
+  }
+
+  // `source` returns the Markdown that `html` was drawn from.
+  function withHiddenText(html, source) {
+    html = html.replace(/(<span class="vditor-ir__marker vditor-ir__marker--title">")([\s\S]*?)(?="<\/span><span class="vditor-ir__marker vditor-ir__marker--paren">\))/g, function (all, open, title) {
+      return open + asWords(title.replace(/\\[\s\S]|"/g, function (part) { return part === '"' ? '\\"' : part; }));
+    }).replace(/(<span data-type="heading-id" class="vditor-ir__marker">)([\s\S]*?)(?=<\/span>(?:<\/h[1-6]>|<span class="vditor-ir__marker vditor-ir__marker--heading"))|( data-type="code-block-info">)([\s\S]*?)(?=<\/span><pre)/g, function (all, id, words, info, first) {
+      return id ? id + asWords(words) : info + asWords(first);
+    }).replace(/(<span class="vditor-ir__marker vditor-ir__marker--link">)((?:[^<]|<wbr>)*[ \t](?:[^<]|<wbr>)*)(?=<\/span> ?<span class="vditor-ir__marker vditor-ir__marker--(?:title|paren)">)/g, function (all, open, address) {
+      return open + "&lt;" + address + "&gt;";   // an address with a space in it is only a link inside <>
+    });
+    if (html.indexOf('data-type="link-ref-defs-block"') < 0) { return html; }
+    var written = null;
+    return html.replace(/(<div[^>]* data-type="link-ref-defs-block"[^>]*>)([\s\S]*?)(?=<\/div>)/g, function (all, open, lines) {
+      if (!written) {
+        written = Object.create(null);
+        linkAddresses(source()).forEach(function (one) {
+          var key = one.label + "\n" + one.address;
+          (written[key] = written[key] || []).push(one.line);
+        });
+      }
+      return open + lines.replace(/[^\n]+/g, function (line) {
+        var drawn = linkAddresses(line.replace(/<wbr>/g, HELD_CURSOR))[0];
+        var list = drawn && written[drawn.label + "\n" + drawn.address];
+        return asWords(list && list.length ? list.shift() : line);
+      });
+    });
+  }
+
+  function linkAddresses(text) {
+    var found = [], line = /^(?:[ \t>]|(?:[-*+]|\d+[.)])[ \t])*(\[((?:\\.|[^\]\\])+)\]:[ \t]*(.*?))[ \t\r]*$/gm, one;
+    while ((one = line.exec(text))) {
+      var words = one[3].replace(/\ufdd3/g, ""), inside = /^<([^<>]*)>/.exec(words);
+      // Lute's own copy of an address with a space has lost its <>, so the whole line is the address there.
+      found.push({ line: one[1], label: one[2].replace(/\ufdd3/g, ""), address: plainAddress(inside ? inside[1] : words.replace(/[ \t]+(?:"[\s\S]*"|'[\s\S]*'|\([\s\S]*\))$/, "")) });
+    }
+    return found;
+  }
+
+  function plainAddress(address) { return address.replace(/\\(?=[!-\/:-@[-`{-~])/g, "").replace(/&amp;/g, "&").trim(); }
+
   // Lute drops the spaces beside a pasted cell's bold, links and code, so they get a letter too.
   var CELL_SPACE = "\ufdd1";
 
@@ -2070,10 +2136,13 @@
         if (state.mode === "sv") {
           vditor.getValue = function () { return (this.vditor.sv.element.textContent + "\n").replace(/\n\n$/, "\n"); };
           keepSourceText(vditor.vditor.lute);
-        } else { keepBarsInCells(vditor.vditor.lute); }
+        } else {
+          keepBarsInCells(vditor.vditor.lute);
+          keepHiddenText(vditor.vditor.lute);
+        }
         keepPicturesOutOf(vditor.vditor.lute);
-        if (state.mode === "sv" || /^[ >]*\|.*\\\|.*$/m.test(state.value)) {
-          vditor.setValue(state.value, true);   // Vditor read the text before these guards were in place
+        if (state.mode === "sv" || /^[ >]*\|.*\\\|.*$/m.test(state.value) || HAS_HIDDEN_TEXT.test(state.value)) {
+          show(state.value, true);   // Vditor read the text before these guards were in place
         }
         applyHeaderFlowPadding();
         keepPreviewEndInView();
@@ -2093,19 +2162,125 @@
     });
   }
 
-  // The normal view writes the document its own way: without the spaces in front of a line, a reference's title and more.
-  // While that's still what the text it was given comes to, nothing has been edited, so keep the text it was given.
-  // `state.value` won't do: typing puts the normal view's own version there.
-  function currentText() {
-    var inner = vditor.vditor;
-    if (inner.currentMode !== "ir") { return vditor.getValue(); }
-    restoreTableCellSpaces();
-    var now = vditor.getValue();
-    if (now === state.given) { return now; }
+  function editorText() {
+    // Lute drops the space before formatted words in a table cell, which would be saved as `word**bold**`.
+    try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
+    return vditor.getValue();
+  }
+
+  // What the normal view writes for a text nobody has edited.
+  function normalViewText(text) {
+    var lute = vditor.vditor.lute;
     // A parsed page loads no pictures.
-    var given = new DOMParser().parseFromString(inner.lute.Md2VditorIRDOM(state.given), "text/html").body;
-    restoreTableCellSpaces(false, given);
-    return inner.lute.VditorIRDOM2Md(given.innerHTML) === now ? state.given : now;
+    var html = drawn && drawn.text === text ? drawn.html : lute.Md2VditorIRDOM(text), page = new DOMParser().parseFromString(html, "text/html").body;
+    drawn = null;
+    restoreTableCellSpaces(false, page);
+    return lute.VditorIRDOM2Md(page.innerHTML);
+  }
+
+  // The normal view writes the document its own way: tables padded, and without the spaces in front of a line, a
+  // reference's title and more. So take only the edited lines from it, and the others from the text it was given.
+  // `state.value` won't do: typing puts the normal view's own version there.
+  var keeper = null, sourceBase = null, drawn = null, versions = [], version = -1;
+  function show(text, clearStack) {
+    // Drawing a long document can take seconds, so the first save uses what's drawn here.
+    var lute = vditor.vditor.lute, own = Object.prototype.hasOwnProperty.call(lute, "Md2VditorIRDOM"), draw = lute.Md2VditorIRDOM;
+    drawn = null;
+    versions = [];
+    version = -1;
+    lute.Md2VditorIRDOM = function (markdown) {
+      var html = draw.apply(this, arguments);
+      if (markdown === text) { drawn = { text: text, html: html }; }
+      return html;
+    };
+    try { vditor.setValue(text, clearStack); } finally {
+      if (own) { lute.Md2VditorIRDOM = draw; } else { delete lute.Md2VditorIRDOM; }
+    }
+    noteSource();
+  }
+  // Source mode's own copy of the text, before anybody edits it.
+  function noteSource() { sourceBase = vditor.vditor.currentMode === "sv" ? vditor.getValue() : null; }
+  // Each version is the text the editor held, with the file's text for it. `version` is the one it holds now.
+  function isVersion(i, now) { return !!versions[i] && versions[i].now === now && versions[i].text === state.given; }
+  // The versions up to now, before an assistant's edit adds one.
+  function versionsSoFar() {
+    try {
+      var opening = versions.length ? null : { now: vditor.vditor.currentMode === "ir" ? normalViewText(state.given) : sourceBase, text: state.given };
+      var now = editorText(), text = fileText(now);
+      if (isVersion(version, now)) {
+        versions[version].page = shortFor(pageNow());
+        return versions.slice(0, version + 1);
+      }
+      return (opening && opening.now !== null && opening.now !== now ? [opening] : versions).concat([{ now: now, text: text, page: shortFor(pageNow()) }]);
+    } catch (e) { return versions; }
+  }
+  // Vditor keeps 50 steps or so to undo. A long file's versions take a lot of memory, so there are fewer of those.
+  function setVersions(list) {
+    var size = 0, first = list.length;
+    while (first > 0 && list.length - first < 60 && (size < 2e7 || list.length - first < 10)) { first--; size += list[first].now.length + list[first].text.length; }
+    versions = list.slice(first);
+    version = versions.length - 1;
+  }
+  // Once somebody edits the text again, what was undone can't be redone.
+  function dropUndoneVersions() { versions = versions.slice(0, version + 1); }
+  // What's drawn, apart from the cursor and what it opens.
+  function pageNow() { return editingSurface().innerHTML.replace(/<wbr>| ?vditor-ir__node--expand/g, ""); }
+  function shortFor(text) {
+    for (var i = 0, sum = 0; i < text.length; i++) { sum = (sum * 31 + text.charCodeAt(i)) | 0; }
+    return text.length + ":" + sum;
+  }
+  // An assistant's edit to the spacing alone can leave the editor's text as it was, and then this takes the step.
+  function stepVersion(way) {
+    if (!versions.length) { return false; }
+    var now = editorText(), isUndo = way < 0;
+    fileText(now, way);
+    var next = versions[version + way];
+    if (!isVersion(version, now) || !next || next.now !== now) { return false; }
+    state.given = next.text;
+    version += way;
+    // The page can still look different, such as with a line break.
+    var stacks = vditor.vditor.undo[vditor.vditor.currentMode];
+    if (next.page !== shortFor(pageNow()) && (isUndo ? stacks.undoStack.length > 1 : stacks.redoStack.length > 0)) {
+      takeStep(isUndo ? "undo" : "redo");
+      if (editorText() !== now) { vditor.vditor.undo[isUndo ? "redo" : "undo"](vditor.vditor); }
+    }
+    setDirty(true);
+    return true;
+  }
+  // Vditor also records a step when only the cursor moved, which would look like a key press that did nothing.
+  function takeStep(way) {
+    var was = pageNow(), stacks = vditor.vditor.undo[vditor.vditor.currentMode], isUndo = way === "undo";
+    do { vditor.vditor.undo[way](vditor.vditor); } while ((isUndo ? stacks.undoStack.length > 1 : stacks.redoStack.length > 0) && pageNow() === was);
+  }
+  // `way` is -1 after an undo and 1 after a redo, which only go through the versions on that side.
+  function fileText(now, way) {
+    var isSource = vditor.vditor.currentMode !== "ir";
+    if (now === state.given) { return now; }
+    // Undo and redo of an assistant's edit bring back the exact text there was.
+    if (isVersion(version, now)) { return state.given; }
+    var nearest = -1;
+    versions.forEach(function (one, i) {
+      if (one.now === now && !((i - version) * way < 0) && (nearest < 0 || Math.abs(i - version) <= Math.abs(nearest - version))) { nearest = i; }
+    });
+    if (nearest >= 0) {
+      version = nearest;
+      state.given = versions[nearest].text;
+      if (isSource) { sourceBase = now; }
+      return state.given;
+    }
+    try {
+      if (!keeper || keeper.given !== state.given || keeper.isSource !== isSource) {
+        var base = isSource ? sourceBase : normalViewText(state.given);
+        if (base === null) { return window.OuroKeepLines.tidy(now, true); }
+        keeper = { isSource: isSource, given: state.given, base: base, keep: null, now: base, text: state.given };
+      }
+      if (now !== keeper.now) {
+        keeper.keep = keeper.keep || window.OuroKeepLines.create(keeper.given, keeper.base, isSource ? null : normalViewText);
+        keeper.text = keeper.keep(now);
+        keeper.now = now;
+      }
+      return keeper.text;
+    } catch (e) { return window.OuroKeepLines.tidy(now, isSource); }
   }
 
   // --- Keeping your place when the editor is rebuilt ----------------------
@@ -2382,11 +2557,7 @@
     if (vditor) {
       if (ready) { try { placeToKeep = currentPlace(); } catch (e) { placeToKeep = null; } }
       try {
-        var text = currentText();
-        // Undone edits may have been saved in the normal view's version meanwhile, so have the file written again.
-        var saved = text === state.given && text !== state.value;
-        state.value = state.given = text;
-        if (saved) { setDirty(true); }
+        state.value = state.given = fileText(editorText());
       } catch (e) { /* ignore */ }
       try { vditor.destroy(); } catch (e) { /* ignore */ }
       vditor = null;
@@ -2407,6 +2578,7 @@
     el.addEventListener("paste", onTransfer, true);
     el.addEventListener("drop", onTransfer, true);
     el.addEventListener("input", plainSpaceBeforeWord, true);
+    el.addEventListener("input", dropUndoneVersions, true);
     el.addEventListener("mousedown", caretMoved, true);
     el.addEventListener("keydown", caretMoved, true);
     // Mute the text selection when focus leaves the editor for the sidebar /
@@ -4538,7 +4710,7 @@
       state.value = state.given = (md == null) ? "" : md;
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
-      if (vditor && ready) { vditor.setValue(state.value, true); }
+      if (vditor && ready) { show(state.value, true); }
       queueTableScrollReset();
       schedulePostRender();
       dirty = false;
@@ -4559,7 +4731,7 @@
       state.value = state.given = (md == null) ? "" : md;
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
-      if (vditor && ready) { vditor.setValue(state.value, true); }
+      if (vditor && ready) { show(state.value, true); }
       // Mark what the agent changed without moving the reader: an edit
       // elsewhere in the file must not pull their place away. Measured once
       // rendering settles. The ticket keeps the external replacement separate
@@ -4594,12 +4766,14 @@
       try {
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; if (undo) { undo.addToUndoStack(inner); } }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
-      vditor.setValue(next, false);
+      var known = versionsSoFar();
+      show(next, false);
       try {
         if (pending()) { clearTimeout(pending()); inner[inner.currentMode].processTimeoutId = 0; }
         if (undo && typeof undo.addToUndoStack === "function") { undo.addToUndoStack(inner); }
       } catch (e) { /* undo bookkeeping must never lose the edit */ }
       state.value = state.given = next;
+      setVersions(known.concat([{ now: editorText(), text: next, page: shortFor(pageNow()) }]));
       invalidateReferenceLinkCache();
       cancelAnchorRequests();
       queueTableScrollReset();
@@ -4618,12 +4792,9 @@
       });
     },
     getValue: function () {
-      // Repair lute's dropped table-cell boundary spaces before serializing, so
-      // a save never writes `word**bold**` for the author's `word **bold**`.
-      try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
-      try { lastRead = vditor ? vditor.getValue() : state.value; } catch (e) { lastRead = state.value; }
+      try { lastRead = vditor ? editorText() : state.value; } catch (e) { lastRead = state.value; }
       typedSinceRead = false;
-      return lastRead;
+      return vditor ? fileText(lastRead) : lastRead;
     },
     getHTML: function (profilePreparation) {
       try {
@@ -4752,13 +4923,15 @@
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }
       try {
+        if (stepVersion(-1)) { return; }
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.undoStack || undoState.undoStack.length < 2) { return; }
         var root = editingSurface(), changed = root.textContent;
-        vditor.vditor.undo.undo(vditor.vditor);
+        takeStep("undo");
         caretAtChange(root, changed);
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
+        if (versions.length) { fileText(editorText(), -1); }   // so the next edit starts from the text this brought back
         setDirty(true);
         postCount(state.value);
       } catch (e) { /* ignore */ }
@@ -4767,12 +4940,14 @@
       if (!state.editable) { return; }
       if (!vditor || !vditor.vditor || !vditor.vditor.undo) { return; }
       try {
+        if (stepVersion(1)) { return; }
         var undoState = vditor.vditor.undo[vditor.vditor.currentMode || state.mode];
         if (!undoState || !undoState.redoStack || undoState.redoStack.length === 0) { return; }
-        vditor.vditor.undo.redo(vditor.vditor);
+        takeStep("redo");
         var root = editingSurface();
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
+        if (versions.length) { fileText(editorText(), 1); }   // so the next edit starts from the text this brought back
         setDirty(true);
         postCount(state.value);
       } catch (e) { /* ignore */ }
@@ -4877,14 +5052,15 @@
     if (!query || !vditor || !state.editable) { return 0; }
     var re = buildSearchRegex(query, opts, all);
     if (!re) { return 0; }
-    var md = vditor.getValue();
+    // The engine's own text can lack a line break, and has link addresses in other places.
+    var md = fileText(editorText());
     var count = 0;
     var out = md.replace(re, function () { count++; return replacement; });
     if (count > 0 && out !== md) {
       var scroller = pageScroller();
       var y = scroller ? scroller.scrollTop : 0;
-      state.value = out;
-      if (ready) { vditor.setValue(out, true); }
+      state.value = state.given = out;
+      if (ready) { show(out, true); }
       setDirty(true);
       postCount(out);
       requestAnimationFrame(function () { if (scroller) { scroller.scrollTop = y; } });

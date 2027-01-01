@@ -288,5 +288,5 @@
     };
   }
 
-  window.OuroChangeMarks = { reconcile: reconcile, passed: passed, create: create };
+  window.OuroChangeMarks = { matches: matches, reconcile: reconcile, passed: passed, create: create };
 })();

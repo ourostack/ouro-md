@@ -867,7 +867,7 @@ final class AppModelReloadTests: XCTestCase {
 
         XCTAssertEqual(
             try? String(contentsOf: destination, encoding: .utf8),
-            "# Dirty edit\n\n| A |\n| --- |\n| 1 |\n"
+            bridge.current
         )
         XCTAssertEqual(model.currentURL, destination)
         assertTelemetry(
