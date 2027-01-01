@@ -301,10 +301,11 @@ final class PasteCaretVisibilityTests: XCTestCase {
             (view as? WKWebView) ?? view.subviews.lazy.compactMap { webView(in: $0) }.first
         }
         host.layoutSubtreeIfNeeded()
+        let web = try XCTUnwrap(webView(in: host))
+        // Before the page loads: WebKit slows a hidden page, its loading included.
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
         for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(model.isReady)
-        let web = try XCTUnwrap(webView(in: host))
-        web.configuration.preferences.inactiveSchedulingPolicy = .none
         model.bridge?.setMarkdown(text)
         let last = try XCTUnwrap(text.split(separator: "\n").last)
         for _ in 0..<100 {
