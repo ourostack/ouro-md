@@ -1620,22 +1620,29 @@
   // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,
   // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways.
   var CELL_BAR = "\ufdd0";
+  var CELL_NBSP = "\ufdd2";
+  var CELL_PLAIN_SPACE = "\ufdd3";
+  var CELL_BREAKABLE_SPACE = "\ufdd4";
 
   function keepBarsInCells(engine) {
     var read = engine.Md2VditorIRDOM, redraw = engine.SpinVditorIRDOM, write = engine.VditorIRDOM2Md;
     engine.Md2VditorIRDOM = function (text) {
-      var held = text.replace(/^[ >]*\|.*\\\|.*$/gm, function (row) {
-        return row.replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + CELL_BAR; });
+      var held = text.replace(/^[ >]*\|.*$/gm, function (row) {
+        return row.replace(/\\+\|/g, function (bar) { return bar.length % 2 ? bar : bar.slice(0, -2) + CELL_BAR; })
+          .replace(/\u00a0/g, CELL_NBSP);
       });
       if (held === text) { return read.apply(this, arguments); }
       var cell = false;
-      return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|\ufdd0/g, function (part) {
+      return read.call(this, held).replace(/%EF%B7%90/g, "%7C").replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|[^">])*>|[\ufdd0\ufdd2]/g, function (part) {
         cell = inCell(part, cell);
-        return part.replace(/\ufdd0/g, cell ? "|" : "\\|");
+        return part.replace(/\ufdd0/g, cell ? "|" : "\\|").replace(/\ufdd2/g, cell ? "\u00a0" : CELL_NBSP);
       });
     };
     engine.SpinVditorIRDOM = function (html) { return redraw.call(this, holdBars(html, false, true)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
-    engine.VditorIRDOM2Md = function (html) { return write.call(this, holdBars(html)).replace(/\ufdd0/g, "\\|"); };
+    engine.VditorIRDOM2Md = function (html) {
+      return write.call(this, holdBars(html, false, false, true)).replace(/\ufdd0/g, "\\|")
+        .replace(/\ufdd2|\ufdd3/g, "\u00a0").replace(/\ufdd4/g, " ");
+    };
     var print = engine.VditorIRDOM2HTML;
     engine.VditorIRDOM2HTML = function (html) { return print.call(this, holdBars(html)).replace(/%EF%B7%90/g, "%7C").replace(/\ufdd0/g, "|"); };
   }
@@ -1661,7 +1668,7 @@
     return before && !(pasted ? /^<\/t[dh]>/ : /^<(?:\/t[dh]|\/?table|li)[ >]|^<[^!][^>]* data-block=/).test(tag);
   }
 
-  function holdBars(html, pasted, redrawn) {
+  function holdBars(html, pasted, redrawn, nonbreaking) {
     if (!/<t[dh][ >]/.test(html)) { return html; }
     var cell = false, code = false, pre = false, slashes = "", tag = "";
     var inline = /^<(?!\/?(?:address|article|aside|blockquote|br|center|d[dlt]|div|figcaption|figure|footer|h[1-6r]|header|li|main|nav|[ou]l|p|pre|section|t[dhr]|table|tbody|tfoot|thead)\b)/;
@@ -1690,6 +1697,7 @@
         if (inline.test(tag)) { part = part.replace(/^(?:[ \n\t\u00a0]|&nbsp;)+/, CELL_SPACE); }
         if (inline.test(html.slice(at + length, at + length + 12))) { part = part.replace(/(?:[ \n\t\u00a0]|&nbsp;)+$/, CELL_SPACE); }
       }
+      if (cell && nonbreaking) { part = part.replace(/\u00a0|&nbsp;/g, CELL_NBSP); }
       var end = /\\*$/.exec(part)[0];
       slashes = end.length === part.length ? slashes + end : end;
       return part;
@@ -2406,6 +2414,8 @@
     el.__ouroImg = true;
     el.addEventListener("paste", onTransfer, true);
     el.addEventListener("drop", onTransfer, true);
+    el.addEventListener("beforeinput", rememberTableCellSpaces, true);
+    el.addEventListener("input", preserveTableCellSpaces, true);
     el.addEventListener("input", plainSpaceBeforeWord, true);
     el.addEventListener("mousedown", caretMoved, true);
     el.addEventListener("keydown", caretMoved, true);
@@ -3887,6 +3897,13 @@
     // The editor itself is a <pre>, so only a code block inside the line counts, such as one in a list.
     if (!line || !line.contains(range.endContainer) || (!source && line.contains(node.closest("pre")))) { return; }
     var code = codeAt(range), inCode = !source && !!code && line.contains(code);
+    var hadCellNBSP = !source && /\u00a0/.test(line.textContent);
+    if (/^(TD|TH)$/.test(line.tagName) && !html && !/[\r\n\u2028\u2029]/.test(text) && /\u00a0/.test(line.textContent)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      insertAtCursor(text);
+      return;
+    }
     if (inCode || /^ +$/.test(text)) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -3939,7 +3956,10 @@
     side.setEnd(range.startContainer, range.startOffset);
     if (edges[1] && (source || side.toString().trim())) {
       insertAtCursor(edges[1]);
-      breakableSpaces();
+      var cell = caretCell();
+      if (cell) {
+        if (!breakTrackedSpaces(cell) && !hadCellNBSP) { breakableSpaces("", edges[1].length); }
+      } else { breakableSpaces(); }
     }
     if (edges[2]) {
       setTimeout(function () {
@@ -3947,27 +3967,247 @@
         insertAtCursor(cell ? " " : edges[2]);
         cell = cell && caretCell();
         if (!cell) { return; }
+        if (!hadCellNBSP) { fallbackPlainSpaces = edges[2].length; }
         // At the very end of a cell a plain space would be dropped, and the next word typed would join on.
         var rest = document.createRange();
         rest.selectNodeContents(cell);
         rest.setStart(sel.anchorNode, sel.anchorOffset);
-        if (rest.toString().trim() && breakableSpaces()) {
-          vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        if (rest.toString().trim()) {
+          var changed = breakTrackedSpaces(cell);
+          if (!changed && !hadCellNBSP) { changed = breakableSpaces("", edges[2].length); }
+          if (changed) { vditor.vditor.ir.element.dispatchEvent(new InputEvent("input", { bubbles: true })); }
+          rememberPlainSpaces(cell, edges[2].length);
         }
-        // Typing a word makes WebKit turn it non-breaking again.
-        plainSpaces = 1;
       }, 0);
     }
   }
 
-  var plainSpaces = 0;
-  function caretCell() {
-    var at = window.getSelection().anchorNode;
-    return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
+  var tableCellInput = null, lastTableCellInput = null;
+  var plainSpaceRanges = [];
+  var pendingPlainSpaces = [];
+  var fallbackPlainSpaces = 0;
+  var heldTableSpaceVersion = 0;
+
+  function cellTextOffset(cell, node, offset) {
+    var range = document.createRange();
+    range.selectNodeContents(cell);
+    range.setEnd(node, offset);
+    return range.cloneContents().textContent.length;
   }
 
-  // In a table cell WebKit types a non-breaking space beside formatted text or at the cell's end, which would stay in
-  // the file. This makes the ones in front of `typed`, the text just before the caret, plain, or only the last `count`.
+  function cellTextPosition(cell, offset) {
+    var walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT), node;
+    while (walk.nextNode()) {
+      node = walk.currentNode;
+      if (offset < node.data.length) { return { node: node, offset: offset }; }
+      offset -= node.data.length;
+    }
+    return node ? { node: node, offset: node.data.length } : null;
+  }
+
+  function writeCellSpace(cell, offset, value) {
+    var point = cellTextPosition(cell, offset);
+    if (!point) {
+      cell.appendChild(document.createTextNode(value === "\u00a0" ? CELL_NBSP : value));
+      return true;
+    }
+    var current = point.node.data.charAt(point.offset);
+    var heldValue = value === "\u00a0" ? CELL_NBSP : value;
+    if (current === heldValue) { return false; }
+    if (current === value) {
+      if (value === "\u00a0") { point.node.replaceData(point.offset, 1, heldValue); }
+      return false;
+    }
+    if (/[ \u00a0\t]/.test(current) || current === CELL_NBSP) {
+      point.node.replaceData(point.offset, 1, heldValue);
+      return false;
+    }
+    point.node.insertData(point.offset, heldValue);
+    return true;
+  }
+
+  function holdTypedTableSpaces(e) {
+    if (state.mode === "sv" || !/^(insert|delete)/.test(e.inputType) || /Composition/.test(e.inputType)) { return; }
+    var selection = window.getSelection(), at = selection && selection.anchorNode;
+    var cell = at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
+    if (!cell) { return; }
+    var anchor = selection.anchorNode, offset = selection.anchorOffset;
+    var data = typeof e.data === "string" ? e.data : "";
+    var end = selection.anchorOffset, start = end - data.length;
+    var typed = false, cellStart = null;
+    var inserted = anchor.nodeType === 3 && start >= 0 ? anchor.data.slice(start, end) : "";
+    var plainSpaces = /^ +$/.test(data) && /^[ \u00a0]+$/.test(inserted) && inserted.length === data.length;
+    if (anchor.nodeType === 3 && start >= 0 && (inserted === data || plainSpaces) && data) {
+      cellStart = cellTextOffset(cell, anchor, start);
+      var existing = cell.textContent.slice(0, cellStart) + cell.textContent.slice(cellStart + data.length);
+      if (!/^ +$/.test(data) && /^\S/.test(data)) {
+        if (!breakTrackedSpaces(cell) && fallbackPlainSpaces) { breakableSpaces(data, fallbackPlainSpaces); }
+        fallbackPlainSpaces = 0;
+      }
+      var marked = inserted.replace(/\u00a0/g, CELL_NBSP);
+      if (data.indexOf("\u00a0") !== -1) { typed = true; }
+      else if (plainSpaces && /[\u00a0\ufdd2]/.test(existing)) {
+        var spaces = /[ \u00a0]+$/.exec(inserted)[0];
+        var pending = !/\S/.test(cell.textContent.slice(cellStart + data.length));
+        marked = marked.slice(0, -spaces.length) + (pending ? CELL_PLAIN_SPACE : CELL_BREAKABLE_SPACE).repeat(spaces.length);
+        if (pending) {
+          var table = cell.closest("table"), row = cell.closest("tr"), root = document.querySelector(".vditor-ir .vditor-reset");
+          var tableIndex = Array.prototype.indexOf.call(root.querySelectorAll("table"), table);
+          for (var space = 0; space < spaces.length && tableIndex >= 0; space++) {
+            pendingPlainSpaces.push({ table: tableIndex, row: row.rowIndex, cell: cell.cellIndex, offset: cellStart + data.length - spaces.length + space });
+          }
+        }
+        typed = true;
+      }
+      if (typed) {
+        anchor.replaceData(start, data.length, marked);
+        selection.collapse(anchor, end);
+      }
+      var cells = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT), textNode, cellOffset = 0;
+      while (cells.nextNode()) {
+        textNode = cells.currentNode;
+        for (var i = textNode.data.length - 1; i >= 0; i--) {
+          var position = cellOffset + i;
+          if (textNode.data.charAt(i) === "\u00a0" &&
+              (position < cellStart || position >= cellStart + data.length)) {
+            textNode.replaceData(i, 1, CELL_NBSP);
+            typed = true;
+          }
+        }
+        cellOffset += textNode.data.length;
+      }
+    }
+    var walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT), node, held = typed;
+    while (!held && walk.nextNode()) { held = walk.currentNode.data.indexOf(CELL_NBSP) !== -1; }
+    if (held && anchor.isConnected) { selection.collapse(anchor, offset); }
+    if (!held) { return; }
+    var root = document.querySelector(".vditor-ir .vditor-reset");
+    var tables = root ? root.querySelectorAll("table") : [];
+    var table = cell.closest("table"), row = cell.closest("tr"), tableIndex = Array.prototype.indexOf.call(tables, table);
+    var offset = cellTextOffset(cell, selection.anchorNode, selection.anchorOffset);
+    var target = tableIndex < 0 ? null : { table: tableIndex, row: row.rowIndex, cell: cell.cellIndex, offset: offset };
+    var version = ++heldTableSpaceVersion;
+    afterEditorSettles(function () { restoreHeldTableSpaces(target, version); }, root);
+  }
+
+  function restoreHeldTableSpaces(target, version) {
+    if (version !== heldTableSpaceVersion) { return; }
+    var root = document.querySelector(".vditor-ir .vditor-reset");
+    if (!root) { return; }
+    var walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      var node = walk.currentNode;
+      if (node.parentElement.closest("td,th")) {
+        node.data = node.data.replace(/\ufdd2|\ufdd3/g, "\u00a0").replace(/\ufdd4/g, " ");
+      }
+    }
+    var selection = window.getSelection(), cell;
+    if (target && root.contains(document.activeElement) && selection && root.contains(selection.anchorNode)) {
+      var table = root.querySelectorAll("table")[target.table], row = table && table.rows[target.row];
+      cell = row && row.cells[target.cell];
+      var point = cell && cellTextPosition(cell, target.offset);
+      if (point) { selection.collapse(point.node, point.offset); }
+    }
+  }
+
+  function makePendingSpacesPlain(cell) {
+    var root = document.querySelector(".vditor-ir .vditor-reset"), tables = root && root.querySelectorAll("table");
+    var table = cell.closest("table"), row = cell.closest("tr");
+    var tableIndex = tables ? Array.prototype.indexOf.call(tables, table) : -1;
+    var retained = [];
+    pendingPlainSpaces.forEach(function (space) {
+      if (space.table !== tableIndex || space.row !== row.rowIndex || space.cell !== cell.cellIndex) {
+        retained.push(space);
+        return;
+      }
+      var point = cellTextPosition(cell, space.offset);
+      if (point && /[\u00a0\ufdd2\ufdd3]/.test(point.node.data.charAt(point.offset))) {
+        point.node.replaceData(point.offset, 1, " ");
+      }
+    });
+    pendingPlainSpaces = retained;
+  }
+
+  function rememberTableCellSpaces(e) {
+    tableCellInput = lastTableCellInput = null;
+    if (writingToolsActive || state.mode === "sv" || !/^insert/.test(e.inputType)) { return; }
+    var selection = window.getSelection();
+    if (!selection || !selection.rangeCount) { return; }
+    var range = selection.getRangeAt(0), node = range.startContainer;
+    var cell = (node.nodeType === 1 ? node : node.parentElement).closest("td,th");
+    if (!cell || !cell.contains(range.endContainer)) { return; }
+    var start = cellTextOffset(cell, range.startContainer, range.startOffset);
+    var end = cellTextOffset(cell, range.endContainer, range.endOffset);
+    var text = cell.textContent, spaces = [];
+    for (var i = 0; i < text.length; i++) {
+      if ((i < start || i >= end) && (/[ \u00a0\t]/.test(text[i]) || text[i] === CELL_NBSP)) {
+        spaces.push({ offset: i, value: text[i] === CELL_NBSP ? "\u00a0" : text[i] });
+      }
+    }
+    if (!spaces.some(function (space) { return space.value === "\u00a0"; })) { return; }
+    var data = typeof e.data === "string" ? e.data :
+      (e.dataTransfer && e.dataTransfer.getData ? e.dataTransfer.getData("text/plain") : null);
+    tableCellInput = { cell: cell, start: start, end: end, spaces: spaces, data: data };
+  }
+
+  function preserveTableCellSpaces(e) {
+    var edit = tableCellInput;
+    tableCellInput = null;
+    lastTableCellInput = null;
+    if (!edit || !edit.cell.isConnected || !/^insert/.test(e.inputType)) {
+      holdTypedTableSpaces(e);
+      return;
+    }
+    var data = typeof e.data === "string" ? e.data : edit.data;
+    if (typeof data !== "string") {
+      holdTypedTableSpaces(e);
+      return;
+    }
+    var insertedBefore = 0;
+    edit.spaces.forEach(function (space) {
+      var offset = space.offset < edit.start ? space.offset :
+        edit.start + data.length + space.offset - edit.end;
+      if (writeCellSpace(edit.cell, offset, space.value) && space.offset < edit.start) { insertedBefore++; }
+    });
+    if (/^ +$/.test(data)) {
+      lastTableCellInput = { cell: edit.cell, offset: edit.start + insertedBefore, length: data.length };
+    }
+    holdTypedTableSpaces(e);
+  }
+
+  function rememberPlainSpaces(cell, count) {
+    var offset = lastTableCellInput && lastTableCellInput.cell === cell ? lastTableCellInput.offset : null;
+    if (lastTableCellInput && lastTableCellInput.cell === cell) { count = lastTableCellInput.length || count; }
+    lastTableCellInput = null;
+    if (offset === null) {
+      var selection = window.getSelection();
+      if (!selection || !selection.anchorNode || selection.anchorNode.nodeType !== 3 || selection.anchorOffset < count) { return; }
+      if (selection.anchorNode.data.slice(selection.anchorOffset - count, selection.anchorOffset) !== " ".repeat(count)) { return; }
+      offset = cellTextOffset(cell, selection.anchorNode, selection.anchorOffset - count);
+    }
+    for (var i = 0; i < count; i++) {
+      var point = cellTextPosition(cell, offset + i);
+      if (!point || !/[ \u00a0]/.test(point.node.data.charAt(point.offset))) { continue; }
+      var range = document.createRange();
+      range.setStart(point.node, point.offset);
+      range.setEnd(point.node, point.offset + 1);
+      plainSpaceRanges.push({ cell: cell, range: range });
+    }
+  }
+
+  function breakTrackedSpaces(cell) {
+    var changed = false;
+    plainSpaceRanges.forEach(function (item) {
+      var range = item.range;
+      if (item.cell === cell && range.startContainer === range.endContainer && range.toString() === "\u00a0") {
+        range.startContainer.replaceData(range.startOffset, 1, " ");
+        changed = true;
+      }
+    });
+    plainSpaceRanges = [];
+    return changed;
+  }
+
   function breakableSpaces(typed, count) {
     var sel = window.getSelection(), at = sel.anchorNode, end = sel.anchorOffset, from = end - (typed || "").length;
     if (!at || at.nodeType !== 3 || from < 0 || at.data.slice(from, end) !== (typed || "") || !/\u00a0+$/.test(at.data.slice(0, from))) { return false; }
@@ -3979,16 +4219,30 @@
     return true;
   }
 
-  // Runs before Vditor reads the page. Until a word follows, the space has to stay non-breaking, or Vditor drops it.
-  // One typed on purpose, with Option-Space, stays.
+  function caretCell() {
+    var at = window.getSelection().anchorNode;
+    return at && (at.nodeType === 1 ? at : at.parentElement).closest("td,th");
+  }
+
+  // Keep original cell whitespace as it was around the input, then make only spaces typed there breakable.
   function plainSpaceBeforeWord(e) {
     if (state.mode === "sv" || /^(insert|delete)Composition/.test(e.inputType)) { return; }
-    var word = /^insert(Text|FromComposition)$/.test(e.inputType) && e.data || "";
-    if (plainSpaces && /^\S/.test(word) && caretCell()) { breakableSpaces(word, plainSpaces); }
-    plainSpaces = word === " " ? plainSpaces + 1 : 0;
+    var word = /^insert(Text|FromComposition|FromPaste)$/.test(e.inputType) && e.data || "";
+    var cell = caretCell();
+    if (word && !/^ +$/.test(word) && /^\S/.test(word) && cell) {
+      makePendingSpacesPlain(cell);
+      if (!breakTrackedSpaces(cell) && fallbackPlainSpaces) { breakableSpaces(word, fallbackPlainSpaces); }
+      fallbackPlainSpaces = 0;
+    }
+    if (/^ +$/.test(word) && cell) { rememberPlainSpaces(cell, word.length); } else { plainSpaceRanges = []; }
   }
   function caretMoved(e) {
-    if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) { plainSpaces = 0; }
+    if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) {
+      plainSpaceRanges = [];
+      pendingPlainSpaces = [];
+      lastTableCellInput = null;
+      fallbackPlainSpaces = 0;
+    }
   }
 
   // Vditor stops halfway through a paste over words that end in inline code: it's on the page, but never reported.
