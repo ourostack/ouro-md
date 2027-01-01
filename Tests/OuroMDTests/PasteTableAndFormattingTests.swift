@@ -59,6 +59,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     private func paste(_ plain: String, html: String? = nil, in markdown: String,
                        at target: String, after: Int = 0, selecting: Int = 0,
+                       through endTarget: String? = nil, endAfter: Int = 0,
                        replacingDocument: Bool = true) async throws -> String {
         if replacingDocument { model.bridge?.setMarkdown(markdown + "\n") }
         let result = try await web.callAsyncJavaScript("""
@@ -73,7 +74,14 @@ final class PasteTableAndFormattingTests: XCTestCase {
         if (!node) throw new Error('Paste target not found: ' + target);
         page.focus();
         const offset = node.data.indexOf(target) + after;
-        getSelection().setBaseAndExtent(node, offset, node, offset + selecting);
+        let end = node, endOffset = offset + selecting;
+        if (endTarget) {
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) if (walk.currentNode.data.includes(endTarget)) { end = walk.currentNode; break; }
+          if (end === node) throw new Error('Paste end not found: ' + endTarget);
+          endOffset = end.data.indexOf(endTarget) + endAfter;
+        }
+        getSelection().setBaseAndExtent(node, offset, end, endOffset);
         const data = new DataTransfer();
         data.setData('text/plain', plain);
         if (html) data.setData('text/html', html);
@@ -81,7 +89,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
         await pause(300);
         return window.ouro.getValue();
         """, arguments: ["plain": plain, "html": html ?? NSNull(), "target": target,
-                           "after": after, "selecting": selecting], contentWorld: .page)
+                           "after": after, "selecting": selecting, "endTarget": endTarget ?? NSNull(),
+                           "endAfter": endAfter], contentWorld: .page)
         return (result as? String ?? "").trimmingCharacters(in: .newlines)
     }
 
@@ -437,6 +446,42 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertEqual(cells(code), kept + ["```", "let a = 1", "let b = 2", "```"])
         let list = try await paste("one\ntwo", html: "<ul><li>one</li><li><b>two</b></li></ul>", in: table, at: "Green")
         XCTAssertEqual(cells(list), kept + ["* one", "* **two**"])
+    }
+
+    /// ourostack/ouro-md#542
+    func testCodePastedAcrossInlineCodeAndWordsGoesBelowTheTable() async throws {
+        let row = table.replacingOccurrences(of: "Green", with: "`Green` paint")
+        let html = "<pre><code>one\ntwo</code></pre>"
+        model.bridge?.setMarkdown(row + "\n")
+        try await Task.sleep(for: .milliseconds(300))
+        let crossed = try await paste("one\ntwo", html: html, in: row, at: "Green", after: 2,
+                                      through: "paint", endAfter: 2, replacingDocument: false)
+        let tableEnd = try XCTUnwrap(crossed.range(of: "| Swift"))
+        let block = try XCTUnwrap(crossed.range(of: "```\none\ntwo\n```"))
+        XCTAssertGreaterThan(block.lowerBound, tableEnd.lowerBound, crossed)
+        XCTAssertEqual(cells(crossed), ["Boat", "Colour", "Swift", "`Gr`int", "```", "one", "two", "```"])
+        try await Task.sleep(for: .seconds(1))
+        _ = try await web.evaluateJavaScript("window.ouro.undo(); 1")
+        try await Task.sleep(for: .milliseconds(300))
+        let undone = try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+        XCTAssertEqual(cells(undone), ["Boat", "Colour", "Swift", "`Green` paint"])
+        let inside = try await paste("one\ntwo", html: html, in: row, at: "Green", after: 2, selecting: 2)
+        XCTAssertEqual(cells(inside), ["Boat", "Colour", "Swift", "`Grone twon` paint"])
+        let cursor = try await paste("one\ntwo", html: html, in: row, at: "Green", after: 2)
+        XCTAssertEqual(cells(cursor), ["Boat", "Colour", "Swift", "`Grone twoeen` paint"])
+        let literal = "<img src=x onerror=alert(1)>\n```\nnext"
+        let escaped = try await paste(literal, html: html, in: row, at: "Green", after: 2,
+                                      through: "paint", endAfter: 2)
+        XCTAssertTrue(escaped.contains("````\n\(literal)\n````"), escaped)
+        let images = try await web.evaluateJavaScript("document.querySelectorAll('.vditor-ir .vditor-reset img').length") as? Int
+        XCTAssertEqual(images, 0)
+        for (ending, expected) in [("**paint**", "**int**"), ("*paint*", "*int*"),
+                                   ("[paint](https://e.com)", "[int](https://e.com)")] {
+            let formatted = table.replacingOccurrences(of: "Green", with: "`Green` \(ending)")
+            let result = try await paste("one\ntwo", html: html, in: formatted, at: "Green", after: 2,
+                                         through: "paint", endAfter: 2)
+            XCTAssertEqual(cells(result), ["Boat", "Colour", "Swift", "`Gr`\(expected)", "```", "one", "two", "```"])
+        }
     }
 
     /// ourostack/ouro-md#418
