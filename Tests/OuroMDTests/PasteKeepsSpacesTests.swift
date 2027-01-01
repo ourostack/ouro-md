@@ -9,13 +9,17 @@ import XCTest
 /// file (ourostack/ouro-md#330).
 @MainActor
 final class PasteKeepsSpacesTests: XCTestCase {
+    private var folder: URL!
     private var file: URL!
     private var model: AppModel!
     private var window: NSWindow!
     private var web: WKWebView!
 
     override func setUp() async throws {
-        file = FileManager.default.temporaryDirectory.appendingPathComponent("typing-\(UUID().uuidString).md")
+        // In a folder of its own: the app lists the file's whole folder, and again each time anything in it changes.
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("typing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = folder.appendingPathComponent("typing.md")
         try "The first line.\n".write(to: file, atomically: true, encoding: .utf8)
         model = AppModel()
         model.autoSaveEnabled = false
@@ -31,8 +35,10 @@ final class PasteKeepsSpacesTests: XCTestCase {
             (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
         }
         host.layoutSubtreeIfNeeded()
-        try await wait("the editor") { self.model.isReady }
         web = try XCTUnwrap(editor(in: host))
+        // Before the page loads: WebKit slows a hidden page, its loading included.
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
+        try await wait("the editor") { self.model.isReady }
         model.loadInitialFile(file.path)
         for _ in 0..<200 where try await text().contains("The first line") == false {
             try await Task.sleep(for: .milliseconds(50))
@@ -47,7 +53,7 @@ final class PasteKeepsSpacesTests: XCTestCase {
         web = nil
         model = nil
         window = nil
-        try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.removeItem(at: folder)
     }
 
     private func wait(_ what: String, until done: () -> Bool) async throws {
