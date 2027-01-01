@@ -88,6 +88,11 @@ failed is uploaded by itself once CI passes on its commit. An upload that was st
 because its machine is billed: run **App Store upload** on main with `upload=true`. The **App Store upload** status on the
 version's commit links the run that uploaded it.
 
+Apple can accept a package and the upload still fail, for example at its time limit. So before an upload that may have been sent is
+tried again, and every hour, App Store Connect's list of uploads is read. A version that is complete there counts as uploaded, and
+its issue closes. One that failed there, or isn't there 30 minutes after the upload ended, can be tried again. While Apple is still
+processing it, or if the list can't be read, nothing builds it again and the issue says why.
+
 A rejection, or anything else Apple refuses, opens an `app-review` issue here that says what to do. How it works:
 [the kit's manual](https://github.com/ourostack/apple-distribution-kit/blob/main/docs/manual.md#every-green-build-reaches-the-app-store).
 

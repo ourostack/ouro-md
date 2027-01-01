@@ -7,7 +7,8 @@
 
 What started the run doesn't matter: each one looks at every version newer than the last one uploaded, and picks the newest
 that is ready. The commit statuses named STATUS on a version's commit link every run that was started to upload it: "pending"
-when it starts, and "success" once one of them has passed its upload step.
+when it starts, and "success" once one of them has passed its upload step. Apple can accept a package and the step still
+fail, so App Store Connect is asked about a version whose upload step may have run and didn't pass (#485).
 """
 import json
 import os
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 from pathlib import Path
 
 STATUS = "App Store upload"
@@ -25,6 +27,7 @@ WORKFLOWS = {"Release": "release.yml", "CI": "ci.yml"}
 MISSING = "hasn't reached the App Store"
 BOT = "github-actions[bot]"
 STUCK = timedelta(minutes=90)
+SHOWS = timedelta(minutes=30)  # How long an upload Apple has just accepted may be missing from its list.
 
 
 def versions(refs):
@@ -44,9 +47,14 @@ def name(version):
     return ".".join(map(str, version))
 
 
+def since(moment):
+    return datetime.now(timezone.utc) - datetime.fromisoformat(moment.replace("Z", "+00:00"))
+
+
 class Repository:
-    def __init__(self, gh, env):
-        self.gh, self.env, self.repo = gh, env, env["GITHUB_REPOSITORY"]
+    def __init__(self, gh, env, apple):
+        self.gh, self.env, self.apple, self.repo = gh, env, apple, env["GITHUB_REPOSITORY"]
+        self.unclear = {}  # Why it can't be told whether App Store Connect has a version.
 
     def api(self, path, *more):
         return json.loads(self.gh("api", f"repos/{self.repo}/{path}", *more))
@@ -55,26 +63,65 @@ class Repository:
         self.api(f"statuses/{commit}", "-f", f"state={state}", "-f", f"context={STATUS}", "-f", f"target_url={url}", "-f", f"description={description}")
 
     def upload(self, version, commit):
-        """How far this version's upload got: "none", "uploaded", "running", "stuck" or "failed", the run that says so, and if success is recorded."""
+        """How far this version's upload got: "none", "uploaded", "running", "stuck", "failed" or "unclear", the run that says so, and if success is recorded."""
         statuses = [s for s in self.api(f"commits/{commit}/statuses?per_page=100") if s["context"] == STATUS]
         for status in statuses:
             if status["state"] == "success":
                 return "uploaded", status["target_url"], True
         found = "failed" if statuses else "none", statuses[0]["target_url"] if statuses else None
+        tried = []
         for url in dict.fromkeys(s["target_url"] for s in statuses):
             number = url.rsplit("/", 1)[1]
             # The run is read before its jobs, so one that has ended has all its steps.
             started = self.api(f"actions/runs/{number}")
             jobs = self.api(f"actions/runs/{number}/jobs?filter=all&per_page=100")["jobs"]
             # Re-running all of a run can pick a newer version, so the job's name says which one each attempt uploaded.
-            if any(step["name"] == UPLOADS and step["conclusion"] == "success"
-                   for job in jobs if job["name"] == f"{PACKAGE} {name(version)}" for step in job.get("steps", [])):
-                return "uploaded", url, False
+            for job in jobs:
+                if job["name"] != f"{PACKAGE} {name(version)}":
+                    continue
+                step = {step["name"]: step["conclusion"] for step in job.get("steps", [])}.get(UPLOADS)
+                if step == "success":
+                    return "uploaded", url, False
+                # A machine that was lost leaves no result. Only a job that never got one, or skipped the step, surely sent nothing.
+                if job["status"] == "completed" and job["runner_id"] and step != "skipped":
+                    tried.append((job["completed_at"], job["started_at"], url))
             # Seen from the run itself, "running" is somebody re-running it.
             if started["status"] != "completed" and number != self.env["GITHUB_RUN_ID"]:
-                age = datetime.now(timezone.utc) - datetime.fromisoformat(started["run_started_at"].replace("Z", "+00:00"))
-                found = ("stuck" if age > STUCK else "running"), url
+                found = ("stuck" if since(started["run_started_at"]) > STUCK else "running"), url
+        if tried:
+            ended, began, url = max(tried)
+            has = self.has(version, began, ended)
+            if has is True:
+                return "uploaded", url, False
+            if has and found[0] == "failed":
+                self.unclear[version] = has
+                found = "unclear", url
         return (*found, False)
+
+    @cached_property
+    def uploads(self):
+        """What App Store Connect says of its uploads, as (version, state, how long ago), or None if that isn't clear. Asked once, however many versions failed."""
+        try:
+            found = [(upload["cfBundleVersion"], upload["state"]["state"], since(upload["uploadedDate"]) if upload.get("uploadedDate") else None)
+                     for upload in (one["attributes"] for one in json.loads(self.apple())["data"])]
+        except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, AttributeError):
+            return None
+        # A list without any finished upload can't show that one is missing, because this app has some.
+        return found if any(state == "COMPLETE" for _, state, _ in found) else None
+
+    def has(self, version, began, ended):
+        """Whether App Store Connect has this version, whose last upload ran then: True, False, or why that can't be told."""
+        if self.uploads is None:
+            return "App Store Connect didn't say whether it has this version."
+        states = {state for number, state, _ in self.uploads if number == name(version)}
+        if "COMPLETE" in states:
+            return True
+        if states - {"FAILED", "AWAITING_UPLOAD"}:
+            return "App Store Connect has it and is still processing it."
+        # A failure from before the last upload says nothing of that one.
+        if any(number == name(version) and state == "FAILED" and age and age <= since(began) for number, state, age in self.uploads):
+            return False
+        return since(ended) < SHOWS and "It ended less than 30 minutes ago, and App Store Connect may not show it yet."
 
     def result(self, file, commit):
         """The conclusion of a workflow's run on a push of this commit, "running", or None if it never ran."""
@@ -103,13 +150,13 @@ class Repository:
             self.gh("issue", "edit", str(ours[max(ours)]["number"]), "-R", self.repo, "--body", body)
 
 
-def run(gh, refs, env):
+def run(gh, refs, env, apple):
     """The workflow's outputs, and what to say about each version."""
     by_hand = env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
     if by_hand and env["UPLOAD"] != "true":
         return {"go": "true", "commit": env["GITHUB_SHA"]}, ["This only validates main."]
     asked = by_hand or int(env["GITHUB_RUN_ATTEMPT"]) > 1
-    repository = Repository(gh, env)
+    repository = Repository(gh, env, apple)
     uploaded, waiting, missing, said = None, [], {}, []
     for version, commit in versions(refs):
         state, url, recorded = repository.upload(version, commit)
@@ -129,6 +176,9 @@ def run(gh, refs, env):
     for version, commit, state, url in waiting:
         if state in ("running", "stuck"):
             said.append(f"{name(version)} is being uploaded: {url}")
+            break
+        if state == "unclear":
+            missing[version] = f"its upload was started and didn't finish: {url}. {repository.unclear[version]} The hourly run asks again, and until that is clear nothing builds it again, or an older version."
             break
         if state == "failed" and not asked:
             missing[version] = (f"its upload was started and didn't finish: {url}. It isn't tried again by itself, and neither is an older version, "
@@ -153,13 +203,15 @@ def run(gh, refs, env):
     return {"go": "true", "commit": commit, "version": name(version)}, said
 
 
-def still_due(gh, refs, env):
+def still_due(gh, refs, env, apple):
     """Asked on the billed machine: it can have been waited for a long time, and "Re-run failed jobs" starts there without asking run()."""
-    repository = Repository(gh, env)
+    repository = Repository(gh, env, apple)
     for version, commit in versions(refs):
         state = repository.upload(version, commit)[0]
         if state in ("uploaded", "running", "stuck"):
             raise SystemExit(f"::error::{name(version)} is {'already in' if state == 'uploaded' else 'on its way to'} App Store Connect, so {env['VERSION']} isn't built.")
+        if state == "unclear":
+            raise SystemExit(f"::error::{env['VERSION']} isn't built, because of {name(version)}: {repository.unclear[version]}")
         if name(version) == env["VERSION"]:
             return
 
@@ -176,10 +228,11 @@ def read(*command, tries=4):
 
 def main():
     gh = lambda *args: read("gh", *args, tries=1 if args[:2] == ("issue", "create") else 4)
+    apple = lambda: read("node", str(Path(__file__).with_name("app-store-uploads.mjs")), tries=3)
     refs = read("git", "ls-remote", "--tags", "origin")
     if sys.argv[1:] == ["--still-due"]:
-        return still_due(gh, refs, os.environ)
-    outputs, said = run(gh, refs, os.environ)
+        return still_due(gh, refs, os.environ, apple)
+    outputs, said = run(gh, refs, os.environ, apple)
     print("\n".join(said))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         summary.writelines(f"- {line}\n" for line in said)
@@ -188,11 +241,16 @@ def main():
 
 
 def selftest():
+    def upload(version, state, ago=None):
+        date = {} if ago is None else {"uploadedDate": (datetime.now(timezone(timedelta(hours=-8))) - timedelta(minutes=ago)).isoformat(timespec="seconds")}
+        return {"type": "buildUploads", "attributes": {"cfBundleVersion": version, "state": {"state": state, "errors": []}, **date}}
+
     class GitHub:
         """Versions 0.9.1 (uploaded), 0.9.2 and on, each at a commit of its own digit. `ends` maps (workflow, commit) to a conclusion."""
 
         def __init__(self):
             self.refs, self.ends, self.statuses, self.issues, self.runs, self.count = "", {}, {}, {}, {}, 0
+            self.uploads, self.asked = {"0.9.1": "COMPLETE"}, 0
             self.tag(1)
             self.statuses["1" * 40] = [{"context": STATUS, "state": "success", "target_url": "https://github.com/o/r/actions/runs/1"}]
 
@@ -200,6 +258,13 @@ def selftest():
             self.refs += f"{'f' * 40}\trefs/tags/v0.9.{n}\n{str(n) * 40}\trefs/tags/v0.9.{n}^{{}}\n"
             self.ends.update({("ci", str(n) * 40): ci, ("release", str(n) * 40): release})
             return self
+
+        def apple(self):
+            """`uploads` maps a version to its state, or is a whole answer or an error."""
+            self.asked += 1
+            if isinstance(self.uploads, Exception):
+                raise self.uploads
+            return json.dumps({"data": [upload(*one) for one in self.uploads.items()]} if isinstance(self.uploads, dict) and "data" not in self.uploads else self.uploads)
 
         def __call__(self, *args):
             if args[0] == "issue":
@@ -228,8 +293,11 @@ def selftest():
             if jobs:
                 assert "filter=all" in jobs, "an earlier attempt can have uploaded it"
                 run = self.runs[number]
-                return json.dumps({"jobs": [{"name": f"{PACKAGE} {version}", "steps": [{"name": UPLOADS, "conclusion": step}]}
-                                            for version, step in [(run["version"], run["step"]), *run["earlier"]]] + [{"name": "Another"}]})
+                began, ended = ((datetime.now(timezone.utc) - timedelta(minutes=run.get("ended", 60) + more)).strftime("%Y-%m-%dT%H:%M:%SZ") for more in (20, 0))
+                return json.dumps({"jobs": [{"name": f"{PACKAGE} {version}", "status": status, "started_at": began, "completed_at": ended if status == "completed" else None, "runner_id": 0 if step == "no machine" else 7,
+                                             "steps": [] if step in ("lost", "no machine") else [{"name": UPLOADS, "conclusion": step}]}
+                                            for version, step, status in [(run["version"], run["step"], "queued" if run["result"] == "running" else "completed"),
+                                                                          *((*one, "completed") for one in run["earlier"])]] + [{"name": "Another"}]})
             result = self.runs[number]["result"] if number in self.runs else self.ends[tuple(number.split("-"))]
             began = datetime.now(timezone.utc) - timedelta(minutes=self.runs.get(number, {}).get("age", 0))
             return json.dumps({"status": "queued" if result == "running" else "completed", "conclusion": result, "run_started_at": began.strftime("%Y-%m-%dT%H:%M:%SZ")})
@@ -243,12 +311,13 @@ def selftest():
             self.count += 1
             self.number = str(again or 100 + self.count)
             if again:
-                self.runs[self.number]["result"] = "running"
-            self.outputs, self.said = run(self, self.refs, self.env(self.number, **({"GITHUB_RUN_ATTEMPT": "2"} if again else {}), **more))
+                last = self.runs[self.number]
+                last.update(result="running", version=None, step=None, earlier=[(last["version"], last["step"]), *last["earlier"]])
+            self.outputs, self.said = run(self, self.refs, self.env(self.number, **({"GITHUB_RUN_ATTEMPT": "2"} if again else {}), **more), self.apple)
             if self.outputs.get("version"):
                 last = self.runs.get(self.number)
                 self.runs[self.number] = {"result": "running", "version": self.outputs["version"], "step": None,
-                                          "earlier": [(last["version"], last["step"]), *last["earlier"]] if last else []}
+                                          "earlier": last["earlier"] if last else []}
                 assert self.outputs["commit"] == self.outputs["version"][-1] * 40, "the commit that was tagged and passed is the one uploaded"
             return self.outputs.get("version")
 
@@ -260,7 +329,7 @@ def selftest():
 
         def allowed(self, version, number):
             try:
-                still_due(self, self.refs, self.env(number, VERSION=version))
+                still_due(self, self.refs, self.env(number, VERSION=version), self.apple)
                 return True
             except SystemExit:
                 return False
@@ -365,6 +434,84 @@ def selftest():
     g.start()
     assert not g.open(), "a newer version's upload closes the issue of one that never got there"
 
+    def failed_upload(step="failure", **run):
+        g = GitHub().tag(2)
+        g.start()
+        assert g.allowed("0.9.2", g.number) and not g.asked, "a first upload doesn't depend on what App Store Connect says"
+        g.ends_with(step, result="failure")
+        g.runs[g.number].update(run)
+        return g
+
+    for step in ("failure", "cancelled", "lost"):
+        g = failed_upload(step)
+        g.start()
+        assert g.open() == ["0.9.2"]
+        g.uploads["0.9.2"] = "COMPLETE"
+        assert not g.allowed("0.9.2", g.number), "re-running the job alone doesn't build what Apple has"
+        assert g.by_hand() is None and not g.open() and g.statuses["2" * 40][0]["state"] == "success", f"an upload step that ended as {step} and that Apple accepted counts"
+        asked = g.asked
+        assert g.start() is None and g.asked == asked, "and Apple isn't asked again once that is recorded"
+
+        for state in (None, "FAILED", "AWAITING_UPLOAD"):
+            g = failed_upload(step)
+            first = g.number
+            if state:
+                g.uploads["0.9.2"] = state
+            assert g.start() is None and g.open() == ["0.9.2"] and "upload=true" in g.issues[1]["body"], "one Apple doesn't have isn't billed again by itself"
+            assert g.allowed("0.9.2", first) and g.by_hand() == "0.9.2", f"and can be tried again when it is {state}"
+
+    broken = [subprocess.CalledProcessError(1, "node"), subprocess.TimeoutExpired("node", 60), FileNotFoundError("node"), [], {"data": None}, {"data": {}}, {"data": []},
+              {"data": [{}]}, {"data": [None]}, {"data": [{"attributes": None}]}, {"data": [upload("0.9.1", "COMPLETE"), {"attributes": {"cfBundleVersion": "0.9.2", "state": {"state": "FAILED"}, "uploadedDate": 5}}]}, {"data": [upload("0.9.1", "FAILED")]}, {"data": [upload("0.9.2", "COMPLETE"), {"attributes": {"cfBundleVersion": "0.9.1"}}]}]
+    for answer in [*broken, *({"0.9.1": "COMPLETE", "0.9.2": state} for state in ("PROCESSING", "NEW_STATE"))]:
+        g = failed_upload(ended=23 * 60)
+        first, g.uploads = g.number, answer
+        assert g.start() is None and g.by_hand() is None and g.start(again=first) is None and g.open() == ["0.9.2"], f"{answer} isn't taken for uploaded, and nothing is built on it"
+        g.runs[first]["result"] = "failure"
+        assert not g.allowed("0.9.2", first) and g.statuses["2" * 40][0]["state"] == "pending"
+        g.start()
+        assert "upload=true" not in g.issues[1]["body"], "and nobody is told to try again"
+        g.uploads = {"0.9.2": "COMPLETE"}
+        assert g.start() is None and not g.open(), "a clear answer later settles it"
+
+    g = failed_upload(ended=5)
+    first = g.number
+    assert g.by_hand() is None and g.open() == ["0.9.2"], "an upload Apple has just accepted may be missing from its list"
+    g.runs[first]["ended"] = 31
+    assert g.by_hand() == "0.9.2"
+    g.ends_with("failure")
+    g.runs[g.number]["ended"] = 5
+    assert g.by_hand() is None, "and the last attempt is the one that decides, not an older one"
+
+    g = failed_upload(ended=5)
+    first = g.number
+    g.uploads = {"data": [upload("0.9.1", "COMPLETE"), upload("0.9.2", "FAILED", ago=10)]}
+    assert g.start() is None and "upload=true" in g.issues[1]["body"] and g.allowed("0.9.2", first), "one Apple already says failed needs no wait"
+    assert g.by_hand() == "0.9.2"
+    g.ends_with("failure")
+    g.runs[first]["ended"], g.runs[g.number]["ended"] = 40, 5
+    g.uploads["data"][1] = upload("0.9.2", "FAILED", ago=45)
+    assert g.by_hand() is None and "may not show it yet" in g.issues[1]["body"], "but a failure from before the last attempt says nothing of that one"
+
+    for step in ("skipped", "no machine"):
+        g = failed_upload(step, ended=5)
+        g.uploads = broken[0]
+        assert g.by_hand() == "0.9.2" and not g.asked, f"{step}: nothing was sent, so it is tried again without asking"
+        g.runs[g.number]["earlier"].append(("0.9.2", "failure"))
+        g.ends_with(step, result="failure")
+        assert g.by_hand() is None and g.asked, "unless an earlier attempt can have sent it"
+
+    g = failed_upload()
+    g.uploads = broken[0]
+    for n in range(3, 9):
+        g.tag(n)
+        assert g.start() == f"0.9.{n}", "a new version starts though Apple can't be asked"
+        g.ends_with("failure")
+    g.asked = 0
+    assert g.start() is None and g.asked == 1 and "0.9.8: its upload" in g.issues[1]["body"], "one question, however many versions failed"
+    g.uploads = {"0.9.4": "COMPLETE"}
+    g.start()
+    assert g.open() == ["0.9.8"] and g.statuses["4" * 40][0]["state"] == "success", "one Apple has counts while a newer one is missing"
+
     g, waiting = GitHub(), []
     for n in range(2, 6):
         g.tag(n)
@@ -378,12 +525,14 @@ def selftest():
     assert [name(v) for v, _ in versions("a\trefs/tags/v0.9.99\nb\trefs/tags/v0.10.0\nc\trefs/tags/vendor\n")] == ["0.10.0", "0.9.99"]
 
     workflows = Path(__file__).resolve().parent.parent / ".github/workflows"
-    upload = (workflows / "app-store-upload.yml").read_text(encoding="utf-8")
+    workflow_text = (workflows / "app-store-upload.yml").read_text(encoding="utf-8")
     for workflow, file in WORKFLOWS.items():
         assert f"\nname: {workflow}\n" in "\n" + (workflows / file).read_text(encoding="utf-8"), f"{file} must be named {workflow}"
-    ready, package = upload.split("\n  package:\n")
-    for part, text in ((upload, "  workflow_run: { workflows: [CI, Release], types: [completed], branches: [main] }\n"),
-                       (upload, '  schedule: [{ cron: "53 * * * *" }]\n'),
+    ready, package = workflow_text.split("\n  package:\n")
+    keys = "".join(f"          {key}: ${{{{ secrets.{secret} }}}}\n" for key, secret in (
+        ("ASC_KEY_ID", "ASC_API_KEY_ID"), ("ASC_ISSUER_ID", "ASC_API_ISSUER_ID"), ("ASC_KEY_BASE64", "ASC_API_KEY_P8_BASE64")))
+    for part, text in ((workflow_text, "  workflow_run: { workflows: [CI, Release], types: [completed], branches: [main] }\n"),
+                       (workflow_text, '  schedule: [{ cron: "53 * * * *" }]\n'),
                        (ready, "    concurrency: { group: app-store-upload-decision, queue: max }\n"),
                        (ready, "    permissions: { contents: read, actions: read, statuses: write, issues: write }\n"),
                        (package, "    if: needs.ready.outputs.go == 'true'\n    concurrency: { group: app-store-upload, queue: max }\n"),
@@ -391,7 +540,8 @@ def selftest():
                        (package, "      VERSION: ${{ needs.ready.outputs.version }}"),
                        (package, "          ref: ${{ needs.ready.outputs.commit }}\n"),
                        (package, f"      - name: {UPLOADS}\n        if: env.VERSION\n        run: ./scripts/package-app-store.sh --upload\n"),
-                       (package.split("select -s")[0], "        if: env.VERSION\n        env: { GH_TOKEN: \"${{ github.token }}\" }\n"
+                       (ready, f"          UPLOAD: ${{{{ inputs.upload }}}}\n{keys}        run: python3 -I scripts/app-store-upload-due.py\n"),
+                       (package.split("select -s")[0], f"        if: env.VERSION\n        env:\n          GH_TOKEN: ${{{{ github.token }}}}\n{keys}"
                                                        "        run: python3 -I .ci/decision/scripts/app-store-upload-due.py --still-due\n\n")):
         assert text in part, f"app-store-upload.yml needs: {text.strip()}"
     print("app-store-upload-due selftest passed")
