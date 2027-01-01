@@ -211,11 +211,12 @@ final class ExportedDrawingsTests: XCTestCase {
         """)
         let html = try await exportedHTML()
         let text = try await visibleText(html)
-        for word in ["Begin", "Finish", "Reader", "Writer", "Root", "Twig"] { XCTAssertTrue(text.contains(word), "\(word) is missing") }
+        for word in ["Begin", "Finish", "Reader", "Writer", "Mon", "Tue", "Trunk", "Branch", "Root", "Twig"] { XCTAssertTrue(text.contains(word), "\(word) is missing") }
         for source in ["st=>start", "digraph", "xAxis", "- Trunk", "## Twig", "CDEF|"] {
             XCTAssertFalse(text.contains(source), "still source: \(source)")
         }
-        XCTAssertEqual(html.components(separatedBy: "src=\"data:image/png;base64,").count - 1, 2, "a chart is a canvas, so it is kept as a picture")
+        XCTAssertEqual(html.components(separatedBy: "aria-label=\"Chart\"").count - 1, 2)
+        XCTAssertFalse(html.contains("<canvas") || html.contains("<img"), "a canvas comes back empty on some Macs (ourostack/ouro-md#591)")
         XCTAssertTrue(text.contains("first->nowhere\nsecond line"), "a diagram that can't be drawn stays readable")
     }
 

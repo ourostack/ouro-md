@@ -14,21 +14,43 @@
   function hasPicture(item) { return !!item.querySelector("svg") || item.classList.contains("vditor-reset--error"); }
   function pause(milliseconds) { return new Promise(function (resolve) { setTimeout(resolve, milliseconds); }); }
 
-  // Charts are a canvas, which HTML can't carry, and they arrive in motion.
-  async function chartToImage(item) {
-    var canvas = item.querySelector("canvas"), chart = canvas && window.echarts && window.echarts.getInstanceByDom(item);
-    if (!chart) { return; }
+  // ECharts draws on a canvas unless it is told otherwise. HTML can't carry a canvas, and a Mac whose WebKit can't read one
+  // back hands over an empty picture without an error. So charts are drawn as SVG here, like every other diagram. Vditor
+  // loads ECharts itself, and leaves that out when its script is on the page already.
+  var svgCharts;
+  function chartsAsSVG() {
+    svgCharts = svgCharts || new Promise(function (resolve, reject) {
+      var script = document.createElement("script");
+      script.id = "vditorEchartsScript";
+      script.src = CDN + "/dist/js/echarts/echarts.min.js";
+      script.onload = function () {
+        var init = window.echarts.init;
+        window.echarts.init = function (item, theme) { return init(item, theme, { renderer: "svg" }); };
+        resolve();
+      };
+      script.onerror = function () { reject(new Error("no charts")); };
+      document.head.appendChild(script);
+    });
+    return svgCharts;
+  }
+
+  // Charts arrive in motion, and answer the mouse. The file gets one at rest.
+  async function chartAtRest(item) {
+    var chart = window.echarts.getInstanceByDom(item);
+    if (!chart) { throw new Error("no chart"); }
     var still = new Promise(function (resolve) { chart.on("finished", resolve); });
     chart.setOption({ animation: false });
     await Promise.race([still, pause(3000)]);
-    var image = document.createElement("img");
-    image.src = chart.getDataURL({ pixelRatio: 2 });
-    image.width = chart.getWidth();
-    image.height = chart.getHeight();
-    image.alt = "Chart";
+    var drawing = chart.renderToSVGString({ cssAnimation: false, cssEmphasis: false });
     chart.dispose();
-    item.replaceChildren(image);
-    await image.decode().catch(function () {});
+    item.innerHTML = drawing;
+    var svg = item.querySelector("svg");
+    svg.setAttribute("role", "figure");
+    svg.setAttribute("aria-label", "Chart");
+    // A picture from elsewhere would need its server whenever the file is read.
+    if (Array.from(svg.querySelectorAll("image")).some(function (image) {
+      return !/^data:image\//.test(image.getAttribute("href") || image.getAttribute("xlink:href") || "");
+    })) { throw new Error("needs a server"); }
   }
 
   // The picture itself, not a link to the server that drew it: the file may be read offline, or years from now.
@@ -83,8 +105,8 @@
       done: function (item) { return !!item.querySelector("object") || item.classList.contains("vditor-reset--error"); },
       finish: plantumlToImage
     },
-    echarts: { draw: function (host, theme) { Vditor.chartRender(host, CDN, theme); }, done: processed, finish: chartToImage, height: "420px" },
-    mindmap: { draw: function (host, theme) { Vditor.mindmapRender(host, CDN, theme); }, done: processed, finish: chartToImage, height: "420px" },
+    echarts: { draw: async function (host, theme) { await chartsAsSVG(); Vditor.chartRender(host, CDN, theme); }, done: processed, finish: chartAtRest, height: "420px" },
+    mindmap: { draw: async function (host, theme) { await chartsAsSVG(); Vditor.mindmapRender(host, CDN, theme); }, done: processed, finish: chartAtRest, height: "420px" },
     flowchart: { alone: true, draw: function (host) { Vditor.flowchartRender(host, CDN); }, done: processed },
     abc: { alone: true, draw: function (host) { Vditor.abcRender(host, CDN); }, done: processed },
     smiles: { alone: true, draw: function (host, theme) { Vditor.SMILESRender(host, CDN, theme); }, done: processed },
@@ -180,7 +202,7 @@
     var failed = false, fail = function () { failed = true; };
     window.addEventListener("unhandledrejection", fail);
     try {
-      rules.draw(host, theme);
+      await rules.draw(host, theme);
       var waiting = jobs, moved = performance.now();
       while (waiting.length && !(rules.alone && failed) && performance.now() - moved < PATIENCE) {
         await pause(15);
