@@ -3818,6 +3818,7 @@
     clean.setData("text/plain", spaced ? dt.getData("text/plain").replace(/\u00a0/g, " ") : dt.getData("text/plain"));
     var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
     paste.ouroCleaned = true;
+    paste.ouroBelowTable = e.ouroBelowTable;
     e.target.dispatchEvent(paste);
   }
 
@@ -3885,6 +3886,7 @@
     var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
     var line = node && node.closest(source ? ".vditor-sv" : "p,h1,h2,h3,h4,h5,h6,li,td,th");
     // The editor itself is a <pre>, so only a code block inside the line counts, such as one in a list.
+    if (line && /^T[DH]$/.test(line.tagName) && !line.contains(range.endContainer) && codeBelowTable(e, dt)) { return; }
     if (!line || !line.contains(range.endContainer) || (!source && line.contains(node.closest("pre")))) { return; }
     var code = codeAt(range), inCode = !source && !!code && line.contains(code);
     if (inCode || /^ +$/.test(text)) {
@@ -3918,6 +3920,7 @@
         (/ [\r\n]*$/.test(text) && (inside === line || words(true)) ? " " : ""));
       return;
     }
+    if (/^(TD|TH)$/.test(line.tagName) && codeBelowTable(e, dt)) { return; }
     // Several blocks go below the line, where only the space behind them counts.
     if (!source && !isOneParagraph(text, html)) {
       var behind = /([ \u00a0]+)[\r\n]*$/.exec(text);
@@ -3958,6 +3961,42 @@
         plainSpaces = 1;
       }, 0);
     }
+  }
+
+  // Vditor writes copied code into the table cell itself, with what follows in the cell joined to its closing fence, so
+  // the rest of the row leaves the table. As Markdown text it's a block, which Vditor puts below the table. One line
+  // that isn't a <pre> stays in the cell, as inline code.
+  function codeBelowTable(e, dt) {
+    var text = dt.getData("text/plain"), code = text.replace(/\r\n?/g, "\n");
+    if (state.mode === "sv" || !state.editable || !/\S/.test(text)) { return false; }
+    var html = dt.getData("text/html"), pres = new DOMParser().parseFromString(html, "text/html").querySelectorAll("pre").length;
+    if (!copiedAsCode(html) || (!/\n/.test(code) && pres !== 1)) { return false; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var fence = "`".repeat((code.match(/`+/g) || []).reduce(function (most, run) { return Math.max(most, run.length + 1); }, 3));
+    var clean = new DataTransfer();
+    clean.setData("text/plain", fence + "\n" + code.replace(/\n+$/, "") + "\n" + fence);
+    var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
+    paste.ouroBelowTable = true;
+    vditor.vditor.ir.element.dispatchEvent(paste);
+    return true;
+  }
+
+  // Vditor writes what lands on inline code into it, line ends too, which would split a table's row. Pasted in the
+  // editor instead, it stays whole.
+  function linesOffCellCode(e, dt) {
+    var text = dt.getData("text/plain"), html = dt.getData("text/html");
+    var at = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+    if (state.mode === "sv" || !state.editable || !html || !/[\r\n]/.test(text) || !at || !at.closest("td code,th code")) { return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var clean = new DataTransfer();
+    clean.setData("text/html", html);
+    clean.setData("text/plain", text);
+    var paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clean });
+    // Typed into inline code, blocks of code would become one line.
+    paste.ouroBelowTable = !!new DOMParser().parseFromString(html, "text/html").querySelector("pre");
+    vditor.vditor.ir.element.dispatchEvent(paste);
   }
 
   var plainSpaces = 0;
@@ -4153,7 +4192,8 @@
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteRule(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
-        if (!e.defaultPrevented) { pasteTyped(e, dt); }
+        if (!e.defaultPrevented && !e.ouroBelowTable) { pasteTyped(e, dt); }
+        if (!e.defaultPrevented) { linesOffCellCode(e, dt); }
         if (!e.defaultPrevented && state.mode !== "sv") { makeRoom(dt); keepAfterList(dt); countPaste(); }
       }
       return;
