@@ -20,6 +20,9 @@ concurrency:
   group: ci-${{ github.event_name == 'merge_group' && 'merge-queue' || github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Saving a file never decides a required check: each upload in those jobs has `continue-on-error`, because GitHub's
+# artifact service sometimes times out after everything passed, and in the merge queue that would fail a whole build. Without the
+# harness, the rendered text audit still fails by itself.
 jobs:
   # A pull request that changes only documents, agent notes and the like runs its checks here on Linux and holds no Mac. The
   # full set runs for everything else, on every push to main, and whenever this job fails. The merge queue's builds ask too.
@@ -164,6 +167,7 @@ jobs:
       - name: Upload the Add to Markdown Document pictures
         if: always() && env.MAC == 'true'
         uses: actions/upload-artifact@v6
+        continue-on-error: true
         with:
           name: action-shots
           path: .build/action-shots/
@@ -174,6 +178,7 @@ jobs:
       - name: Upload Swift test timings
         if: always() && env.MAC == 'true'
         uses: actions/upload-artifact@v6
+        continue-on-error: true
         with:
           name: swift-test-timings
           path: |
@@ -218,6 +223,7 @@ jobs:
           node -e "const s = require('./xray/actions/report.json').summary; if (!s) process.exit(1); if (s.mustHolding !== s.must) { console.error('Action claims: ' + s.mustHolding + ' of ' + s.must + ' must claims hold'); process.exit(1); }"
       - if: always()
         uses: actions/upload-artifact@v6
+        continue-on-error: true
         with:
           name: actions-xray
           path: xray/actions/report.json
@@ -256,6 +262,7 @@ jobs:
         run: python3 -I scripts/check-xray.py .build/xray/report.json
       - if: always()
         uses: actions/upload-artifact@v6
+        continue-on-error: true
         with:
           name: ax-xray
           path: .build/xray
@@ -290,6 +297,7 @@ jobs:
           bin="$(swift build --show-bin-path)"
           tar -czf "$RUNNER_TEMP/ouro-md-harness.tgz" -C "$bin" ouro-md $(cd "$bin" && ls -d *.bundle)
       - uses: actions/upload-artifact@v6
+        continue-on-error: true
         with:
           name: ouro-md-harness
           path: ${{ runner.temp }}/ouro-md-harness.tgz
@@ -350,6 +358,7 @@ jobs:
       - name: Upload coverage test timings
         if: always()
         uses: actions/upload-artifact@v6
+        continue-on-error: true
         with:
           name: coverage-test-timings
           path: |
