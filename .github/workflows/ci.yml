@@ -86,6 +86,10 @@ jobs:
   # A skipped check would count as passed, so it doesn't depend on needs-mac passing.
   swift-test:
     name: Swift tests
+    # To read how Script checks ended.
+    permissions:
+      actions: read
+      contents: read
     needs: needs-mac
     if: ${{ !cancelled() && !fromJSON(needs.needs-mac.outputs.passed || '{}')['Swift tests'] }}
     env:
@@ -109,36 +113,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # A commit on main that a newer release already contains passes; pull requests are unaffected.
         run: ./scripts/release-policy.sh freshness --allow-overtaken
-      - name: Verify release policy PR base handling
-        run: ./scripts/release-policy.sh selftest-pr-base
-      - name: Verify a change that merges during a release gets the next version
-        run: ./scripts/release-policy.sh selftest-needs-version
-      - name: Verify release API fallback
-        run: ./scripts/release-policy.sh selftest-release-api-fallback
-      - name: Verify release package shell guard
-        run: ./scripts/release-policy.sh selftest-package-guards
-      - name: Verify what a newer shell stops and what it doesn't
-        run: ./scripts/release-policy.sh selftest-shell-dependency
-      - name: Verify shell dependency watch automation
-        run: ./scripts/release-policy.sh selftest-shell-dependency-watch
-      - name: Verify live update runner policy
-        run: ./scripts/release-policy.sh selftest-live-update-runner
-      - name: Verify App Store resubmission freshness exception
-        run: ./scripts/release-policy.sh selftest-app-store-resubmission
-      - name: Verify release policy path classification
-        run: ./scripts/release-policy.sh selftest-paths
-      - name: Verify no pull request job uses the billed xcode-27 runner
-        run: |
-          python3 -I scripts/check-ci-runners.py --selftest
-          python3 -I scripts/check-ci-runners.py
-      - name: Verify how the merge queue finds the change that broke it
-        run: python3 -I scripts/merge-queue.py --selftest
-      - name: Verify when a version is uploaded to the App Store
-        run: python3 -I scripts/app-store-upload-due.py --selftest
-      - name: Verify version bump guard
-        run: ./scripts/bump-version.sh --selftest
-      - name: Verify that a failed package fetch is tried again
-        run: ./scripts/fetch-packages.sh --selftest
       - name: Verify the per-test time budget and its stall retry
         run: ./scripts/swift-test-budget.sh --selftest
       - name: Scan source policy
@@ -147,22 +121,18 @@ jobs:
         # A pull request brings the current shell; what the shell merged since then doesn't turn main or the merge queue red.
         run: ./scripts/check-shell-dependency.sh ${{ github.event_name != 'pull_request' && '--allow-newer' || '' }}
       # After the pin check above: resolving would add a pin that is missing.
+      # Its own check, that a failed fetch is tried again, mostly waits, so it runs beside the real one.
       - name: Fetch the Swift packages
-        run: ./scripts/fetch-packages.sh
-      - name: Checkout Apple distribution kit
-        uses: actions/checkout@v5
-        with:
-          repository: ourostack/apple-distribution-kit
-          path: .ci/apple-distribution-kit
-      - name: Build Apple distribution kit
-        working-directory: .ci/apple-distribution-kit
         run: |
-          npm ci
-          npm run build
-      - name: Verify Apple distribution kit contract
-        run: ./scripts/check-apple-distribution-kit.sh
-      - name: Verify app control deck
-        run: ./scripts/check-app-control-deck.py
+          ./scripts/fetch-packages.sh --selftest > "$RUNNER_TEMP/fetch-selftest" 2>&1 &
+          selftest=$!
+          ./scripts/fetch-packages.sh
+          if ! wait "$selftest"; then
+            cat "$RUNNER_TEMP/fetch-selftest"
+            echo "::error title=Package fetch check failed::scripts/fetch-packages.sh --selftest failed. The fetch itself worked."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/fetch-selftest"
       - name: Verify shared shell boundary selftest
         run: ./scripts/check-shell-boundary.sh --selftest
       - name: Verify shared shell boundary
@@ -192,6 +162,10 @@ jobs:
           OURO_ACTION_SHOTS: "1"
           OURO_ACTION_SHOTS_OUTPUT: .build/action-shots
         run: swift test --skip-build --filter DocumentIntentsTests/testAddToDocumentPromptShots
+      - name: Did Script checks pass?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/check-script-checks.sh
       - name: Upload the Add to Markdown Document pictures
         if: always() && env.MAC == 'true'
         uses: actions/upload-artifact@v6
@@ -210,6 +184,61 @@ jobs:
             .build/ouro-swift-test.log
             .build/ouro-test-timings.tsv
             .build/ouro-typing-share/
+
+  # The checks of our scripts and of the App Store plan that need no Mac. `main` requires only `Swift tests`, whose last check is
+  # that this passed (scripts/check-script-checks.sh), so it still decides about every merge.
+  script-checks:
+    name: Script checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Verify release policy PR base handling
+        run: ./scripts/release-policy.sh selftest-pr-base
+      - name: Verify a change that merges during a release gets the next version
+        run: ./scripts/release-policy.sh selftest-needs-version
+      - name: Verify release API fallback
+        run: ./scripts/release-policy.sh selftest-release-api-fallback
+      - name: Verify release package shell guard
+        run: ./scripts/release-policy.sh selftest-package-guards
+      - name: Verify what a newer shell stops and what it doesn't
+        run: ./scripts/release-policy.sh selftest-shell-dependency
+      - name: Verify shell dependency watch automation
+        run: ./scripts/release-policy.sh selftest-shell-dependency-watch
+      - name: Verify live update runner policy
+        run: ./scripts/release-policy.sh selftest-live-update-runner
+      - name: Verify App Store resubmission freshness exception
+        run: ./scripts/release-policy.sh selftest-app-store-resubmission
+      - name: Verify release policy path classification
+        run: ./scripts/release-policy.sh selftest-paths
+      - name: Verify no pull request job uses the billed xcode-27 runner
+        run: |
+          python3 -I scripts/check-ci-runners.py --selftest
+          python3 -I scripts/check-ci-runners.py
+      - name: Verify how the merge queue finds the change that broke it
+        run: python3 -I scripts/merge-queue.py --selftest
+      - name: Verify when a version is uploaded to the App Store
+        run: python3 -I scripts/app-store-upload-due.py --selftest
+      - name: Verify that Swift tests fails when this job does
+        run: ./scripts/check-script-checks.sh --selftest
+      - name: Verify version bump guard
+        run: ./scripts/bump-version.sh --selftest
+      - name: Checkout Apple distribution kit
+        uses: actions/checkout@v5
+        with:
+          repository: ourostack/apple-distribution-kit
+          path: .ci/apple-distribution-kit
+      - name: Build Apple distribution kit
+        working-directory: .ci/apple-distribution-kit
+        run: |
+          npm ci
+          npm run build
+      - name: Verify Apple distribution kit contract
+        run: ./scripts/check-apple-distribution-kit.sh
+      - name: Verify app control deck
+        run: ./scripts/check-app-control-deck.py
 
   app-bundle:
     name: App bundle

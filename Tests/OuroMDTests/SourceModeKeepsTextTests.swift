@@ -83,9 +83,10 @@ final class SourceModeKeepsTextTests: XCTestCase {
             (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
         }
         host.layoutSubtreeIfNeeded()
-        for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
         let web = try XCTUnwrap(editor(in: host))
+        // Before the page loads: WebKit slows a hidden page, its loading included.
         web.configuration.preferences.inactiveSchedulingPolicy = .none
+        for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
         return web
     }
 
