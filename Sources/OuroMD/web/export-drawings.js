@@ -26,6 +26,13 @@
       script.onload = function () {
         var init = window.echarts.init;
         window.echarts.init = function (item, theme) { return init(item, theme, { renderer: "svg" }); };
+        // Whole and at rest from the first stroke: a big chart is otherwise drawn in parts, and some never reach the SVG.
+        window.echarts.registerPreprocessor(function (option) {
+          option.animation = false;
+          [].concat(option.series || []).forEach(function (series) {
+            if (series) { series.animation = false; series.progressive = 0; }
+          });
+        });
         resolve();
       };
       script.onerror = function () { reject(new Error("no charts")); };
@@ -34,22 +41,21 @@
     return svgCharts;
   }
 
-  // Charts arrive in motion, and answer the mouse. The file gets one at rest.
-  async function chartAtRest(item) {
-    var chart = window.echarts.getInstanceByDom(item);
-    if (!chart) { throw new Error("no chart"); }
-    var still = new Promise(function (resolve) { chart.on("finished", resolve); });
-    chart.setOption({ animation: false });
-    await Promise.race([still, pause(3000)]);
-    var drawing = chart.renderToSVGString({ cssAnimation: false, cssEmphasis: false });
+  // The elements themselves: ECharts' own text form of a chart doesn't escape quotes, and adds movement and hovering.
+  function chartToDrawing(item) {
+    var chart = window.echarts.getInstanceByDom(item), svg = item.querySelector("svg");
+    if (!chart || !svg) { throw new Error("no chart"); }
+    svg = svg.cloneNode(true);
     chart.dispose();
-    item.innerHTML = drawing;
-    var svg = item.querySelector("svg");
+    svg.removeAttribute("style");
     svg.setAttribute("role", "figure");
     svg.setAttribute("aria-label", "Chart");
-    // A picture from elsewhere would need its server whenever the file is read.
-    if (Array.from(svg.querySelectorAll("image")).some(function (image) {
-      return !/^data:image\//.test(image.getAttribute("href") || image.getAttribute("xlink:href") || "");
+    item.replaceChildren(svg);
+    // Anything from elsewhere would need its server whenever the file is read.
+    if (Array.from(svg.querySelectorAll("*")).some(function (node) {
+      return Array.from(node.attributes).some(function (attribute) {
+        return attribute.localName === "href" ? !/^(#|data:image\/)/.test(attribute.value) : /url\(\s*["']?(?!["'#\s])/i.test(attribute.value);
+      });
     })) { throw new Error("needs a server"); }
   }
 
@@ -105,8 +111,8 @@
       done: function (item) { return !!item.querySelector("object") || item.classList.contains("vditor-reset--error"); },
       finish: plantumlToImage
     },
-    echarts: { draw: async function (host, theme) { await chartsAsSVG(); Vditor.chartRender(host, CDN, theme); }, done: processed, finish: chartAtRest, height: "420px" },
-    mindmap: { draw: async function (host, theme) { await chartsAsSVG(); Vditor.mindmapRender(host, CDN, theme); }, done: processed, finish: chartAtRest, height: "420px" },
+    echarts: { draw: async function (host, theme) { await chartsAsSVG(); Vditor.chartRender(host, CDN, theme); }, done: processed, finish: chartToDrawing, height: "420px" },
+    mindmap: { draw: async function (host, theme) { await chartsAsSVG(); Vditor.mindmapRender(host, CDN, theme); }, done: processed, finish: chartToDrawing, height: "420px" },
     flowchart: { alone: true, draw: function (host) { Vditor.flowchartRender(host, CDN); }, done: processed },
     abc: { alone: true, draw: function (host) { Vditor.abcRender(host, CDN); }, done: processed },
     smiles: { alone: true, draw: function (host, theme) { Vditor.SMILESRender(host, CDN, theme); }, done: processed },
