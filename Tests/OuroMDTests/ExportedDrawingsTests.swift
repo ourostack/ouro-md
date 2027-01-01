@@ -220,6 +220,36 @@ final class ExportedDrawingsTests: XCTestCase {
         XCTAssertTrue(text.contains("first->nowhere\nsecond line"), "a diagram that can't be drawn stays readable")
     }
 
+    func testAChartIsWholeAndAtRest() async throws {
+        func points(_ count: Int) -> String { (0..<count).map { "[\($0),\($0 % 97)]" }.joined(separator: ",") }
+        func chart(_ series: String, _ more: String = "") -> String {
+            "```echarts\n{\"xAxis\": {}, \"yAxis\": {}, \(more)\"series\": [{\(series)}]}\n```\n\n"
+        }
+        try await open(
+            chart("\"type\": \"scatter\", \"large\": true, \"data\": [\(points(10_000))]")
+            + chart("\"type\": \"scatter\", \"data\": [\(points(4_000))]")
+            + chart("\"type\": \"effectScatter\", \"data\": [[1, 2], [3, 4]]", #""title": {"text": "Quoted", "textStyle": {"fontFamily": "\"Times New Roman\", serif"}}, "#)
+            + chart("\"type\": \"bar\", \"itemStyle\": {\"color\": \"url(https://example.invalid/a.svg)\"}, \"data\": [[1, 2]]")
+        )
+        let html = try await exportedHTML()
+        let found = try await web.callAsyncJavaScript("""
+        const page = new DOMParser().parseFromString(html, "text/html");
+        const charts = [...page.querySelectorAll("svg[aria-label=Chart]")];
+        const strokes = chart => [...chart.querySelectorAll("path")].reduce((sum, path) => sum + (path.getAttribute("d").match(/M/g) || []).length, 0);
+        return {
+          charts: charts.length, large: strokes(charts[0]), many: strokes(charts[1]),
+          moving: /@keyframes|:hover|<animate/.test(charts.map(chart => chart.outerHTML).join("")),
+          font: [...charts[2].querySelectorAll("text")].find(text => text.textContent === "Quoted").style.fontFamily
+        };
+        """, arguments: ["html": html], contentWorld: .page) as? [String: Any]
+        XCTAssertEqual(found?["charts"] as? Int, 3, "a chart that needs a server stays text")
+        XCTAssertTrue(html.contains("example.invalid"), "and that text is readable")
+        XCTAssertGreaterThanOrEqual(found?["large"] as? Int ?? 0, 10_000, "every point")
+        XCTAssertGreaterThanOrEqual(found?["many"] as? Int ?? 0, 4_000, "every point")
+        XCTAssertEqual(found?["moving"] as? Bool, false)
+        XCTAssertTrue((found?["font"] as? String ?? "").contains("Times New Roman"), "\(found ?? [:])")
+    }
+
     func testAWideFormulaIsAllOnThePageWhereverItStands() async throws {
         let terms = (1...40).map { "a_{\($0)}" }.joined(separator: " + ")
         try await open("""
