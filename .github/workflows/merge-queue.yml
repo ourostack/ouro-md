@@ -1,0 +1,44 @@
+name: Merge queue
+
+# When a build in the merge queue fails, this finds the pull request that broke it and takes that one out, so the rest can
+# land. It may run CI on main first, to be sure main isn't what's broken. Most of the time it finds nothing to do.
+# How it decides: scripts/merge-queue.py.
+# It always runs main's copy, never one from a pull request, because its token can change the queue.
+on:
+  workflow_run: { workflows: [CI], types: [requested, completed] }
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  look:
+    name: Look at the merge queue
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'workflow_dispatch' || startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/'))
+    # On the job, so a run that has nothing to do with the queue can't take the place of one that does.
+    concurrency:
+      group: merge-queue-look
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # Only to put a pull request back: GitHub starts no CI for what github.token queues.
+      - name: Sign in as the Ouro Current app
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.OURO_CURRENT_APP_ID }}
+          private-key: ${{ secrets.OURO_CURRENT_PRIVATE_KEY }}
+      - run: python3 -I scripts/merge-queue.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_TOKEN: ${{ steps.app-token.outputs.token }}
