@@ -656,33 +656,32 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             try await waitForMode("sv")
             model.bridge?.setMarkdown(document)
             try await Task.sleep(for: .milliseconds(400))
-            let before = try await web.callAsyncJavaScript("""
+            let before = try await web.callAsyncJavaScript(letterAt + """
             const side = window.__ouroEditor.vditor.sv.element, walk = document.createTreeWalker(side, NodeFilter.SHOW_TEXT), spots = [];
             let text = '', at = -1;
             while (walk.nextNode()) { spots.push([walk.currentNode, text.length]); text += walk.currentNode.data; }
             for (let i = 0; i <= nth; i++) { at = text.indexOf(words, at + 1); }
-            const [node, start] = spots.find(([node, start]) => at >= start && at < start + node.length), letter = document.createRange();
+            const [node, start] = spots.find(([node, start]) => at >= start && at < start + node.length);
             side.focus({ preventScroll: true });
             getSelection().collapse(node, at - start);
-            letter.setStart(node, at - start);
-            letter.setEnd(node, at - start + 1);
-            side.scrollTop += letter.getBoundingClientRect().top - 300;
-            return letter.getBoundingClientRect().top;
+            side.scrollTop += letterAt(node, at - start + 1) - 300;
+            return letterAt(node, at - start + 1);
             """, arguments: ["words": words, "nth": nth], contentWorld: .page) as? Double
             model.setMode("ir")
             try await waitForMode("ir")
-            try await Task.sleep(for: .milliseconds(1300))
-            let after = try await web.callAsyncJavaScript("""
+            let start = try XCTUnwrap(before)
+            // Until after Vditor has split the text and the app has stopped putting the line back.
+            let seen = try await tops(for: 2500, "return letterAt(getSelection().focusNode, getSelection().focusOffset + 1);")
+            for top in seen { XCTAssertEqual(top, start, accuracy: 15, "the line's height in the window: \(words)") }
+            XCTAssertEqual(seen[0], seen[1], accuracy: 5, "the line moved after the switch: \(words)")
+            let after = try await web.callAsyncJavaScript(letterAt + """
             document.execCommand('insertText', false, 'X');
-            const typed = getSelection().focusNode, letter = document.createRange(), at = getSelection().focusOffset;
-            letter.setStart(typed, at - 1);
-            letter.setEnd(typed, at);
-            const lines = window.__ouroEditor.getValue().split('\\n');
-            return [letter.getBoundingClientRect().top, lines.findIndex((line) => line.includes('X' + words))];
+            const typed = getSelection(), lines = window.__ouroEditor.getValue().split('\\n');
+            return [letterAt(typed.focusNode, typed.focusOffset + 1), lines.findIndex((line) => line.includes('X' + words))];
             """, arguments: ["words": words], contentWorld: .page) as? [Double]
             let found = try XCTUnwrap(after)
             XCTAssertEqual(found[1], expected, "the line the cursor is in: \(words)")
-            if words == "third" { XCTAssertEqual(found[0], try XCTUnwrap(before), accuracy: 15, "the line's height in the window") }
+            XCTAssertEqual(found[0], start, accuracy: 15, "the line's height once typed in: \(words)")
         }
     }
 
@@ -754,9 +753,10 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
         """, contentWorld: .page) as? Double
         model.setMode("ir")
         try await waitForMode("ir")
-        try await Task.sleep(for: .milliseconds(1300))
-        let after = try await web.callAsyncJavaScript(top + "return letters(side, 'row61 ').getBoundingClientRect().top;", contentWorld: .page) as? Double
-        XCTAssertEqual(try XCTUnwrap(after), try XCTUnwrap(before), accuracy: 25, "the line's height in the window")
+        let start = try XCTUnwrap(before)
+        for now in try await tops(for: 2500, top + "return letters(side, 'row61 ').getBoundingClientRect().top;") {
+            XCTAssertEqual(now, start, accuracy: 25, "the line's height in the window")
+        }
     }
 
     private func waitForMode(_ mode: String) async throws {
@@ -766,6 +766,32 @@ final class SourceModeTypingSideScrollsTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTFail("the \(mode) view never came")
+    }
+
+    /// How far down the window a letter is. Vditor splits the text at the cursor, so it can be in the next piece.
+    /// Ask for a line's second letter: WebKit on a Mac counts the end of the line above as part of the first one.
+    private let letterAt = """
+    const letterAt = (node, offset) => {
+      while (offset >= node.length && node.nextSibling) { offset -= node.length; node = node.nextSibling; }
+      const letter = document.createRange();
+      letter.setStart(node, offset);
+      letter.setEnd(node, offset + 1);
+      return letter.getBoundingClientRect().top;
+    };
+
+    """
+
+    /// The highest and lowest that `read` returned, a frame apart, so a line that jumps and comes back is seen too.
+    private func tops(for milliseconds: Int, _ read: String) async throws -> [Double] {
+        let all = try await web.callAsyncJavaScript(letterAt + """
+        const read = () => { \(read) }, tops = [], until = performance.now() + \(milliseconds);
+        while (performance.now() < until) {
+          tops.push(read());
+          await new Promise((done) => setTimeout(done, 16));
+        }
+        return [Math.min(...tops), Math.max(...tops)];
+        """, contentWorld: .page) as? [Double]
+        return try XCTUnwrap(all)
     }
 
     /// ourostack/ouro-md#387: once anything was edited, Vditor's own Backspace still joined the paragraph to the one above.
