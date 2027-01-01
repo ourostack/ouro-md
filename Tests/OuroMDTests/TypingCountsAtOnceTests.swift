@@ -106,6 +106,73 @@ final class TypingCountsAtOnceTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("Last."))
     }
 
+    /// Vditor's report of the words can come after the save has read them and before the page hears it is done.
+    func testAReportDuringASaveDoesNotLeaveTheDocumentEdited() async throws {
+        try await holdBackTheEndOfTheSave()
+        try await report()
+        try await wait("the late report") { self.model.isDirty }
+        _ = try await web.evaluateJavaScript("window.endSave(); 1")
+        try await wait("the edited mark to go") { !self.model.isDirty }
+    }
+
+    /// The page can be read again, for Siri or a web page, before it hears that the save is done.
+    func testReplacingWordsDuringASaveIsStillAnEdit() async throws {
+        try await holdBackTheEndOfTheSave(reportFirst: true)
+        _ = try await web.evaluateJavaScript("window.ouro.replaceAll('New', 'Other', {}); window.ouro.getValue(); window.endSave(); 1")
+        try await wait("the replaced words to count as an edit") { self.model.isDirty }
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("Other words."))
+
+        model.save()
+        try await wait("the second save") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("Other words.") == true }
+        _ = try await web.evaluateJavaScript("window.endSave(); 1")
+        try await wait("the edited mark to go") { !self.model.isDirty }
+    }
+
+    func testWordsTypedAndReportedDuringASaveAreSavedByThemselves() async throws {
+        try await holdBackTheEndOfTheSave(reportFirst: true)
+        try await type(" More.")
+        try await report()
+        model.autoSaveEnabled = true
+        _ = try await web.evaluateJavaScript("window.endSave(); 1")
+        try await wait("autosave") { (try? String(contentsOf: self.file, encoding: .utf8))?.contains("More.") == true }
+    }
+
+    func testReplacingWordsRightAfterSaveAsCopiesTheFileIsStillAnEdit() async throws {
+        let copy = file.deletingPathExtension().appendingPathExtension("copy.md")
+        defer { try? FileManager.default.removeItem(at: copy) }
+        try await holdReportsAndSaves()
+        model.performSaveAs(to: copy) { XCTAssertTrue($0) }
+        _ = try await web.evaluateJavaScript("""
+        window.ouro.replaceAll('first', 'other', {}); window.ouro.getValue(); window.endSave && window.endSave(); 1
+        """)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "The first line.\n")
+        XCTAssertTrue(model.isDirty, "the replaced words are not in the copy")
+    }
+
+    /// Vditor's report comes only from `report`, and the page hears that a save is done only from `endSave`.
+    private func holdReportsAndSaves() async throws {
+        _ = try await web.evaluateJavaScript("""
+        window.__ouroEditor.vditor.options.undoDelay = 600000;
+        const saved = window.ouro.markSaved;
+        window.ouro.markSaved = text => { window.endSave = () => saved(text); };
+        1
+        """)
+    }
+
+    private func report() async throws {
+        _ = try await web.evaluateJavaScript("window.__ouroEditor.vditor.options.input(window.__ouroEditor.getValue()); 1")
+    }
+
+    private func holdBackTheEndOfTheSave(reportFirst: Bool = false) async throws {
+        try await holdReportsAndSaves()
+        try await type(" New words.")
+        if reportFirst { try await report() }
+        model.save()
+        try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("New words."))
+    }
+
     func testTypingWhileASaveIsWritingIsStillAnEdit() async throws {
         try await type(" New words.")
         model.save()

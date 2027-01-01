@@ -387,7 +387,9 @@ struct EditorWebView: NSViewRepresentable {
             eval("window.ouro && window.ouro.setDocBase(\(Coordinator.jsString(directory ?? "")))")
         }
 
-        func markSaved() { eval("window.ouro && window.ouro.markSaved()") }
+        func markSaved(_ markdown: String) {
+            eval("window.ouro && window.ouro.markSaved(\(Coordinator.jsString(markdown)))")
+        }
         func undo() { eval("window.ouro && window.ouro.undo()") }
         func redo() { eval("window.ouro && window.ouro.redo()") }
 

@@ -14,21 +14,87 @@
   function hasPicture(item) { return !!item.querySelector("svg") || item.classList.contains("vditor-reset--error"); }
   function pause(milliseconds) { return new Promise(function (resolve) { setTimeout(resolve, milliseconds); }); }
 
-  // Charts are a canvas, which HTML can't carry, and they arrive in motion.
-  async function chartToImage(item) {
-    var canvas = item.querySelector("canvas"), chart = canvas && window.echarts && window.echarts.getInstanceByDom(item);
-    if (!chart) { return; }
-    var still = new Promise(function (resolve) { chart.on("finished", resolve); });
-    chart.setOption({ animation: false });
-    await Promise.race([still, pause(3000)]);
-    var image = document.createElement("img");
-    image.src = chart.getDataURL({ pixelRatio: 2 });
-    image.width = chart.getWidth();
-    image.height = chart.getHeight();
-    image.alt = "Chart";
+  // Makes a chart draw whole and at rest in one go. Otherwise ECharts draws a big one in parts, of which some never reach the
+  // SVG, and a moving one is caught at its start. A preprocessor of ECharts' own would miss a `media` entry with no query.
+  function atOnce(node, holder) {
+    if (!node || typeof node !== "object") { return; }
+    if (Array.isArray(node)) { node.forEach(function (part) { atOnce(part, holder); }); return; }
+    if (node.animation) { node.animation = false; }
+    [].concat(node.keyframeAnimation || []).forEach(function (motion) {
+      var last = (motion.keyframes || []).reduce(function (a, b) { return b.percent >= a.percent ? b : a; }, { percent: 0 });
+      Object.keys(last).forEach(function (key) {
+        if (key === "percent" || key === "easing") { return; }
+        node[key] = last[key] && typeof last[key] === "object" ? Object.assign({}, node[key], last[key]) : last[key];
+      });
+    });
+    delete node.keyframeAnimation;
+    // SVG doesn't measure a picture as a canvas does: one without both sizes goes missing or lands elsewhere.
+    if (typeof node.image === "string" && ![node, holder || {}].some(function (sized) { return sized.width > 0 && sized.height > 0; })) {
+      throw new Error("a picture of unknown size");
+    }
+    [].concat(node.series || []).forEach(function (series) {
+      if (!series || typeof series !== "object") { return; }
+      series.animation = false;
+      series.progressive = 0;
+      if (series.type === "graph") { series.force = Object.assign({}, series.force, { layoutAnimation: false }); }
+      var renderItem = series.renderItem;
+      if (typeof renderItem === "function") {
+        series.renderItem = function () {
+          var drawn = renderItem.apply(this, arguments);
+          atOnce(drawn);
+          return drawn;
+        };
+      }
+    });
+    Object.keys(node).forEach(function (key) { atOnce(node[key], node); });
+  }
+
+  // True for what would need its server whenever the file is read.
+  function isElsewhere(attribute) {
+    var value = attribute.value;
+    if (attribute.localName === "href") { return !/^(#|data:image\/)/.test(value); }
+    return /(image-set|src)\(/i.test(value) || (value.match(/url\(\s*["']?\s*[^"')\s]/gi) || []).some(function (start) { return !/#$/.test(start); });
+  }
+
+  // ECharts draws on a canvas unless it is told otherwise. HTML can't carry a canvas, and a Mac whose WebKit can't read one
+  // back hands over an empty picture without an error. So charts are drawn as SVG here, like every other diagram. Vditor
+  // loads ECharts itself, and leaves that out when its script is on the page already.
+  var svgCharts;
+  function chartsAsSVG() {
+    svgCharts = svgCharts || new Promise(function (resolve, reject) {
+      var script = document.createElement("script");
+      script.id = "vditorEchartsScript";
+      script.src = CDN + "/dist/js/echarts/echarts.min.js";
+      script.onload = function () {
+        var init = window.echarts.init;
+        window.echarts.init = function (item, theme) {
+          var chart = init(item, theme, { renderer: "svg" }), setOption = chart.setOption;
+          chart.setOption = function (option) {
+            atOnce(option);
+            option.animation = false;
+            return setOption.apply(chart, arguments);
+          };
+          return chart;
+        };
+        resolve();
+      };
+      script.onerror = function () { reject(new Error("no charts")); };
+      document.head.appendChild(script);
+    });
+    return svgCharts;
+  }
+
+  // The elements themselves: ECharts' own text form of a chart doesn't escape quotes, and adds movement and hovering.
+  function chartToDrawing(item) {
+    var chart = window.echarts.getInstanceByDom(item), svg = item.querySelector("svg");
+    if (!chart || !svg) { throw new Error("no chart"); }
+    svg = svg.cloneNode(true);
     chart.dispose();
-    item.replaceChildren(image);
-    await image.decode().catch(function () {});
+    svg.removeAttribute("style");
+    svg.setAttribute("role", "figure");
+    svg.setAttribute("aria-label", "Chart");
+    item.replaceChildren(svg);
+    if (Array.from(svg.querySelectorAll("*")).some(function (node) { return Array.from(node.attributes).some(isElsewhere); })) { throw new Error("needs a server"); }
   }
 
   // The picture itself, not a link to the server that drew it: the file may be read offline, or years from now.
@@ -83,8 +149,8 @@
       done: function (item) { return !!item.querySelector("object") || item.classList.contains("vditor-reset--error"); },
       finish: plantumlToImage
     },
-    echarts: { draw: function (host, theme) { Vditor.chartRender(host, CDN, theme); }, done: processed, finish: chartToImage, height: "420px" },
-    mindmap: { draw: function (host, theme) { Vditor.mindmapRender(host, CDN, theme); }, done: processed, finish: chartToImage, height: "420px" },
+    echarts: { draw: async function (host, theme) { await chartsAsSVG(); Vditor.chartRender(host, CDN, theme); }, done: processed, finish: chartToDrawing, height: "420px" },
+    mindmap: { draw: async function (host, theme) { await chartsAsSVG(); Vditor.mindmapRender(host, CDN, theme); }, done: processed, finish: chartToDrawing, height: "420px" },
     flowchart: { alone: true, draw: function (host) { Vditor.flowchartRender(host, CDN); }, done: processed },
     abc: { alone: true, draw: function (host) { Vditor.abcRender(host, CDN); }, done: processed },
     smiles: { alone: true, draw: function (host, theme) { Vditor.SMILESRender(host, CDN, theme); }, done: processed },
@@ -180,7 +246,7 @@
     var failed = false, fail = function () { failed = true; };
     window.addEventListener("unhandledrejection", fail);
     try {
-      rules.draw(host, theme);
+      await rules.draw(host, theme);
       var waiting = jobs, moved = performance.now();
       while (waiting.length && !(rules.alone && failed) && performance.now() - moved < PATIENCE) {
         await pause(15);

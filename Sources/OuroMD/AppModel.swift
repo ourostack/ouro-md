@@ -41,7 +41,8 @@ protocol EditorBridge: AnyObject {
     func insertText(_ text: String)
     func copyAs(_ mode: String)
     func setDocBase(_ directory: String?)
-    func markSaved()
+    /// `markdown` is the text that was read from the editor and written.
+    func markSaved(_ markdown: String)
     func undo()
     func redo()
     func focusEditor()
@@ -896,6 +897,7 @@ final class AppModel: ObservableObject {
             // than replacing the link with a regular file.
             self.writeResolvedMarkdown(
                 tidied,
+                readAs: markdown,
                 to: target,
                 displayURL: url,
                 telemetrySource: telemetrySource,
@@ -906,6 +908,7 @@ final class AppModel: ObservableObject {
 
     private func writeResolvedMarkdown(
         _ markdown: String,
+        readAs read: String,
         to target: URL,
         displayURL: URL,
         telemetrySource: String,
@@ -914,6 +917,7 @@ final class AppModel: ObservableObject {
         do {
             try markdown.write(to: target, atomically: true, encoding: .utf8)
             lastLoadedContent = markdown
+            bridge?.markSaved(read)
             markSaveSucceeded(telemetrySource: telemetrySource, result: "written")
             completion(true)
         } catch {
@@ -950,6 +954,7 @@ final class AppModel: ObservableObject {
                 try data.write(to: target, options: .atomic)
             }
             lastLoadedContent = AppModel.readText(at: target) ?? lastLoadedContent
+            // The editor had nothing unsaved, so it isn't told: an edit it makes from here on isn't in the copy.
             markSaveSucceeded(telemetrySource: telemetrySource, result: "written")
             completion(true)
         } catch {
@@ -963,7 +968,6 @@ final class AppModel: ObservableObject {
     }
 
     private func markSaveSucceeded(telemetrySource: String, result: String) {
-        bridge?.markSaved()
         isDirty = false
         startWatching()
         refreshDocumentTruth()
