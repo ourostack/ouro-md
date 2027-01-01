@@ -48,9 +48,9 @@ final class PasteCaretVisibilityTests: XCTestCase {
             try pasteboard(pasted)
             XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
             try await waitForText(web, found, present: true)
-            try await Task.sleep(for: .milliseconds(400))
+            try await waitForCaretInEditor(web)
             _ = try await web.evaluateJavaScript("document.execCommand('insertText', false, 'walrus'); 1")
-            try await Task.sleep(for: .milliseconds(400))
+            try await waitForText(web, "walrus", present: true)
             let typed = try await value(of: web)
             XCTAssertTrue(typed.hasPrefix("Before.\n"), typed)
             XCTAssertTrue(typed.hasSuffix("\(end)\n\nwalrus\n\nAfter.\n"), typed)
@@ -201,14 +201,16 @@ final class PasteCaretVisibilityTests: XCTestCase {
         for mode in ["ir", "sv"] {
             let (_, web, close) = try await editor(mode: mode, text: "Boat harbour\n")
             defer { close() }
+            // Let Vditor record its initial document/cursor snapshot before editing.
             try await Task.sleep(for: .seconds(1.2))
             try await select("Boat", in: web, words: false)
             for script in ["document.execCommand('insertText', false, 'zebra')", "document.execCommand('delete')", "window.ouro.undo()"] {
                 _ = try await web.evaluateJavaScript("\(script); 1")
+                // Separate these edits into undo groups (Vditor coalesces nearby changes).
                 try await Task.sleep(for: .seconds(1.2))
             }
             _ = try await web.evaluateJavaScript("document.execCommand('insertText', false, 'walrus'); 1")
-            try await Task.sleep(for: .milliseconds(400))
+            try await waitForText(web, "walrus", present: true)
             let typed = try await value(of: web).trimmingCharacters(in: .newlines)
             XCTAssertEqual(typed, "Boatzebrawalrus harbour", mode)
         }
@@ -227,11 +229,13 @@ final class PasteCaretVisibilityTests: XCTestCase {
               return 1;
             })()
             """)
+            // Vditor records the opened document and initial cursor after this startup window.
             try await Task.sleep(for: .seconds(1.2))
             try await select("Paragraph 40.", in: web, words: false)
             try pasteboard("\n\nharbour\n\nzebra")
             XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
             try await waitForText(web, present: true)
+            // Let the paste close its undo group before undoing it.
             try await Task.sleep(for: .seconds(1.2))
             _ = try await web.evaluateJavaScript("""
             (() => {
@@ -249,7 +253,7 @@ final class PasteCaretVisibilityTests: XCTestCase {
             }
             XCTAssertTrue((52...620).contains(top), "\(mode): the window shows the cursor: \(top)")
             _ = try await web.evaluateJavaScript("document.execCommand('insertText', false, 'walrus'); 1")
-            try await Task.sleep(for: .milliseconds(400))
+            try await waitForText(web, "walrus", present: true)
             let typed = try await value(of: web).trimmingCharacters(in: .newlines)
             XCTAssertTrue(typed.hasSuffix("Paragraph 40.walrus"), "\(mode): \(typed.suffix(60))")
             XCTAssertTrue(typed.hasPrefix("Paragraph 1.\n"), "\(mode): \(typed.prefix(40))")
@@ -284,7 +288,16 @@ final class PasteCaretVisibilityTests: XCTestCase {
         })()
         """) as? Bool
         XCTAssertEqual(found, true)
-        try await Task.sleep(for: .milliseconds(400))
+    }
+
+    private func waitForCaretInEditor(_ web: WKWebView) async throws {
+        var ready = false
+        for _ in 0..<40 {
+            ready = try await web.evaluateJavaScript("(() => { const r = window.__ouroEditor.vditor[window.__ouroEditor.vditor.currentMode].element; const s = getSelection(); return s.isCollapsed && s.rangeCount > 0 && r.contains(s.focusNode); })()") as? Bool ?? false
+            if ready { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(ready, "caret did not become observable in the editor")
     }
 
     private func editor(mode: String, text: String) async throws -> (AppModel, WKWebView, () -> Void) {
@@ -326,7 +339,7 @@ final class PasteCaretVisibilityTests: XCTestCase {
           return 1;
         })()
         """)
-        try await Task.sleep(for: .milliseconds(400))
+        try await waitForCaretInEditor(web)
         // Code taller than the window scrolls inside its own box in the preview. Vditor asks for the window's
         // outer height, which this test's window gives as 0.
         if pasted == .code {
@@ -346,6 +359,8 @@ final class PasteCaretVisibilityTests: XCTestCase {
             XCTAssertTrue(NSApp.sendAction(#selector(NSText.paste(_:)), to: web, from: nil))
         }
         try await waitForText(web, present: true)
+        // The view can look right before the preview redraws and code highlighting changes its height, and assertVisible
+        // passes on the first look that is right. This also lets the paste close its undo step.
         try await Task.sleep(for: .seconds(1.6))
         try await assertVisible(web, mode: mode, action: "paste", inTallCode: pasted == .code)
 
@@ -353,6 +368,7 @@ final class PasteCaretVisibilityTests: XCTestCase {
         try await waitForText(web, present: false)
         _ = try await web.evaluateJavaScript("window.ouro.redo(); 1")
         try await waitForText(web, present: true)
+        // As after the paste: until it redraws, the preview still shows the text from before the undo.
         try await Task.sleep(for: .seconds(1.6))
         try await assertVisible(web, mode: mode, action: "redo", inTallCode: pasted == .code)
     }

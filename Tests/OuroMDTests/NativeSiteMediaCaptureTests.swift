@@ -137,7 +137,10 @@ final class NativeSiteMediaCaptureTests: XCTestCase {
             controller.model.setTheme(id: theme)
             controller.syncChrome()
             _ = try await web.evaluateJavaScript("window.scrollTo(0,0)")
-            try await Task.sleep(for: .seconds(2))
+            let expectedTheme = ThemeStore.shared.theme(id: theme)
+            try await waitForPaintedTheme(web, css: expectedTheme.editorCSS,
+                                          background: expectedTheme.backgroundHex, scrollY: 0)
+            try await waitForSteadyHeader(controller.window, darkTheme: theme == "graphite")
             try await capture("hero", theme, 0)
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: output.appendingPathComponent("hero-\(theme)-000.png"))))
             let request = VNRecognizeTextRequest()
@@ -181,6 +184,7 @@ final class NativeSiteMediaCaptureTests: XCTestCase {
         try recorder.run()
         defer { if recorder.isRunning { recorder.terminate() } }
         let recordingStart = ProcessInfo.processInfo.systemUptime
+        // Keep the recorder warm before dispatching Paste; this is capture timing, not an outcome wait.
         await pumpUntil(recordingStart + 2)
         XCTAssertTrue(recorder.isRunning)
         pasteVideo["actionAfterRecorderLaunch"] = ProcessInfo.processInfo.systemUptime - recordingStart
@@ -270,6 +274,34 @@ final class NativeSiteMediaCaptureTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
+    private func waitForSteadyHeader(_ window: NSWindow, darkTheme: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("header-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var header: [Double] = []
+        let steady = try await waitForSteadyColors {
+            pump()
+            window.contentView?.displayIfNeeded()
+            CATransaction.flush()
+            try captureWindow(window, to: url)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: url)))
+            // The clear stretch along the top edge, above the title and between the window buttons and the toolbar's end.
+            let height = max(1, bitmap.pixelsHigh / 175)
+            var sum = [0.0, 0, 0], count = 0.0
+            for y in height..<(height * 2) {
+                for x in stride(from: bitmap.pixelsWide * 3 / 10, to: bitmap.pixelsWide * 6 / 10, by: 4) {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    sum[0] += color.redComponent * 255
+                    sum[1] += color.greenComponent * 255
+                    sum[2] += color.blueComponent * 255
+                    count += 1
+                }
+            }
+            header = sum.map { $0 / max(1, count) }
+            return header
+        } ready: { headerColorsMatch($0, darkTheme: darkTheme) }
+        XCTAssertTrue(steady, "the header never settled on the theme's colours, last \(header)")
+    }
+
     private func readyEditor(_ controller: DocumentWindowController) async throws -> WKWebView {
         func find(_ view: NSView) -> WKWebView? {
             if let web = view as? WKWebView { return web }
@@ -281,6 +313,30 @@ final class NativeSiteMediaCaptureTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
         throw NSError(domain: "NativeSiteMedia", code: 1)
+    }
+
+    private func waitForPaintedTheme(_ web: WKWebView, css: String, background: String, scrollY: Int) async throws {
+        var themeAndScrollReady = false
+        for _ in 0..<100 {
+            themeAndScrollReady = try await web.callAsyncJavaScript("""
+            return document.getElementById('ouro-theme')?.textContent === css
+              && window.__ouroInitialTheme?.background === background
+              && Math.abs(window.scrollY - scrollY) < 1;
+            """, arguments: ["css": css, "background": background, "scrollY": scrollY], contentWorld: .page) as? Bool ?? false
+            if themeAndScrollReady { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard themeAndScrollReady else {
+            XCTFail("timed out waiting for the requested theme and scroll position")
+            throw NSError(domain: "NativeSiteMedia", code: 3)
+        }
+
+        // Theme state is now ready; schedule (do not await) two frames so a stalled compositor cannot hang this test.
+        _ = try await web.evaluateJavaScript("""
+        window.__ouroSiteMediaThemePainted = false;
+        requestAnimationFrame(() => requestAnimationFrame(() => { window.__ouroSiteMediaThemePainted = true; }));
+        """)
+        try await wait(web, "window.__ouroSiteMediaThemePainted === true")
     }
 
     private func wait(_ web: WKWebView, _ condition: String) async throws {

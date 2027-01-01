@@ -174,15 +174,25 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let markdown = "---\n\n````text\n---\n````\n\nBoat harbour here\n\n[id]: https://example.com/a"
         _ = try await paste("x", in: markdown, at: "harbour")
         let edited = try await web.callAsyncJavaScript("""
-        const walk = document.createTreeWalker(document.querySelector('.vditor-ir .vditor-reset'), NodeFilter.SHOW_TEXT);
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        const first = page.firstElementChild;
+        let redrawn = false;
+        const observer = new MutationObserver(records => {
+          if (records.some(record => record.target === page && Array.from(record.removedNodes).includes(first))) redrawn = true;
+        });
+        observer.observe(page, {childList: true});
+        const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
         while (walk.nextNode()) {
           const at = walk.currentNode.data.indexOf('example.com/a');
           if (at < 0) continue;
           getSelection().collapse(walk.currentNode, at + 'example.com/a'.length);
           document.execCommand('insertText', false, 'b');
-          await new Promise(done => setTimeout(done, 1200));
+          for (let i = 0; i < 100 && !redrawn; i++) await new Promise(done => setTimeout(done, 20));
+          observer.disconnect();
+          if (!redrawn) throw new Error('Timed out waiting for the link edit to redraw the page');
           return window.ouro.getValue();
         }
+        observer.disconnect();
         return null;
         """, contentWorld: .page) as? String
         let text = try XCTUnwrap(edited)
@@ -358,6 +368,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         """)
         let pasted = try await paste("\tone\n\ttwo", in: table, at: "Green", replacingDocument: false)
         XCTAssertEqual(cells(pasted), ["Boat", "Colour", "Swift", "one<br />twoGreen"])
+        // Keep paste and undo in separate Vditor undo groups.
         try await Task.sleep(for: .seconds(1.2))
         _ = try await web.evaluateJavaScript("window.ouro.undo(); 1")
         try await Task.sleep(for: .milliseconds(300))
@@ -553,11 +564,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let pasted = try await paste("mine ", html: "<b>mine </b>", in: table, at: "Green")
         XCTAssertEqual(cells(pasted), ["Boat", "Colour", "Swift", "**mine** Green"])
         try await type("x")
-        let next = try await saved()
+        let next = try await saved(containing: "**mine** xGreen")
         XCTAssertEqual(cells(next), ["Boat", "Colour", "Swift", "**mine** xGreen"])
         _ = try await paste("mine ", html: "<b>mine </b>", in: table, at: "Swift", after: 5)
         try await type("x")
-        let end = try await saved()
+        let end = try await saved(containing: "Swift **mine** x")
         XCTAssertEqual(cells(end), ["Boat", "Colour", "Swift **mine** x", "Green"])
     }
 
@@ -565,9 +576,15 @@ final class PasteTableAndFormattingTests: XCTestCase {
         _ = try await web.callAsyncJavaScript("document.execCommand('insertText', false, text)", arguments: ["text": text], contentWorld: .page)
     }
 
-    private func saved() async throws -> String {
-        try await Task.sleep(for: .milliseconds(200))
-        return try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+    private func saved(containing expected: String) async throws -> String {
+        var found = ""
+        for _ in 0..<40 {
+            found = try await web.evaluateJavaScript("window.ouro.getValue()") as? String ?? ""
+            if found.contains(expected) { return found }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Timed out waiting for editor value containing \(expected)")
+        return found
     }
 
     /// ourostack/ouro-md#361

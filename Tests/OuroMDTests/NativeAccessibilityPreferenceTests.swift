@@ -54,8 +54,13 @@ final class NativeAccessibilityPreferenceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
         let editor = try XCTUnwrap(web)
-        try await Task.sleep(for: .seconds(1))
-        let reducedMotion = try await editor.evaluateJavaScript("matchMedia('(prefers-reduced-motion: reduce)').matches") as? Bool
+        var reducedMotion: Bool?
+        for _ in 0..<100 {
+            reducedMotion = try await editor.evaluateJavaScript("matchMedia('(prefers-reduced-motion: reduce)').matches") as? Bool
+            if reducedMotion == expectedMotion { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(reducedMotion, expectedMotion, "timed out waiting for WebKit's native reduced-motion preference")
         evidence["webReducedMotion"] = reducedMotion ?? false
         XCTAssertEqual(reducedMotion, expectedMotion, "the real WebKit media query must follow the native preference")
         let bodyText = try await editor.evaluateJavaScript("document.body.textContent.includes('A thoughtful first visit')") as? Bool
@@ -69,25 +74,33 @@ final class NativeAccessibilityPreferenceTests: XCTestCase {
           getSelection().removeAllRanges(); getSelection().addRange(range);
         })()
         """)
+        // The page samples its own glow: a busy app can leave more than a whole glow between two questions from here.
+        _ = try await editor.evaluateJavaScript("""
+        (() => {
+          const samples = window.__ouroGlowSamples = [], start = performance.now();
+          window.__ouroGlowEnded = false;
+          let shown = false;
+          const timer = setInterval(() => {
+            const level = Number(getComputedStyle(document.documentElement).getPropertyValue('--ouro-flash'));
+            samples.push({time: (performance.now() - start) / 1000, level});
+            shown = shown || level > 0;
+            if (shown && level === 0) { clearInterval(timer); window.__ouroGlowEnded = true; }
+          }, 40);
+        })()
+        """)
         controller.window.makeFirstResponder(editor)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(" Leave room for discovery.", forType: .string)
         XCTAssertTrue(NSApplication.shared.sendAction(#selector(NSText.paste(_:)), to: editor, from: nil))
-        var glowSamples: [[String: Any]] = []
         let start = ProcessInfo.processInfo.systemUptime
-        var observedFeedback = false
         // The glow starts when WebKit has processed the paste and any scroll has settled, which a slow runner can delay;
         // the loop ends on the glow's own state (seen, then back to 0), and this bound only stops a glow that never ends.
         while ProcessInfo.processInfo.systemUptime - start < 30 {
             pump()
             try await Task.sleep(for: .milliseconds(40))
-            let level = try await editor.evaluateJavaScript(
-                "Number(getComputedStyle(document.documentElement).getPropertyValue('--ouro-flash'))"
-            ) as? Double ?? 0
-            glowSamples.append(["time": ProcessInfo.processInfo.systemUptime - start, "level": level])
-            if level > 0 { observedFeedback = true }
-            if observedFeedback && level == 0 { break }
+            if try await editor.evaluateJavaScript("window.__ouroGlowEnded") as? Bool == true { break }
         }
+        let glowSamples = try await editor.evaluateJavaScript("window.__ouroGlowSamples") as? [[String: Any]] ?? []
         let timing = try await editor.evaluateJavaScript("window.__ouroLastChangeFlash && window.__ouroLastChangeFlash.timing") as? [String: Any]
         evidence["nativePasteGlowSamples"] = glowSamples
         evidence["nativePasteGlowTiming"] = timing ?? [:]
@@ -96,7 +109,7 @@ final class NativeAccessibilityPreferenceTests: XCTestCase {
         let crossfadeMs = Int((OuroMotion.reducedMotionCrossfade * 1000).rounded())
         XCTAssertEqual(timing?["fade"] as? Int, expectedMotion ? crossfadeMs : 1100)
         let positiveLevels = glowSamples.compactMap { $0["level"] as? Double }.filter { $0 > 0 }
-        XCTAssertTrue(observedFeedback, "real native Paste must produce visible feedback after WebKit processes it")
+        XCTAssertFalse(positiveLevels.isEmpty, "real native Paste must produce visible feedback after WebKit processes it")
         let timed = glowSamples.compactMap { sample -> (time: Double, level: Double)? in
             guard let time = sample["time"] as? Double, let level = sample["level"] as? Double else { return nil }
             return (time, level)

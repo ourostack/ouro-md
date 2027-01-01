@@ -77,11 +77,12 @@ final class NativeHeaderRenderingTests: XCTestCase {
             let scroller = Self.scroller(selector)
             let prefix = "\(theme)-\(mode)"
             controller.model.setMode(mode)
-            try await Task.sleep(for: .seconds(1))
+            try await waitForEditor(mode, selector: selector, in: web)
             controller.model.setTheme(id: theme)
             controller.syncChrome()
             controller.model.bridge?.setMarkdown("# HEADER ECHO FIXTURE\n\nOnly synthetic document content.")
-            try await Task.sleep(for: .seconds(1))
+            try await wait("document.querySelector('\(selector)')?.textContent.includes('HEADER ECHO FIXTURE')",
+                           in: web, phase: "\(prefix) header fixture")
             var topHeaders: [[Double]] = []
             for marked in [false, true] {
                 let geometry = try await web.evaluateJavaScript("""
@@ -103,11 +104,14 @@ final class NativeHeaderRenderingTests: XCTestCase {
                 XCTAssertEqual(try XCTUnwrap(values["firstTop"] as? Double),
                                30.0 + (expectsUnderlap ? cssHeaderInset : 0.0), accuracy: 1,
                                "the fixture must occupy the document edge below the header, not evade the mirrored region")
-                try await Task.sleep(for: .seconds(1))
+                try await waitForPaint(in: web)
                 pumpNativeApplicationEvents()
                 let state = marked ? "top-marked" : "top-blank"
-                let bitmap = try captureWindow(controller.window, to: output.appendingPathComponent("\(prefix)-\(state)-window.png"))
-                let header = meanRGB(bitmap, region: headerRegion(in: bitmap, window: controller.window))
+                let (bitmap, header) = try await captureSteadyWindow(
+                    controller.window, to: output.appendingPathComponent("\(prefix)-\(state)-window.png")
+                ) { bitmap, header in
+                    marked ? coloredPixels(bitmap) > 1000 : headerColorsMatch(header, darkTheme: theme == "graphite")
+                }
                 topHeaders.append(header)
                 measurements.append(["theme": theme, "mode": mode, "state": state, "headerRGB": header,
                                      "layout": values, "coloredBodyPixels": coloredPixels(bitmap)])
@@ -127,7 +131,8 @@ final class NativeHeaderRenderingTests: XCTestCase {
                 "## Passage \($0)\n\nMoving document backdrop \($0). Native title and toolbar controls must remain readable."
             }.joined(separator: "\n\n")
             controller.model.bridge?.setMarkdown(document)
-            try await Task.sleep(for: .seconds(1))
+            try await wait("document.querySelector('\(selector)')?.textContent.includes('Moving document backdrop')",
+                           in: web, phase: "\(prefix) scrolling fixture")
             let prepared = try await evaluate("""
             (() => {
               const root = document.querySelector("\(selector)");
@@ -153,7 +158,13 @@ final class NativeHeaderRenderingTests: XCTestCase {
                   \(scroller).scrollTop += node.getBoundingClientRect().top + 80;
                 })()
                 """, in: web, phase: "\(prefix) \(name) scroll")
-                try await Task.sleep(for: .seconds(1))
+                try await wait("""
+                (() => {
+                  const node = window.__ouroHeaderFixtureNodes[\(index)], rect = node.getBoundingClientRect();
+                  return \(scroller).scrollTop > 0 && rect.top < -52 && rect.bottom > 0;
+                })()
+                """, in: web, phase: "\(prefix) \(name) scroll geometry")
+                try await waitForPaint(in: web)
                 pumpNativeApplicationEvents()
                 let geometry = try await evaluate("""
                 ({scroll:\(scroller).scrollTop, viewport:innerHeight,
@@ -168,8 +179,9 @@ final class NativeHeaderRenderingTests: XCTestCase {
                 content.displayIfNeeded()
                 CATransaction.flush()
                 let imageURL = output.appendingPathComponent("\(prefix)-\(name)-window.png")
-                let bitmap = try captureWindow(controller.window, to: imageURL)
-                let header = meanRGB(bitmap, region: headerRegion(in: bitmap, window: controller.window))
+                let (bitmap, header) = try await captureSteadyWindow(controller.window, to: imageURL) { bitmap, _ in
+                    coloredPixels(bitmap) > 1000
+                }
                 headerMeans.append(header)
                 let frame = web.convert(web.bounds, to: nil)
                 measurements.append(["theme": theme, "mode": mode, "state": name, "headerRGB": header,
@@ -202,13 +214,14 @@ final class NativeHeaderRenderingTests: XCTestCase {
             var caretStates: [[String: Any]] = []
             for mode in ["ir", "sv"] {
                 controller.model.setMode(mode)
-                try await Task.sleep(for: .seconds(1))
                 let selector = mode == "ir" ? ".vditor-ir .vditor-reset" : ".vditor-sv"
+                try await waitForEditor(mode, selector: selector, in: web)
                 let scroller = Self.scroller(selector)
                 for zoom in [0.75, 1.0, 2.0] {
                     controller.model.setTextScale(zoom)
-                    controller.model.bridge?.setMarkdown(fixture)
-                    try await Task.sleep(for: .seconds(1))
+                    controller.model.bridge?.setMarkdown(fixture + "\n\nZoom fixture \(zoom).")
+                    try await wait("document.querySelector('\(selector)')?.textContent.includes('Zoom fixture \(zoom).')",
+                                   in: web, phase: "\(mode) zoom \(zoom) caret fixture")
                     let inset = Double(controller.window.frame.height - controller.window.contentLayoutRect.maxY) / zoom
                     for avoidsHeader in [false, true] {
                         XCTAssertTrue(controller.window.makeFirstResponder(web))
@@ -317,16 +330,26 @@ final class NativeHeaderRenderingTests: XCTestCase {
             measurements[0]["nativeCaretStates"] = caretStates
             controller.model.setMode("ir")
             controller.model.setTextScale(1)
-            try await Task.sleep(for: .seconds(1))
+            try await waitForEditor("ir", selector: ".vditor-ir .vditor-reset", in: web)
             controller.model.bridge?.setMarkdown("# Opening\n\n" + fixture + "\n\n## Header target\n\n" + fixture)
-            try await Task.sleep(for: .seconds(1))
+            try await wait("document.querySelector('.vditor-ir h2')?.textContent.includes('Header target')",
+                           in: web, phase: "anchor fixture")
             controller.model.bridge?.scrollToAnchor("header-target")
-            try await Task.sleep(for: .seconds(1))
+            try await wait("""
+            Math.abs(document.querySelector('.vditor-ir h2').getBoundingClientRect().top - \(cssHeaderInset)) <= 1
+            """, in: web, phase: "anchor below header")
             let anchorTop = try await web.evaluateJavaScript("document.querySelector('.vditor-ir h2').getBoundingClientRect().top")
             XCTAssertEqual(try XCTUnwrap(anchorTop as? Double), cssHeaderInset, accuracy: 1,
                            "real document anchors must land below native chrome")
             controller.model.bridge?.find("Native caret paragraph 40.", backward: false, caseSensitive: false, wholeWord: false, regexp: false)
-            try await Task.sleep(for: .seconds(1))
+            try await wait("""
+            (() => {
+              const selection = getSelection();
+              if (!selection.rangeCount || selection.toString() !== 'Native caret paragraph 40.') return false;
+              const rect = selection.getRangeAt(0).getBoundingClientRect();
+              return rect.top >= \(cssHeaderInset - 1) && rect.bottom <= innerHeight - 32;
+            })()
+            """, in: web, phase: "find range below header")
             let found = try await web.evaluateJavaScript("""
             (() => {
               const selection = getSelection(), rect = selection.getRangeAt(0).getBoundingClientRect();
@@ -444,6 +467,46 @@ final class NativeHeaderRenderingTests: XCTestCase {
             print("HEADER_FAILURE \(phase): \(String(reflecting: type(of: error))) \(detail.domain) \(detail.code) \(detail.userInfo)")
             throw error
         }
+    }
+
+    private func wait(_ condition: String, in web: WKWebView, phase: String) async throws {
+        for _ in 0..<100 {
+            pumpNativeApplicationEvents()
+            if try await web.evaluateJavaScript("!!(\(condition))") as? Bool == true { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("timed out waiting for \(phase): \(condition)")
+        throw NSError(domain: "NativeHeaderRenderingTests", code: 1)
+    }
+
+    private func waitForEditor(_ mode: String, selector: String, in web: WKWebView) async throws {
+        try await wait("""
+        window.__ouroEditor?.vditor?.currentMode === '\(mode)' && document.querySelector('\(selector)')
+        """, in: web, phase: "\(mode) editor")
+    }
+
+    private func waitForPaint(in web: WKWebView) async throws {
+        _ = try await web.evaluateJavaScript("""
+        window.__ouroHeaderFramesDrawn = false;
+        requestAnimationFrame(() => requestAnimationFrame(() => { window.__ouroHeaderFramesDrawn = true; }));
+        """)
+        try await wait("window.__ouroHeaderFramesDrawn", in: web, phase: "header paint frames")
+    }
+
+    private func captureSteadyWindow(_ window: NSWindow, to url: URL,
+                                     ready: (NSBitmapImageRep, [Double]) -> Bool) async throws -> (NSBitmapImageRep, [Double]) {
+        // Only a runner that paints windows for captures can show the expected colours.
+        let paints = ProcessInfo.processInfo.environment["OURO_HEADER_REQUIRE_LIVE_PAINT"] == "1"
+        var bitmap = try captureWindow(window, to: url)
+        var header = meanRGB(bitmap, region: headerRegion(in: bitmap, window: window))
+        let steady = try await waitForSteadyColors {
+            pumpNativeApplicationEvents()
+            bitmap = try captureWindow(window, to: url)
+            header = meanRGB(bitmap, region: headerRegion(in: bitmap, window: window))
+            return header
+        } ready: { !paints || ready(bitmap, $0) }
+        XCTAssertTrue(steady, "\(url.lastPathComponent): the header never settled on the expected colours, last \(header)")
+        return (bitmap, header)
     }
 
     private func captureWindow(_ window: NSWindow, to url: URL) throws -> NSBitmapImageRep {
