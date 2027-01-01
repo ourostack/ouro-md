@@ -35,8 +35,11 @@ jobs:
     permissions:
       actions: read
       contents: read
+      issues: read
+      pull-requests: read
     outputs:
       mac: ${{ steps.decide.outputs.mac }}
+      mac-line: ${{ steps.line.outputs.mac }}
       passed: ${{ steps.queue.outputs.passed }}
       harness: ${{ steps.queue.outputs.harness }}
     steps:
@@ -45,6 +48,18 @@ jobs:
           # A pull request's checkout is its merge with the base branch, so its first parent is that base.
           # A queue build needs the history back to main.
           fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
+      - id: line
+        # A fix for a red main gets its Mac from main's line. Whatever goes wrong here, it just waits in the usual one.
+        # https://github.com/ourostack/.github/tree/main/tools/mac-line
+        name: Is this a fix for a red main?
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw' repos/ourostack/.github/contents/tools/mac-line/mac-line.mjs > "$RUNNER_TEMP/mac-line.mjs"
+          echo "mac=$(node "$RUNNER_TEMP/mac-line.mjs" macos-26)" >> "$GITHUB_OUTPUT"
       - run: python3 -I scripts/needs-mac.py --selftest
       - run: python3 -I scripts/queue-passes.py --selftest
       - id: decide
@@ -75,7 +90,7 @@ jobs:
     if: ${{ !cancelled() && !fromJSON(needs.needs-mac.outputs.passed || '{}')['Swift tests'] }}
     env:
       MAC: ${{ needs.needs-mac.outputs.mac != 'false' }}
-    runs-on: ${{ needs.needs-mac.outputs.mac == 'false' && 'ubuntu-latest' || (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || 'macos-latest' }}
+    runs-on: ${{ needs.needs-mac.outputs.mac == 'false' && 'ubuntu-latest' || (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || needs.needs-mac.outputs.mac-line || 'macos-latest' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
@@ -206,7 +221,7 @@ jobs:
     # next-version.yml's pull request changes only the version, which `Swift tests` checks. The merge queue runs everything on it.
     needs: needs-mac
     if: ${{ !cancelled() && !fromJSON(needs.needs-mac.outputs.passed || '{}')['App bundle'] && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || 'macos-latest' }}
+    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || needs.needs-mac.outputs.mac-line || 'macos-latest' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
@@ -289,7 +304,7 @@ jobs:
     name: Native scenario verifier
     needs: needs-mac
     if: ${{ !cancelled() && !fromJSON(needs.needs-mac.outputs.passed || '{}')['Native scenario verifier'] && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || 'macos-latest' }}
+    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || needs.needs-mac.outputs.mac-line || 'macos-latest' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
@@ -367,7 +382,7 @@ jobs:
     name: Coverage
     needs: needs-mac
     if: ${{ !cancelled() && !fromJSON(needs.needs-mac.outputs.passed || '{}')['Coverage'] && needs.needs-mac.outputs.mac != 'false' && (github.head_ref != 'automation/next-version' || github.actor != 'ouro-current[bot]') }}
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || 'macos-latest' }}
+    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && 'macos-26' || needs.needs-mac.outputs.mac-line || 'macos-latest' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
