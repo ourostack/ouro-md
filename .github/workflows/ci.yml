@@ -159,7 +159,8 @@ jobs:
           ./scripts/check-signing-readiness.sh --selftest
           ./scripts/sign-notarize-app.sh --selftest
           ./scripts/prepare-ci-signing-assets.sh
-      # The typing and pasting tests; `Coverage` runs every other test, so each test runs once before a merge.
+      # The tests that open the editor's page, three classes at a time; `Coverage` runs every other test, so each runs once
+      # before a merge.
       # next-version.yml's pull request skips `Coverage`, so there this runs the other tests, the version's among them.
       - name: Run this job's share of the tests
         if: env.MAC == 'true'
@@ -193,6 +194,7 @@ jobs:
           path: |
             .build/ouro-swift-test.log
             .build/ouro-test-timings.tsv
+            .build/ouro-typing-share/
 
   app-bundle:
     name: App bundle
