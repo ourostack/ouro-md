@@ -347,11 +347,12 @@
   var typing = false;
   var lastRead = null;
   var savedAhead = null;
-  var typedSinceRead = false;
   // Vditor's timer is set to report an edit. `dueText` is what it would have said, once that text is loaded afresh.
   var reportDue = false;
   var dueText = null;
   var loading = false;
+  // What has changed since the text was last read: "typed" if Vditor is still to report it, else "edited".
+  var changedSinceRead = "";
   function setDirty(d) {
     if (d === dirty && !typing) { return; }
     typing = false;
@@ -368,8 +369,15 @@
   var edits = 0;
   function countEdit() {
     edits += 1;
-    typedSinceRead = true;
+    changedSinceRead = "typed";
     if (!dirty) { postTyping(); }
+  }
+
+  // An edit the page makes all at once, such as a replace or an undo.
+  function edited() {
+    edits += 1;
+    changedSinceRead = "edited";
+    setDirty(true);
   }
 
   // At the first key after a document opens, Vditor notes the caret's place for undo by putting a marker in the text.
@@ -2669,6 +2677,7 @@
         reportDue = false;
         if (state.mode === "sv" && ready) { value = vditor.getValue(); }
         state.value = value;
+        if (changedSinceRead) { changedSinceRead = "edited"; }
         invalidateReferenceLinkCache();
         cancelAnchorRequests();
         // The same words as the last save's are no edit, though Vditor set its timer again after that save.
@@ -3013,7 +3022,7 @@
         // Undone edits may have been saved in the normal view's version meanwhile, so have the file written again.
         var saved = text === state.given && text !== state.value;
         state.value = state.given = text;
-        if (saved) { setDirty(true); }
+        if (saved) { edited(); }
       } catch (e) { /* ignore */ }
       try { vditor.destroy(); } catch (e) { /* ignore */ }
       vditor = null;
@@ -4368,7 +4377,7 @@
     } catch (e) { /* undo bookkeeping must never lose the edit */ }
     state.value = md;
     invalidateReferenceLinkCache();
-    setDirty(true);
+    edited();
     postCount(md);
     schedulePostRender();
     return true;
@@ -5471,7 +5480,7 @@
       // undoable step, keep the reader's place, and mark the document edited so
       // autosave persists it.
       var next = (md == null) ? "" : md;
-      if (!vditor || !ready) { state.value = state.given = next; setDirty(true); postCount(next); return; }
+      if (!vditor || !ready) { state.value = state.given = next; edited(); postCount(next); return; }
       var beforeText = "";
       try { beforeText = changeText(changeRoot()); } catch (e) { beforeText = ""; }
       var scroller = pageScroller();
@@ -5496,7 +5505,7 @@
       cancelAnchorRequests();
       queueTableScrollReset();
       schedulePostRender();
-      setDirty(true);
+      edited();
       postCount(next);
       var restore = function () {
         if (scroller) { scroller.scrollTop = prevY; } else { window.scrollTo(0, prevY); }
@@ -5514,7 +5523,7 @@
       // a save never writes `word**bold**` for the author's `word **bold**`.
       try { restoreTableCellSpaces(); } catch (e) { /* never block a save */ }
       try { lastRead = vditor ? vditor.getValue() : state.value; } catch (e) { lastRead = state.value; }
-      typedSinceRead = false;
+      changedSinceRead = "";
       return lastRead;
     },
     getHTML: function (profilePreparation) {
@@ -5642,12 +5651,19 @@
         if (state.editable) { vditor.enable(); } else { vditor.disabled(); }
       }
     },
-    markSaved: function () {
+    // `saved` is the text the app read and wrote.
+    markSaved: function (saved) {
+      // Half an emoji comes back from the app as a replacement character.
+      var holdsLastRead = (lastRead || "").replace(/\p{Cs}/gu, "\ufffd") === saved;
       // Vditor's report of the last words typed may be still to come, and this save already holds them.
-      savedAhead = lastRead;
+      savedAhead = holdsLastRead ? lastRead : saved;
+      var reported = dirty && !typing;
       dirty = typing = false;
-      // A key pressed while the file was being written isn't in it.
-      if (typedSinceRead) { postTyping(); }
+      // An edit made while the file was being written isn't in it.
+      if (changedSinceRead === "typed") { postTyping(); return; }
+      if (changedSinceRead || !holdsLastRead) { setDirty(true); return; }
+      // Vditor's report may have reached the app after the save did, and marked the document edited again.
+      if (reported && state.value === lastRead) { post("dirty", { dirty: false }); }
     },
     undo: function () {
       if (!state.editable) { return; }
@@ -5661,7 +5677,7 @@
         caretAtChange(root, changed);
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
-        setDirty(true);
+        edited();
         postCount(state.value);
       } catch (e) { /* ignore */ }
     },
@@ -5676,7 +5692,7 @@
         var root = editingSurface();
         afterEditorSettles(function () { revealCaret(root); }, root);
         state.value = vditor.getValue();
-        setDirty(true);
+        edited();
         postCount(state.value);
       } catch (e) { /* ignore */ }
     },
@@ -5788,7 +5804,7 @@
       var y = scroller ? scroller.scrollTop : 0;
       state.value = out;
       if (ready) { vditor.setValue(out, true); }
-      setDirty(true);
+      edited();
       postCount(out);
       requestAnimationFrame(function () { if (scroller) { scroller.scrollTop = y; } });
     }
