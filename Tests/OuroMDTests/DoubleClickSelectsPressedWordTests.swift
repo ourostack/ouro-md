@@ -46,6 +46,10 @@ final class DoubleClickSelectsPressedWordTests: XCTestCase {
     override func tearDown() async throws {
         model.teardown()
         window.close()
+        // XCTest keeps every test case until the run ends, and with it what it holds: an editor page is a process of its own.
+        web = nil
+        model = nil
+        window = nil
         try? FileManager.default.removeItem(at: file)
     }
 
