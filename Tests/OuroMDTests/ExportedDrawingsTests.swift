@@ -282,7 +282,8 @@ final class ExportedDrawingsTests: XCTestCase {
         stage.innerHTML = html;
         document.body.appendChild(stage);
         const charts = [...stage.querySelectorAll("svg[aria-label=Chart]")];
-        const boxes = [...charts[1].querySelectorAll("path")].map(path => path.getBoundingClientRect()).filter(box => Math.abs(box.width - box.height) < 1 && box.width > 15);
+        // By its curve: a line at 45 degrees has a square box too, and the layout starts from random places.
+        const boxes = [...charts[1].querySelectorAll("path")].filter(path => /A/.test(path.getAttribute("d"))).map(path => path.getBoundingClientRect()).filter(box => Math.abs(box.width - box.height) < 1 && box.width > 15);
         let nearest = Infinity;
         boxes.forEach((a, i) => boxes.slice(i + 1).forEach(b => { nearest = Math.min(nearest, Math.hypot(a.x - b.x, a.y - b.y) / a.width); }));
         const result = {
