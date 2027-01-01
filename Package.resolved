@@ -1,6 +1,15 @@
 {
-  "originHash" : "9b8c96a328647aed923cd49583235bde5e4c795f590f201785dff53327d09cc6",
+  "originHash" : "6d198c21cca64391d6e9f85e2510839b3926d11f310034c655c55f86e5d43949",
   "pins" : [
+    {
+      "identity" : "app-services",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ourostack/app-services.git",
+      "state" : {
+        "revision" : "0e9caa2326c6b809d338ef349942b751ab5292bf",
+        "version" : "0.6.0"
+      }
+    },
     {
       "identity" : "ouro-native-apple-app-shell",
       "kind" : "remoteSourceControl",

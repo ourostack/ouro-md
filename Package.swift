@@ -13,7 +13,9 @@ let package = Package(
         .package(url: "https://github.com/ourostack/ouro-native-apple-app-shell.git", branch: "main"),
         .package(url: "https://github.com/apple/swift-markdown.git", revision: "4661b550c55abde97d14e35b89e094084669f40a"),
         // Ouro AX for Apple: outcomes, problems and entity matching for the App Intents and the MCP door.
-        .package(url: "https://github.com/ourostack/ouro-ui-apple.git", .upToNextMinor(from: "1.28.0"))
+        .package(url: "https://github.com/ourostack/ouro-ui-apple.git", .upToNextMinor(from: "1.28.0")),
+        // How every app of ours sends its events to PostHog.
+        .package(url: "https://github.com/ourostack/app-services.git", .upToNextMinor(from: "0.6.0"))
     ],
     targets: [
         .target(
@@ -39,7 +41,8 @@ let package = Package(
                 .product(name: "OuroAppShellUI", package: "ouro-native-apple-app-shell"),
                 .product(name: "Markdown", package: "swift-markdown"),
                 .product(name: "OuroAX", package: "ouro-ui-apple"),
-                .product(name: "OuroHX", package: "ouro-ui-apple")
+                .product(name: "OuroHX", package: "ouro-ui-apple"),
+                .product(name: "PostHogKit", package: "app-services")
             ],
             // Generated/ is written by scripts/ouro-actions.sh from actions/document.actions.mts. The app takes the App
             // Intents (OuroActions.swift) and serves the MCP tools from mcp.json; the other projections are for doors

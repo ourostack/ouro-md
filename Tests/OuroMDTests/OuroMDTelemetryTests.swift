@@ -1,4 +1,5 @@
 import Foundation
+import OuroMDCore
 import XCTest
 @testable import OuroMD
 
@@ -34,7 +35,6 @@ final class OuroMDTelemetryTests: XCTestCase {
 
         XCTAssertEqual(config?.apiKey, "phc_test")
         XCTAssertEqual(config?.host.absoluteString, "https://eu.i.posthog.com")
-        XCTAssertEqual(config?.captureURL.absoluteString, "https://eu.i.posthog.com/i/v0/e/")
     }
 
     func testConfigurationIgnoresStoredPostHogDefaults() {
@@ -120,8 +120,7 @@ final class OuroMDTelemetryTests: XCTestCase {
         let telemetry = OuroMDTelemetry(
             defaults: defaults,
             configuration: config,
-            sender: { requests.append($0) },
-            now: { Date(timeIntervalSince1970: 0) }
+            sender: { requests.append($0) }
         )
 
         XCTAssertTrue(telemetry.isConfigured)
@@ -143,8 +142,7 @@ final class OuroMDTelemetryTests: XCTestCase {
         let telemetry = OuroMDTelemetry(
             defaults: defaults,
             configuration: config,
-            sender: { requests.append($0) },
-            now: { Date(timeIntervalSince1970: 0) }
+            sender: { requests.append($0) }
         )
 
         telemetry.setEnabled(true)
@@ -164,8 +162,9 @@ final class OuroMDTelemetryTests: XCTestCase {
         XCTAssertEqual(json["api_key"] as? String, "phc_test")
         XCTAssertEqual(json["event"] as? String, "ouro_md_test_event")
         XCTAssertTrue((json["distinct_id"] as? String)?.hasPrefix("ouro-md-") == true)
-        XCTAssertEqual(json["timestamp"] as? String, "1970-01-01T00:00:00.000Z")
         XCTAssertEqual(properties["$process_person_profile"] as? Bool, false)
+        XCTAssertEqual(properties["$ip"] as? String, "0.0.0.0", "PostHog would store the sender's own address")
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "User-Agent"), OuroMDRelease.userAgent)
         XCTAssertEqual(properties["app_name"] as? String, "Ouro MD")
         XCTAssertEqual(properties["answer"] as? Int, 42)
         XCTAssertEqual(properties["ok"] as? Bool, true)
@@ -182,8 +181,7 @@ final class OuroMDTelemetryTests: XCTestCase {
         let telemetry = OuroMDTelemetry(
             defaults: defaults,
             configuration: config,
-            sender: { requests.append($0) },
-            now: { Date(timeIntervalSince1970: 0) }
+            sender: { requests.append($0) }
         )
 
         telemetry.setEnabled(true)
@@ -194,24 +192,6 @@ final class OuroMDTelemetryTests: XCTestCase {
             JSONSerialization.jsonObject(with: body) as? [String: Any]
         )
         XCTAssertEqual(json["distinct_id"] as? String, "existing-install")
-    }
-
-    func testCaptureCanUseDefaultClockWithInjectedSender() {
-        let config = OuroMDTelemetryConfiguration(
-            apiKey: "phc_test",
-            host: URL(string: "https://us.i.posthog.com")!
-        )
-        var requests: [URLRequest] = []
-        let telemetry = OuroMDTelemetry(
-            defaults: defaults,
-            configuration: config,
-            sender: { requests.append($0) }
-        )
-
-        telemetry.setEnabled(true)
-        telemetry.capture("ouro_md_test_event")
-
-        XCTAssertEqual(requests.count, 1)
     }
 
     func testUnconfiguredTelemetryStaysDisabledEvenIfOptedIn() {

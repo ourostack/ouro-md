@@ -1,38 +1,15 @@
 import Combine
 import OuroMDCore
 import Foundation
+import PostHogKit
 
-enum OuroMDTelemetryValue: Encodable, Equatable, Sendable {
-    case string(String)
-    case int(Int)
-    case double(Double)
-    case bool(Bool)
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self {
-        case let .string(value):
-            try container.encode(value)
-        case let .int(value):
-            try container.encode(value)
-        case let .double(value):
-            try container.encode(value)
-        case let .bool(value):
-            try container.encode(value)
-        }
-    }
-}
+typealias OuroMDTelemetryValue = EventValue
 
 struct OuroMDTelemetryConfiguration: Equatable, Sendable {
     static let defaultHost = "https://us.i.posthog.com"
 
     var apiKey: String
     var host: URL
-
-    var captureURL: URL {
-        let base = host.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return URL(string: "\(base)/i/v0/e/")!
-    }
 
     static func load(
         bundle: Bundle = .main,
@@ -85,40 +62,42 @@ struct OuroMDTelemetryConfiguration: Equatable, Sendable {
     }
 }
 
-private let ouroMDDefaultTelemetrySender: (URLRequest) -> Void = { request in
-    Task.detached(priority: .utility) {
-        _ = try? await URLSession.shared.data(for: request)
-    }
-}
-
 @MainActor
 final class OuroMDTelemetry: ObservableObject {
     static let shared = OuroMDTelemetry()
     static let enabledDefaultsKey = "ouro.telemetry.enabled"
-    static let distinctIDDefaultsKey = "ouro.telemetry.distinctID"
+    nonisolated static let distinctIDDefaultsKey = "ouro.telemetry.distinctID"
     static let defaultEnabled = false
 
     @Published private(set) var isConfigured: Bool
     @Published private(set) var isEnabled: Bool
 
     private let defaults: UserDefaults
-    private let configuration: OuroMDTelemetryConfiguration?
-    private let sender: (URLRequest) -> Void
-    private let now: () -> Date
+    private let posthog: PostHogSender
 
     init(
         defaults: UserDefaults = .standard,
         configuration: OuroMDTelemetryConfiguration? = OuroMDTelemetryConfiguration.load(),
-        sender: @escaping (URLRequest) -> Void = ouroMDDefaultTelemetrySender,
-        now: @escaping () -> Date = Date.init
+        sender: @escaping (URLRequest) -> Void = PostHogSender.sendInBackground
     ) {
         self.defaults = defaults
-        self.configuration = configuration
-        self.sender = sender
-        self.now = now
         self.isConfigured = configuration != nil
         self.isEnabled = configuration != nil
             && (defaults.object(forKey: Self.enabledDefaultsKey) as? Bool ?? Self.defaultEnabled)
+        // Only `capture` sends, on the main actor.
+        nonisolated(unsafe) let sender = sender
+        nonisolated(unsafe) let defaults = defaults
+        posthog = PostHogSender(
+            key: configuration?.apiKey,
+            host: configuration?.host ?? PostHogSender.defaultHost,
+            who: { Self.distinctID(in: defaults) },
+            about: { Self.standardProperties() },
+            transport: { request in
+                var request = request
+                request.setValue(OuroMDRelease.userAgent, forHTTPHeaderField: "User-Agent")
+                sender(request)
+            }
+        )
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -127,54 +106,32 @@ final class OuroMDTelemetry: ObservableObject {
     }
 
     func capture(_ event: String, properties: [String: OuroMDTelemetryValue] = [:]) {
-        guard isEnabled, let configuration else { return }
-        let payload = Payload(
-            apiKey: configuration.apiKey,
-            event: event,
-            distinctID: distinctID(),
-            properties: standardProperties().merging(properties) { _, new in new },
-            timestamp: Self.iso8601(now())
-        )
-
-        guard let body = try? JSONEncoder().encode(payload) else { return }
-        var request = URLRequest(url: configuration.captureURL)
-        request.httpMethod = "POST"
-        request.httpBody = body
-        request.timeoutInterval = 5
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(OuroMDRelease.userAgent, forHTTPHeaderField: "User-Agent")
-        sender(request)
+        guard isEnabled else { return }
+        posthog.send(event, properties)
     }
 
-    private func distinctID() -> String {
-        if let existing = defaults.string(forKey: Self.distinctIDDefaultsKey),
+    private nonisolated static func distinctID(in defaults: UserDefaults) -> String {
+        if let existing = defaults.string(forKey: distinctIDDefaultsKey),
            !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return existing
         }
         let generated = "ouro-md-\(UUID().uuidString.lowercased())"
-        defaults.set(generated, forKey: Self.distinctIDDefaultsKey)
+        defaults.set(generated, forKey: distinctIDDefaultsKey)
         return generated
     }
 
-    private func standardProperties() -> [String: OuroMDTelemetryValue] {
+    private nonisolated static func standardProperties() -> [String: OuroMDTelemetryValue] {
         [
             "$lib": .string("ouro-md-swift"),
-            "$process_person_profile": .bool(false),
             "app_name": .string(OuroMDRelease.appName),
             "app_version": .string(OuroMDRelease.version),
             "bundle_id": .string(OuroMDRelease.bundleIdentifier),
             "os_version": .string(ProcessInfo.processInfo.operatingSystemVersionString),
-            "architecture": .string(Self.architecture),
+            "architecture": .string(architecture),
         ]
     }
 
-    private static func iso8601(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
-    }
-
-    private static var architecture: String {
+    private nonisolated static var architecture: String {
         #if arch(arm64)
         return "arm64"
         #elseif arch(x86_64)
@@ -182,21 +139,5 @@ final class OuroMDTelemetry: ObservableObject {
         #else
         return "unknown"
         #endif
-    }
-
-    private struct Payload: Encodable {
-        var apiKey: String
-        var event: String
-        var distinctID: String
-        var properties: [String: OuroMDTelemetryValue]
-        var timestamp: String
-
-        private enum CodingKeys: String, CodingKey {
-            case apiKey = "api_key"
-            case event
-            case distinctID = "distinct_id"
-            case properties
-            case timestamp
-        }
     }
 }
