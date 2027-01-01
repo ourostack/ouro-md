@@ -2031,11 +2031,49 @@
     engine.Md2HTML = function (text) {
       var mark = "ouroheld";
       while (text.indexOf(mark) !== -1) { mark += "x"; }
-      var held = text.replace(/^([ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t>]+)*<)((script|style|textarea)(?=[\s\/])(?:"[^"]*"|'[^']*'|[^"'<>])*\/>)/gim, function (all, start, tag, name, at) {
-        return /\n[ \t]*\r?\n/.test(tag) || closesLater(name, text, at + all.length) ? all : start + "div " + mark + tag;
-      });
-      return closeTags(print.call(this, held).split("div " + mark).join(""));
+      mark = "div " + mark;
+      return closeTags(print.call(this, holdTags(text, mark)).split(mark).join(""));
     };
+  }
+
+  function holdTags(text, mark) {
+    if (!/<(?:script|style|textarea)[\s\/]/i.test(text)) { return text; }
+    var at = 0;
+    // A <div> ends at a blank line, so each part between blank lines is on its own.
+    return text.split(/(\n[ \t>]*\r?\n)/).map(function (part) {
+      var starts = /^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t>]+)*<(script|style|textarea)(?=[\s\/])/gim;
+      var out = "", from = 0, open = lastLeftOpen(part), found;
+      while ((found = starts.exec(part))) {
+        var end = tagEnd(part, starts.lastIndex), tag = starts.lastIndex - found[1].length;
+        if (end < 0) { break; }
+        starts.lastIndex = end;
+        if (part[end - 2] !== "/" || open >= end || closesLater(found[1], text, at + end)) { continue; }
+        out += part.slice(from, tag) + mark;
+        from = tag;
+      }
+      at += part.length;
+      return out + part.slice(from);
+    }).join("");
+  }
+
+  // Where a tag starts whose content goes on past this part, blank lines and all, or -1. It can't be inside a <div>.
+  function lastLeftOpen(part) {
+    var tags = /<(\/?)(?:script|style|textarea|pre)(?=[\s\/>])(?![^<>]*\/>)/gi, open = -1, found;
+    while ((found = tags.exec(part))) { open = found[1] ? -1 : found.index; }
+    return open;
+  }
+
+  // Where the tag ends whose name ends at `at`, or -1. A ">" in a quoted value doesn't end it.
+  function tagEnd(html, at) {
+    var stops = />|=\s*(["'])/g, found;
+    stops.lastIndex = at;
+    while ((found = stops.exec(html))) {
+      if (!found[1]) { return stops.lastIndex; }
+      var quote = html.indexOf(found[1], stops.lastIndex);
+      if (quote < 0) { return -1; }
+      stops.lastIndex = quote + 1;
+    }
+    return -1;
   }
 
   // Whether the next tag with this name is a closing one.
@@ -2046,20 +2084,27 @@
   }
 
   function closeTags(html) {
+    if (html.indexOf("/>") < 0) { return html; }
     var hides = /^(?:iframe|textarea|title|script|style|xmp|noembed|noframes|noscript|template|select|datalist|details|dialog|object|video|audio|canvas)$/i;
     var words = /^(?:iframe|textarea|title|script|style|xmp|noembed|noframes)$/i;   // nothing in these is a tag
-    var tags = /<!--(?:-?>|[\s\S]*?(?:-->|$))|<(\/?)([a-z][^\s\/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi;
+    var tags = /<!--(?:-?>|[\s\S]*?(?:-->|$))|<(\/?)([a-z][^\s\/>]*)/gi;
     var out = "", from = 0, found;
     while ((found = tags.exec(html))) {
-      var name = found[2], end = tags.lastIndex;
-      if (!name || found[1] || !hides.test(name)) { continue; }
-      if (/\/$/.test(found[3]) && !closesLater(name, html, end)) {
+      var name = found[2];
+      if (!name) { continue; }
+      var end = tagEnd(html, tags.lastIndex);
+      if (end < 0) { break; }
+      tags.lastIndex = end;
+      if (found[1] || !hides.test(name)) { continue; }
+      if (html[end - 2] === "/" && !closesLater(name, html, end)) {
         out += html.slice(from, end) + "</" + name + ">";
         from = end;
       } else if (words.test(name)) {
-        var close = html.slice(end).search(new RegExp("</" + name + "(?=[\\s/>])", "i"));
-        if (close < 0) { break; }
-        tags.lastIndex = end + close;
+        var close = new RegExp("</" + name + "(?=[\\s/>])", "gi");
+        close.lastIndex = end;
+        var closing = close.exec(html);
+        if (!closing) { break; }
+        tags.lastIndex = closing.index;
       }
     }
     return out + html.slice(from);

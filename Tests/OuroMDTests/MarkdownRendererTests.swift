@@ -566,6 +566,22 @@ final class MarkdownRendererTests: XCTestCase {
         XCTAssertTrue(render("Before <title /> after").contains("<p>Before <title /></title> after</p>"))
     }
 
+    func testTheTagBelowASelfClosedTagKeepsItsBlankLines() {
+        let style = "<style>\np { color: red }\n\n* { margin: 0 }\n\n*a* {}\n</style>"
+        XCTAssertTrue(render("<script src=\"a\" />\n" + style + "\n\nLast").contains("<script src=\"a\" /></script>\n" + style))
+    }
+
+    func testTagsLeftOpenDoNotHoldUpThePage() {
+        for line in ["<a ", "<script \"'\n", "<script a=\"\n", "<textarea \n\n", "<iframe a=b\n"] {
+            let text = "<br />\n" + String(repeating: line, count: 90_000 / line.count)
+            let started = Date()
+            XCTAssertEqual(SelfClosedTags.close(SelfClosedTags.hold(text).markdown), text)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 5, line)
+        }
+        let picture = "<img src=data:image/png;base64," + String(repeating: "A", count: 1_000_000) + ">"
+        XCTAssertEqual(SelfClosedTags.close(picture + "<iframe />"), picture + "<iframe /></iframe>")
+    }
+
     func testTagsThatHideNothingAreLeftAsWritten() {
         for html in [
             "<br />", "<iframe src=\"a\" /></iframe>", "<textarea />\n\nin it\n</textarea>",

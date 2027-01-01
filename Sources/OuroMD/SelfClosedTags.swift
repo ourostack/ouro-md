@@ -9,13 +9,23 @@ enum SelfClosedTags {
         while markdown.contains(mark) { mark += "x" }
         mark = "div " + mark
         let text = markdown as NSString
-        var held = "", from = 0
-        for match in heldTag.matches(in: markdown, range: NSRange(location: 0, length: text.length)) {
-            let tag = match.range(at: 1)
-            guard blankLine.firstMatch(in: markdown, range: tag) == nil,
-                  !closesLater(text.substring(with: match.range(at: 2)), in: text, from: NSMaxRange(tag)) else { continue }
-            held += text.substring(with: NSRange(location: from, length: tag.location - from)) + mark
-            from = tag.location
+        let whole = NSRange(location: 0, length: text.length)
+        guard heldStart.firstMatch(in: markdown, range: whole) != nil else { return (markdown, mark) }
+        var held = "", from = 0, start = 0
+        // A <div> ends at a blank line, so each part between blank lines is on its own.
+        for partEnd in blankLine.matches(in: markdown, range: whole).map({ NSMaxRange($0.range) }) + [text.length] {
+            let open = lastLeftOpen(markdown, in: NSRange(location: start, length: partEnd - start))
+            var at = start
+            while let match = heldStart.firstMatch(in: markdown, range: NSRange(location: at, length: partEnd - at)),
+                  let end = tagEnd(text, from: NSMaxRange(match.range), to: partEnd) {
+                at = end
+                let name = match.range(at: 1)
+                guard text.character(at: end - 2) == slash, open < end,
+                      !closesLater(text.substring(with: name), in: text, from: end) else { continue }
+                held += text.substring(with: NSRange(location: from, length: name.location - from)) + mark
+                from = name.location
+            }
+            start = partEnd
         }
         return (held + text.substring(from: from), mark)
     }
@@ -27,10 +37,13 @@ enum SelfClosedTags {
         var out = "", from = 0, at = 0
         while let match = anyTag.firstMatch(in: html, range: NSRange(location: at, length: text.length - at)) {
             at = NSMaxRange(match.range)
-            guard match.range(at: 2).location != NSNotFound, match.range(at: 1).length == 0 else { continue }
+            guard match.range(at: 2).location != NSNotFound else { continue }
+            guard let end = tagEnd(text, from: at, to: text.length) else { break }
+            at = end
+            guard match.range(at: 1).length == 0 else { continue }
             let name = text.substring(with: match.range(at: 2)), tag = name.lowercased()
             guard wordsOnly.contains(tag) || hiding.contains(tag) else { continue }
-            if text.substring(with: match.range(at: 3)).hasSuffix("/"), !closesLater(name, in: text, from: at) {
+            if text.character(at: end - 2) == slash, !closesLater(name, in: text, from: at) {
                 out += text.substring(with: NSRange(location: from, length: at - from)) + "</\(name)>"
                 from = at
             } else if wordsOnly.contains(tag) {
@@ -50,13 +63,37 @@ enum SelfClosedTags {
     private static let hiding: Set<String> = [
         "noscript", "template", "select", "datalist", "details", "dialog", "object", "video", "audio", "canvas",
     ]
-    private static let heldTag = try! NSRegularExpression(
-        pattern: #"^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t>]+)*<((script|style|textarea)(?=[\s/])(?:"[^"]*"|'[^']*'|[^"'<>])*/>)"#,
+    private static let slash = UInt16(UInt8(ascii: "/"))
+    private static let heldStart = try! NSRegularExpression(
+        pattern: #"^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t>]+)*<(script|style|textarea)(?=[\s/])"#,
         options: [.caseInsensitive, .anchorsMatchLines])
-    private static let blankLine = try! NSRegularExpression(pattern: #"\n[ \t]*\r?\n"#)
+    private static let blankLine = try! NSRegularExpression(pattern: #"\n[ \t>]*\r?\n"#)
+    private static let keepsBlankLines = try! NSRegularExpression(
+        pattern: #"<(/?)(?:script|style|textarea|pre)(?=[\s/>])(?![^<>]*/>)"#, options: .caseInsensitive)
     private static let anyTag = try! NSRegularExpression(
-        pattern: #"<!--(?:-?>|[\s\S]*?(?:-->|\z))|<(/?)([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>"#,
-        options: .caseInsensitive)
+        pattern: #"<!--(?:-?>|[\s\S]*?(?:-->|\z))|<(/?)([a-z][^\s/>]*)"#, options: .caseInsensitive)
+    private static let tagStop = try! NSRegularExpression(pattern: #">|=\s*(["'])"#)
+
+    /// Where a tag starts whose content goes on past this part, blank lines and all, or -1. It can't be inside a `<div>`.
+    private static func lastLeftOpen(_ markdown: String, in part: NSRange) -> Int {
+        guard let last = keepsBlankLines.matches(in: markdown, range: part).last,
+              last.range(at: 1).length == 0 else { return -1 }
+        return last.range.location
+    }
+
+    /// Where the tag ends whose name ends at `from`. A ">" in a quoted value doesn't end it.
+    private static func tagEnd(_ text: NSString, from: Int, to limit: Int) -> Int? {
+        var at = from
+        while let stop = tagStop.firstMatch(in: text as String, range: NSRange(location: at, length: limit - at)) {
+            at = NSMaxRange(stop.range)
+            guard stop.range(at: 1).location != NSNotFound else { return at }
+            let quote = text.range(of: text.substring(with: stop.range(at: 1)), options: .literal,
+                                   range: NSRange(location: at, length: limit - at))
+            guard quote.location != NSNotFound else { return nil }
+            at = NSMaxRange(quote)
+        }
+        return nil
+    }
 
     /// Whether the next tag with this name is a closing one.
     private static func closesLater(_ name: String, in text: NSString, from: Int) -> Bool {
