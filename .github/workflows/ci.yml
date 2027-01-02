@@ -244,6 +244,8 @@ jobs:
         run: ./scripts/check-apple-distribution-kit.sh
       - name: Verify app control deck
         run: ./scripts/check-app-control-deck.py
+      - name: Test that an edit leaves every other line as it was
+        run: node --test scripts/test-keep-lines.cjs
 
   app-bundle:
     name: App bundle

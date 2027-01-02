@@ -92,6 +92,8 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
         }
         XCTAssertTrue(model.isReady)
         let web = try XCTUnwrap(editor(in: host))
+        // WebKit may slow a page in a window nobody is using, and then each step below can wait about a second.
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
         try await waitUntilVisible(web, in: window)
         // Occlusion detection would still call an off-screen window hidden and have WebKit
         // drop what it painted a few hundred milliseconds later; keep it painting.
@@ -213,10 +215,13 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
     /// (ourostack/ouro-md#169). Scroll again and capture again until a frame holds both the
     /// page and its indicator, instead of trusting one fixed sleep. A host that has drawn
     /// nothing yet gets a short budget, so one that never composites WebKit (macOS 27) is
-    /// not slowed ten times over.
+    /// not slowed ten times over. When the budget is spent, a page without its indicator is
+    /// judged only if it was still marked as scrolling after the capture: on a runner that
+    /// stalls, the capture can come after the second is over, when no indicator is right.
     private func drawnSnapshot(of web: WKWebView, scrolling scroll: () async throws -> Void) async throws -> NSBitmapImageRep {
         let budget: Duration = neverVisible ? .milliseconds(300) : drewOnce || captureCount == 0 ? .seconds(5) : .milliseconds(500)
         let deadline = ContinuousClock.now + budget
+        let lastChance = deadline + .seconds(5)
         while true {
             try await scroll()
             try await Task.sleep(for: .milliseconds(150))
@@ -224,7 +229,12 @@ final class ScrollIndicatorHeaderTests: XCTestCase {
             let scale = Double(bitmap.pixelsWide) / Double(web.bounds.width)
             let hasContent = contentSamples(in: bitmap) > 0
             if hasContent { drewOnce = true }
-            if ContinuousClock.now >= deadline || (hasContent && indicatorTop(in: bitmap, scale: scale) != nil) {
+            let drawn = hasContent && indicatorTop(in: bitmap, scale: scale) != nil
+            var spent = ContinuousClock.now >= deadline
+            if spent, hasContent, !drawn, ContinuousClock.now < lastChance {
+                spent = try await web.evaluateJavaScript("document.documentElement.classList.contains('ouro-scrolling')") as? Bool ?? true
+            }
+            if drawn || spent {
                 if !hasContent { lastState = try await pageState(web) }
                 return bitmap
             }

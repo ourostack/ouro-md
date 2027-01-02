@@ -1,5 +1,4 @@
 import AppKit
-import OuroMDCore
 import WebKit
 
 /// Headless `--roundtrip` mode: loads a markdown file into the real editor,
@@ -68,7 +67,6 @@ final class RoundTripper: NSObject, WKScriptMessageHandler, WKNavigationDelegate
                 let values = result as? [String: Any]
                 let raw = values?["raw"] as? String ?? ""
                 let bridge = values?["bridge"] as? String ?? ""
-                let output: String
                 if self.strictRaw {
                     guard Self.strictRawRoundTripMatches(
                         original: self.inputBytes,
@@ -78,14 +76,11 @@ final class RoundTripper: NSObject, WKScriptMessageHandler, WKNavigationDelegate
                         FileHandle.standardError.write(Data("roundtrip: strict raw comparison failed\n".utf8))
                         exit(1)
                     }
-                    output = bridge
-                } else {
-                    output = MarkdownTidy.roundTripProbeOutput(bridge, preserving: self.input)
                 }
                 if let outURL = self.outURL {
-                    try? output.write(to: outURL, atomically: true, encoding: .utf8)
+                    try? bridge.write(to: outURL, atomically: true, encoding: .utf8)
                 } else {
-                    FileHandle.standardOutput.write(Data(output.utf8))
+                    FileHandle.standardOutput.write(Data(bridge.utf8))
                 }
                 exit(0)
             }
