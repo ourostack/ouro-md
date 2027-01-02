@@ -175,12 +175,12 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     func testAFileWithPropertiesKeepsThem() async throws {
         try await openAndEdit("---\ntitle: Boats\ntags:\n  - harbour\n---\n\nAfter", at: "After", rules: 0, properties: 1,
-                              saves: "---\ntitle: Boats\ntags:\n  - harbour\n---\nxAfter")
+                              saves: "---\ntitle: Boats\ntags:\n  - harbour\n---\n\nxAfter")
     }
 
     func testPropertiesMixedWithWordsStayProperties() async throws {
         try await openAndEdit("---\ntitle: Boats\nharbour words\n---\n\nAfter", at: "After", rules: 0, properties: 1,
-                              saves: "---\ntitle: Boats\nharbour words\n---\nxAfter")
+                              saves: "---\ntitle: Boats\nharbour words\n---\n\nxAfter")
     }
 
     /// The editor draws the whole page again when a link's address is edited.
@@ -206,14 +206,14 @@ final class PasteTableAndFormattingTests: XCTestCase {
 
     func testTwoRulesDoNotBecomeProperties() async throws {
         let edited = try await paste("x", in: "***\n\nBoat harbour here\n\n***\n\nAfter", at: "harbour")
-        XCTAssertEqual(edited, "***\n\nBoat xharbour here\n\n---\n\nAfter")
+        XCTAssertEqual(edited, "***\n\nBoat xharbour here\n\n***\n\nAfter")
     }
 
     func testPropertiesAtTheTopStayProperties() async throws {
         // Properties can hold a code block, or a name that starts like one.
         for more in ["", "~~~notes: Calm\n", "steps: |\n  ```js\n  go\n  ```\n"] {
             let edited = try await paste("x", in: "---\ntitle: Boat\n\(more)---\n\nHarbour here", at: "Harbour")
-            XCTAssertEqual(edited, "---\ntitle: Boat\n\(more)---\nxHarbour here")
+            XCTAssertEqual(edited, "---\ntitle: Boat\n\(more)---\n\nxHarbour here")
         }
     }
 
@@ -581,7 +581,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         let plain = { (words: String) in "<b style=\"font-weight:normal\">\(words)</b>" }
         for (html, saved) in [
             ("<b><table><tr><td>H</td><td>K</td></tr><tr><td>a \(plain("x")) z</td><td>c</td></tr></table></b>",
-             "First.\n\n\n| **H**         | **K** |\n| ------------- | ----- |\n| **a** x **z** | **c** |"),
+             "First.\n\n| **H**         | **K** |\n| --- | --- |\n| **a** x **z** | **c** |"),
             ("<b><ol><li>one</li><li>\(plain("two"))</li><li>three</li></ol></b>", "First.\n\n1. **one**\n2. two\n3. **three**"),
             ("<b><h2>a \(plain("x")) z</h2></b>", "First.\n\n## a x z"),
             ("<b><p>one</p><p>two</p></b>", "First.\n\n**one**\n\n**two**"),
@@ -1100,8 +1100,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
         try await Task.sleep(for: .seconds(1))
         let steps = "window.__ouroEditor.vditor.undo.ir.undoStack.length"
         let before = try await web.evaluateJavaScript(steps) as? Int
-        _ = try await pasteAtCaret("y")
-        _ = try await web.evaluateJavaScript("document.execCommand('delete')")
+        _ = try await pasteAtCaret("y", deleting: true)
         try await Task.sleep(for: .seconds(1))
         let after = try await web.evaluateJavaScript(steps) as? Int
         XCTAssertEqual(after, before, "the paste and its deletion made an undo step, so this shows nothing")
@@ -1113,14 +1112,16 @@ final class PasteTableAndFormattingTests: XCTestCase {
         XCTAssertTrue(saved.contains("| Swifty | 1**net**"), saved.debugDescription)
     }
 
-    private func pasteAtCaret(_ text: String) async throws -> String {
+    /// `deleting` takes the paste back on the page itself, so a slow computer can't make an undo step in between.
+    private func pasteAtCaret(_ text: String, deleting: Bool = false) async throws -> String {
         let result = try await web.callAsyncJavaScript("""
         const data = new DataTransfer();
         data.setData('text/plain', text);
         getSelection().anchorNode.parentElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
         await new Promise(done => setTimeout(done, 300));
+        if (deleting) { document.execCommand('delete'); }
         return window.ouro.getValue();
-        """, arguments: ["text": text], contentWorld: .page)
+        """, arguments: ["text": text, "deleting": deleting], contentWorld: .page)
         return result as? String ?? ""
     }
 

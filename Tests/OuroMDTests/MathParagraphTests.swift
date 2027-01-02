@@ -260,8 +260,8 @@ final class MathParagraphTests: XCTestCase {
         """
         let elsewhere = try await typing(["!"], after: "First", in: "First\n\n" + table)
         XCTAssertTrue(elsewhere.saved.hasSuffix(table), elsewhere.saved)
-        let beside = try await typing(["!"], after: "The area", in: table)
-        XCTAssertEqual(Set(beside.saved.split(separator: "\n").map(\.count)).count, 1, beside.saved)
+        let beside = try await typing(["!"], after: "b", in: table)
+        XCTAssertEqual(beside.saved, table.replacingOccurrences(of: "| b ", with: "| b!"))
     }
 
     func testOtherDollarSignsOnTheLineStayOutOfTheFormula() async throws {
@@ -307,7 +307,7 @@ final class MathParagraphTests: XCTestCase {
             ("The area is $$x +\r\ny$$ here.\n", ["x +\ny"])
         ] {
             let typed = try await typing(["1"], after: "First", in: "First\n\n" + text)
-            XCTAssertEqual(typed.saved, "First1\n\n" + text.replacingOccurrences(of: "\r\n", with: "\n"))
+            XCTAssertEqual(typed.saved, "First1\n\n" + text)
             XCTAssertEqual(typed.formulas, formulas, text)
         }
     }
@@ -326,13 +326,7 @@ final class MathParagraphTests: XCTestCase {
         ] {
             let typed = try await typing(["1"], after: "First", in: "First\n\n" + text)
             XCTAssertEqual(typed.formulas, formulas, text)
-            // Lute puts an empty line between words and the table under them, and lines the table up.
-            if text.hasPrefix("Words") { XCTAssertTrue(typed.saved.contains("$$x$$ d |"), typed.saved); continue }
-            // It also spaces out a list with an empty line in it, and indents the empty line in a footnote, formula or not.
-            let written = text
-                .replacingOccurrences(of: "1. a\n    - b\n\n    The", with: "1. a\n\n   - b\n\n   The")
-                .replacingOccurrences(of: "One.\n\n", with: "One.\n    \n")
-            XCTAssertEqual(typed.saved, "First1\n\n" + written)
+            XCTAssertEqual(typed.saved, "First1\n\n" + text)
         }
     }
 
@@ -351,34 +345,32 @@ final class MathParagraphTests: XCTestCase {
         ] as [(String, String, [String])] {
             let typed = try await typing(["1"], after: "First", in: "First\n\n\(words)\n\(block)\n\nLast\n")
             XCTAssertEqual(typed.formulas, formulas, words)
-            // Lute puts an empty line between words and the block under them.
-            XCTAssertEqual(typed.saved, "First1\n\n\(words)\n\n\(block)\n\nLast\n")
+            XCTAssertEqual(typed.saved, "First1\n\n\(words)\n\(block)\n\nLast\n")
         }
     }
 
     func testFormulasThatEndOnALineOfTheirOwnKeepTheTextBelow() async throws {
-        for (text, saved, formulas) in [
-            ("The sum is $$\nx\n$$ and $$\ny\n$$ here.", nil, ["\nx\n", "\ny\n"]),
-            ("The sum is $$x$$ and $$y +\nz$$\n\nMore words.\n\n$$\na\n$$", nil, ["x", "y +\nz"]),
-            ("The sum is $$x +\ny$$ and $$z +\n$$\n\nMore words.", nil, ["x +\ny", "z +\n"]),
-            ("The sum is $$\nx\n$$\n\n$$y\nz\n$$", "The sum is $$\nx\n$$\n\n$$\ny\nz\n$$", ["\nx\n"]),
-            ("The sum is $$\nx\n$$\nMore words.\n$$y\nz\n$$", "The sum is $$\nx\n$$\nMore words.\n\n$$\ny\nz\n$$", ["\nx\n"]),
-            ("The sum is $$\nx\n$$\nwhich is big.\n\n$$\na\n$$\n\nThis gives $$b$$", nil, ["\nx\n", "b"]),
-            ("The sum is $$x +\n$$\nwhich is big.\n\n$$\na\n$$\n\n$$b$$",
-             "The sum is $$x +\n$$\nwhich is big.\n\n$$\na\n$$\n\n$$\nb\n$$", ["x +\n"]),
-            ("The sum is $$\nx\n$$\n| A | B |\n| --- | --- |\n| a | $$ |\n\n$$\ny\n$$",
-             "The sum is $$\nx\n$$\n\n\n| A | B  |\n| - | -- |\n| a | $$ |\n\n$$\ny\n$$", ["\nx\n"])
-        ] as [(String, String?, [String])] {
+        for (text, formulas) in [
+            ("The sum is $$\nx\n$$ and $$\ny\n$$ here.", ["\nx\n", "\ny\n"]),
+            ("The sum is $$x$$ and $$y +\nz$$\n\nMore words.\n\n$$\na\n$$", ["x", "y +\nz"]),
+            ("The sum is $$x +\ny$$ and $$z +\n$$\n\nMore words.", ["x +\ny", "z +\n"]),
+            ("The sum is $$\nx\n$$\n\n$$y\nz\n$$", ["\nx\n"]),
+            ("The sum is $$\nx\n$$\nMore words.\n$$y\nz\n$$", ["\nx\n"]),
+            ("The sum is $$\nx\n$$\nwhich is big.\n\n$$\na\n$$\n\nThis gives $$b$$", ["\nx\n", "b"]),
+            ("The sum is $$x +\n$$\nwhich is big.\n\n$$\na\n$$\n\n$$b$$", ["x +\n"]),
+            ("The sum is $$\nx\n$$\n| A | B |\n| --- | --- |\n| a | $$ |\n\n$$\ny\n$$", ["\nx\n"])
+        ] as [(String, [String])] {
             let typed = try await typing(["1"], after: "First", in: "First\n\n\(text)\n\nLast\n")
             XCTAssertEqual(typed.formulas, formulas, text)
-            XCTAssertEqual(typed.saved, "First1\n\n\(saved ?? text)\n\nLast\n")
+            XCTAssertEqual(typed.saved, "First1\n\n\(text)\n\nLast\n")
         }
     }
 
     func testAFormulaBlockStraightAfterATableIsKept() async throws {
-        let typed = try await typing(["1"], after: "First", in: "First\n\n| A | B |\n| --- | --- |\n| $$ | $$x$$ |\n$$\na\n- b\n$$\n\nLast\n")
+        let text = "\n\n| A | B |\n| --- | --- |\n| $$ | $$x$$ |\n$$\na\n- b\n$$\n\nLast\n"
+        let typed = try await typing(["1"], after: "First", in: "First" + text)
         XCTAssertEqual(typed.formulas, ["x"])
-        XCTAssertTrue(typed.saved.hasSuffix("| $$ | $$x$$ |\n\n$$\na\n- b\n$$\n\nLast\n"), typed.saved)
+        XCTAssertEqual(typed.saved, "First1" + text)
     }
 
     func testSignsInAFilesPropertiesLeaveItsFormulasAlone() async throws {

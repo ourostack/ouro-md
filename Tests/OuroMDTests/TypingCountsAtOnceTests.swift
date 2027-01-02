@@ -513,8 +513,8 @@ final class TypingCountsAtOnceTests: XCTestCase {
         try await wait("the edit to be settled") { !self.model.isDirty }
     }
 
-    /// The normal view writes the document without the spaces in front of a line. Source mode shows them again.
-    func testSpacesASaveLeftOutAreWrittenAgainAfterAQuickSwitchToSourceMode() async throws {
+    /// The normal view's own text has no spaces in front of a line, but the save keeps them, and Source mode shows them.
+    func testSpacesInFrontOfALineStayThroughASaveAndAQuickSwitchToSourceMode() async throws {
         let original = "The first line.\n\n  A line with spaces in front.\n"
         try await reload(original, showing: "spaces in front")
         try await reportSlowly()
@@ -522,11 +522,11 @@ final class TypingCountsAtOnceTests: XCTestCase {
         _ = try await web.evaluateJavaScript("document.execCommand('delete'); 1")
         model.save()
         try await wait("the save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
-        XCTAssertNotEqual(try saved(), original, "the case this test is about needs the save to leave the spaces out")
-        model.setMode("sv")
-        try await wait("the missing spaces to count as an edit") { self.model.isDirty }
-        model.save()
-        try await wait("the second save") { !self.model.isDirty && !self.model.hasPendingFileWrites }
         XCTAssertEqual(try saved(), original)
+        model.setMode("sv")
+        try await Task.sleep(for: .seconds(1.2))
+        let shown = try await web.evaluateJavaScript("window.ouro.getValue()") as? String
+        XCTAssertEqual(shown, original)
+        XCTAssertFalse(model.isDirty, "nothing has changed since the save")
     }
 }
