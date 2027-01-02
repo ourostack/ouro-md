@@ -2031,6 +2031,96 @@
     };
   }
 
+  // Lute copies the document's own HTML into the page as it is. A browser reads "<iframe />" as an opening tag and takes
+  // the rest of the page as its content, and what's no longer on the page is no longer in the file. So HTML that would
+  // take in what follows its block is shown as its source instead.
+  function keepHTMLInItsBlock(engine) {
+    ["Md2VditorIRDOM", "SpinVditorIRDOM", "HTML2VditorIRDOM"].forEach(function (name) {
+      var draw = engine[name];
+      engine[name] = function (text) {
+        var mark = "ouroheld";
+        while (text.indexOf(mark) !== -1) { mark += "x"; }
+        var held = holdSelfClosedTags(text, "div " + mark);
+        return withHTMLInItsBlock(draw.call(this, held).split("div " + mark).join(""));
+      };
+    });
+  }
+
+  // Lute takes all the text after these three for their content too. As a <div>, the tag is a block that ends at a blank
+  // line. In the page, where a block's source is, "<", ">" and the quotes are written as entities, and the cursor is a
+  // <wbr>, which can be inside the tag.
+  function holdSelfClosedTags(text, mark) {
+    var caret = text.indexOf("<wbr>"), plain = caret < 0 ? text : text.slice(0, caret) + text.slice(caret + 5);
+    var tag = /(<|&lt;)(script|style|textarea)(?=[\s\/])(?:"[^"]*"|'[^']*'|&quot;(?:(?!&quot;)[^<])*&quot;|(?!&[lg]t;|&quot;)[^"'<>])*?\/(?:>|&gt;)/gi;
+    var out = "", from = 0, found;
+    while ((found = tag.exec(plain))) {
+      // Anywhere but at the start of its line, the tag isn't a block.
+      var before = plain.slice(Math.max(0, found.index - 200), found.index);
+      if (!/(?:^|[\n>])[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t>]+)*$/.test(before) || /\n[ \t]*\r?\n/.test(found[0])) { continue; }
+      var next = new RegExp("(?:<|&lt;)(/?)" + found[2] + "(?=[\\s/>&])", "gi");
+      next.lastIndex = tag.lastIndex;
+      var other = next.exec(plain);
+      if (other && other[1]) { continue; }
+      var at = found.index + found[1].length + (caret >= 0 && caret < found.index + found[1].length ? 5 : 0);
+      out += text.slice(from, at) + mark;
+      from = at;
+    }
+    return out + text.slice(from);
+  }
+
+  function withHTMLInItsBlock(html) {
+    var block = /<code data-type="html-block">([^<]*(?:<wbr>[^<]*)?)<\/code><\/pre><pre class="vditor-ir__preview" data-render="\d">/g;
+    var out = "", from = 0, found;
+    while ((found = block.exec(html))) {
+      var start = block.lastIndex, source = found[1].replace("<wbr>", ""), plain = document.createElement("div");
+      plain.innerHTML = source;
+      var end = start + plain.textContent.length;
+      if (html.substr(end, 6) !== "</pre>") { end = html.indexOf("</pre></div>", start); }
+      if (end < 0) { break; }
+      out += withEscapedWords(html.slice(from, start)) + previewInItsBlock(html.slice(start, end), source);
+      from = block.lastIndex = end;
+    }
+    return out + withEscapedWords(html.slice(from));
+  }
+
+  // Lute leaves these as they are too: a link's title and label, a code block's language, a heading's id and the
+  // definitions of links and footnotes. Each ends at the markup Lute writes after it, as its words can hold any other.
+  function withEscapedWords(html) {
+    var words = "((?:(?! data-block=\")[\\s\\S])*?)", caret = "(?:<wbr>)?";
+    function escaped(all, open, words) { return open + words.replace(/<(?!wbr>)/g, "&lt;"); }
+    [
+      '(<span class="vditor-ir__marker vditor-ir__marker--title">)' + words + "(?=</span>" + caret + '<span class="vditor-ir__marker vditor-ir__marker--paren">' + caret + "\\))",
+      '(<span class="vditor-ir__marker vditor-ir__marker--link">)' + words + "(?=</span>" + caret + ' ?(?:<span class="vditor-ir__marker|</span>|<img ))',
+      '(<span data-type="heading-id"[^<>]*>)([^}]*\\})(?=' + caret + "</span>)",
+      '(<div [^<>]*data-type="link-ref-defs-block">)' + words + "(?=\\n" + caret + "</div>)",
+      '(<div data-type="footnotes-def">)(\\[\\^[^\\]]*\\]: )'
+    ].forEach(function (place) { html = html.replace(new RegExp(place, "g"), escaped); });
+    // These two are written in an attribute as well.
+    html = html.replace(/(<h[1-6] [^<>]*? id="ir-)([^\n]*?)(?=" data-marker="[#=-]">)/g, inAttribute);
+    return html.replace(/(<span [^<>]*data-type="code-block-info"[^<>]*>\u200b?)(\S*?)(<\/span>(?:<wbr>)?<pre class="[^"]*"><code class="language-)(\2|\S*?)(">[^<]*(?:<wbr>[^<]*)?<\/code><\/pre><pre class="[^"]*"[^<>]*><code class="language-)\4(?=">)/g, function (all, open, info, pre, language, code) {
+      return escaped(all, open, info) + inAttribute(all, pre, language) + inAttribute(all, code, language);
+    });
+    function inAttribute(all, open, words) {
+      return open + (/[<>]/.test(words) ? words.replace(/"/g, "&quot;").replace(/</g, "&lt;") : words);
+    }
+  }
+
+  function previewInItsBlock(html, source) {
+    var page = document.createElement("template");
+    // A template runs no scripts, so it would read <noscript> as an ordinary tag. The page reads it as it does <noembed>.
+    page.innerHTML = "<pre>" + html.replace(/(<\/?)noscript(?=[\s\/>])/gi, "$1noembed") + "</pre><i></i>";
+    var own = page.content.firstChild, next = own.nextSibling;
+    if (own.nodeName === "PRE" && next && !next.nextSibling) {
+      if (next.nodeName === "I" && !next.firstChild) { return html; }
+      // "<small>" or "<a name=x />" styles or links all that follows, and most of these would be written into it.
+      var styles = [];
+      for (var style = next; style.firstChild; style = style.firstChild) { styles.push(style.nodeName); }
+      if (styles.every(function (name) { return /^(?:B|EM|FONT|I|S|STRIKE|STRONG)$/.test(name); })) { return html; }
+      if (!/<\/?noscript/i.test(html)) { return own.innerHTML; }
+    }
+    return "<code>" + source + "</code>";
+  }
+
   // Lute takes every bar in a table cell for the start of the next one, writes the bar of `a \| b` without its backslash,
   // and drops a space in front of one that has it. So it gets a letter in the bar's place, both ways.
   var CELL_BAR = "\ufdd0";
@@ -2804,12 +2894,13 @@
 
   function create() {
     ready = false;
+    var mayHoldHTML = state.mode !== "sv" && /<[a-z!?\/]|&(?:lt|#)/i.test(state.value);
     document.body.classList.toggle("ouro-source-mode", state.mode === "sv");
     vditor = new Vditor("editor", {
       cdn: "vditor",
       lang: "en_US",
       mode: state.mode,
-      value: withOpeningRule(state.value),   // Vditor reads this before keepOpeningRules is in place
+      value: mayHoldHTML ? "" : withOpeningRule(state.value),   // Vditor reads this before the guards are in place
       placeholder: "Start writing — Markdown renders as you type.",
       theme: state.uiTheme,
       cache: { enable: false },
@@ -2850,6 +2941,7 @@
       after: function () {
         ready = true;
         keepPicturesOutOf(window.Lute);
+        if (state.mode !== "sv") { keepHTMLInItsBlock(vditor.vditor.lute); }   // first, so it sees just what Lute writes
         keepTextBelowClosedTags(vditor.vditor.lute);
         keepPastedBars(vditor.vditor.lute);
         if (state.mode === "sv") {
@@ -2864,7 +2956,7 @@
           keepOpeningRules(vditor.vditor.lute);   // last, so it reads the text as it will be saved
         }
         keepPicturesOutOf(vditor.vditor.lute);
-        if (state.mode === "sv" || /\\\||\$\$/.test(state.value) || holdCellSpaces(state.value) !== state.value ||
+        if (mayHoldHTML || state.mode === "sv" || /\\\||\$\$/.test(state.value) || holdCellSpaces(state.value) !== state.value ||
             document.querySelector('#editor .vditor-ir [data-type="code-block"] > .vditor-ir__marker--pre:first-child')) {
           vditor.setValue(state.value, true);   // Vditor read the text before these guards were in place
         }
