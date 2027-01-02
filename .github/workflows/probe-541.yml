@@ -6,34 +6,14 @@ on:
 permissions:
   contents: read
 jobs:
-  export:
-    runs-on: macos-26
-    timeout-minutes: 20
-    env:
-      OURO_MD_TELEMETRY_DISABLED: '1'
-      OURO_MD_ALLOW_UNCONFIGURED_TELEMETRY: '1'
-    steps:
-      - uses: actions/checkout@v5
-      - name: What an exported page shows
-        run: |
-          cd "$RUNNER_TEMP"; v=0.9.223
-          curl -fsSL --retry 3 -o app.dmg "https://github.com/ourostack/ouro-md/releases/download/v$v/Ouro-MD-$v.dmg"
-          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/vol" app.dmg >/dev/null
-          app="$(find "$PWD/vol/Ouro MD.app/Contents/MacOS" -type f | head -1)"
-          swiftc -o seen "$GITHUB_WORKSPACE/.github/probe/seen.swift"
-          for t in '<br />' '<iframe src="about:blank" />' '<textarea />' '<title />' '<script />' '<style />'; do
-            printf 'Top line\n\n%s\n\nMiddle words\n\nLast\n' "$t" > a.md
-            "$app" --render a.md > a.html; echo "=== $t"; grep -n -A6 'Top line' a.html; echo "--- seen"; ./seen a.html
-          done
   see:
-    if: false
     name: ${{ matrix.v }}
     runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        v: ['0.9.223', 'branch']
+        v: ['0.9.232']
     env:
       OURO_MD_TELEMETRY_DISABLED: '1'
       OURO_MD_ALLOW_UNCONFIGURED_TELEMETRY: '1'
