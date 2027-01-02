@@ -1,0 +1,41 @@
+name: Restore the built Swift packages
+description: >
+  Puts back the fetched and compiled Swift packages that package-cache.yml saved from main, so a job compiles little besides Ouro MD itself.
+  Nothing depends on it: without a saved copy, the job fetches and compiles the packages as before.
+inputs:
+  build:
+    description: Which build to restore, debug or coverage. Their compiler flags differ, so each has its own copy.
+    required: true
+  lookup-only:
+    description: Only say whether there is a copy for exactly these packages.
+    default: "false"
+outputs:
+  hit:
+    description: true when the copy is for exactly these packages.
+    value: ${{ steps.restore.outputs.cache-hit }}
+  key:
+    description: The name this copy has or should get. Empty when the Mac doesn't say which Xcode it has.
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - id: toolchain
+      shell: bash
+      run: |
+        xcode="$(xcodebuild -version | awk '/Build version/ { print $3 }')" || true
+        [[ -z "$xcode" ]] || echo "id=$(uname -m)-$xcode" >> "$GITHUB_OUTPUT"
+    # After a package update the newest older copy still helps: SwiftPM compiles the packages that changed. Another Xcode's
+    # copy never does. This file and the workflow are in the name because a saved copy can't be replaced, only renamed.
+    - id: restore
+      if: steps.toolchain.outputs.id != ''
+      continue-on-error: true
+      uses: actions/cache/restore@v5
+      with:
+        path: .build
+        key: swift-packages-${{ inputs.build }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Package.resolved', 'Package.swift', '.github/workflows/package-cache.yml', '.github/actions/restore-packages/action.yml') }}
+        restore-keys: swift-packages-${{ inputs.build }}-${{ steps.toolchain.outputs.id }}-
+        lookup-only: ${{ inputs.lookup-only }}
+    # A copy that broke off while unpacking leaves its first files behind, and the restore still counts as passed.
+    - if: inputs.lookup-only != 'true' && steps.restore.outputs.cache-matched-key == ''
+      shell: bash
+      run: rm -rf .build

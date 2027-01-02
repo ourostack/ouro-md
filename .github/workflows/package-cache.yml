@@ -1,0 +1,67 @@
+name: Package cache
+
+# Keeps the Swift packages Ouro MD pins compiled, so the checks before a merge don't each fetch and compile them again (#578).
+# Only main saves them: pull requests and the merge queue can read what main saved, but not what another pull request did.
+# The schedule is for a new Xcode on the Mac image, and for a copy GitHub dropped. With nothing to do it's over in a minute.
+on:
+  push:
+    branches: [main]
+    paths:
+      - Package.resolved
+      - Package.swift
+      - .github/actions/restore-packages/**
+      - .github/workflows/package-cache.yml
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-cache-${{ github.ref }}
+
+jobs:
+  save:
+    name: Save the built packages
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - id: debug
+        uses: ./.github/actions/restore-packages
+        with:
+          build: debug
+          lookup-only: true
+      - id: coverage
+        uses: ./.github/actions/restore-packages
+        with:
+          build: coverage
+          lookup-only: true
+      - name: Fetch the Swift packages
+        if: steps.debug.outputs.hit != 'true' || steps.coverage.outputs.hit != 'true'
+        run: ./scripts/fetch-packages.sh
+      # Ouro MD's own files are left out, so every check compiles those itself.
+      - name: Build for Swift tests
+        if: steps.debug.outputs.hit != 'true' && steps.debug.outputs.key != ''
+        run: &build |
+          swift build --build-tests $FLAGS
+          rm -rf .build/*/debug/{OuroMD,ouro-md}* .build/*/debug/Modules/OuroMD*
+          du -sh .build
+      - name: Save it
+        if: steps.debug.outputs.hit != 'true' && steps.debug.outputs.key != ''
+        uses: actions/cache/save@v5
+        with:
+          path: .build
+          key: ${{ steps.debug.outputs.key }}
+      - name: Build for Coverage
+        if: steps.coverage.outputs.hit != 'true' && steps.coverage.outputs.key != ''
+        env:
+          FLAGS: --enable-code-coverage
+        run: *build
+      - name: Save that
+        if: steps.coverage.outputs.hit != 'true' && steps.coverage.outputs.key != ''
+        uses: actions/cache/save@v5
+        with:
+          path: .build
+          key: ${{ steps.coverage.outputs.key }}

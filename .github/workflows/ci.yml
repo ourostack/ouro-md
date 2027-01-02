@@ -120,6 +120,11 @@ jobs:
       - name: Verify shared shell dependency freshness
         # A pull request brings the current shell; what the shell merged since then doesn't turn main or the merge queue red.
         run: ./scripts/check-shell-dependency.sh ${{ github.event_name != 'pull_request' && '--allow-newer' || '' }}
+      - name: Restore the built Swift packages
+        if: env.MAC == 'true'
+        uses: ./.github/actions/restore-packages
+        with:
+          build: debug
       # After the pin check above: resolving would add a pin that is missing.
       # Its own check, that a failed fetch is tried again, mostly waits, so it runs beside the real one.
       - name: Fetch the Swift packages
@@ -344,6 +349,10 @@ jobs:
           xcodebuild -version
           swift --version
           xcrun --sdk macosx --show-sdk-version
+      - name: Restore the built Swift packages
+        uses: ./.github/actions/restore-packages
+        with:
+          build: debug
       - name: Fetch the Swift packages
         run: ./scripts/fetch-packages.sh
       - name: Build
@@ -422,6 +431,10 @@ jobs:
           xcodebuild -version
           swift --version
           xcrun --sdk macosx --show-sdk-version
+      - name: Restore the built Swift packages
+        uses: ./.github/actions/restore-packages
+        with:
+          build: coverage
       - name: Fetch the Swift packages
         run: ./scripts/fetch-packages.sh
       - name: Enforce 100% line+region coverage on pure support targets
