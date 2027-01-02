@@ -146,9 +146,10 @@ def broke(job):
                                       for note in api(f"repos/{REPO}/check-runs/{job['id']}/annotations"))
 
 
-def on_a_mac(job):
-    """A build that needs no Mac runs "Swift tests" on Linux, without the tests. Its pass says nothing about them."""
-    return not any(label.startswith("ubuntu") for label in job["labels"])
+def tells_of_main(job):
+    """A build that needs no Mac runs "Swift tests" on Linux, without the tests. Its pass says nothing about them. Any other job
+    that runs on Linux always does."""
+    return job["name"] != "Swift tests" or not any(label.startswith("ubuntu") for label in job["labels"])
 
 
 def tries(run, jobs):
@@ -329,7 +330,7 @@ def look(dry_run, lost):
     @functools.cache
     def on_main(job):
         """How this job went on main, oldest first, and whether it's running or waiting there."""
-        here = [j for j in jobs_on_main() if j["name"] == job and on_a_mac(j)]
+        here = [j for j in jobs_on_main() if j["name"] == job and tells_of_main(j)]
         done = [{"began": seconds(j["started_at"]), "ended": seconds(j["completed_at"]), "ok": j["conclusion"] == "success"}
                 for j in here if j["status"] == "completed" and (j["conclusion"] == "success" or broke(j))]
         # A run that was only just asked for has no jobs yet.
@@ -542,8 +543,9 @@ def selftest():
         if (len(gone), out) != want:
             wrong.append(f"{what}: got {(len(gone), out)}, want {want}")
 
-    if on_a_mac({"labels": ["ubuntu-latest"]}) or not on_a_mac({"labels": ["macos-26"]}):
-        wrong.append("only a Mac's run says how the tests do on main")
+    for name, label, want in [("Swift tests", "ubuntu-latest", False), ("Swift tests", "macos-26", True), ("Script checks", "ubuntu-latest", True)]:
+        if tells_of_main({"name": name, "labels": [label]}) != want:
+            wrong.append(f"whether {name} on {label} says how main does: want {want}")
 
     old, new = "2026-01-01T00:00:00Z", "2026-01-01T00:59:00Z"
     runs = [{"head_sha": sha, "status": status, "created_at": at} for sha, status, at in

@@ -38,17 +38,19 @@ typing_classes() {
   done
 }
 
-# What to run side by side, one line each. Classes that use the clipboard share a line, so they run one after another.
+# What to run side by side, one line each. Classes that use the clipboard share a line, so they run one after another. That
+# line goes first: together they can take the longest, and the others fill in beside them.
 typing_queue() {
-  local class clipboard=""
+  local class clipboard="" others=""
   while IFS= read -r class; do
     if grep -lE "class ${class} *:" "$tests_dir"/*.swift | xargs grep -q 'NSPasteboard\.general'; then
       clipboard="${clipboard:+$clipboard,}OuroMDTests.${class}"
     else
-      echo "OuroMDTests.${class}"
+      others="${others}OuroMDTests.${class}"$'\n'
     fi
   done < <(typing_classes)
   [[ -z "$clipboard" ]] || echo "$clipboard"
+  printf '%s' "$others"
 }
 
 # Xcode 27 builds one bundle per test target; Xcode 26 builds one combined bundle.

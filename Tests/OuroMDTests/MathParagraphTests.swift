@@ -32,10 +32,11 @@ final class MathParagraphTests: XCTestCase {
             (view as? WKWebView) ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
         }
         host.layoutSubtreeIfNeeded()
+        web = try XCTUnwrap(editor(in: host))
+        // Before the page loads: WebKit slows a hidden page, its loading included.
+        web.configuration.preferences.inactiveSchedulingPolicy = .none
         for _ in 0..<200 where !model.isReady { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(model.isReady)
-        web = try XCTUnwrap(editor(in: host))
-        web.configuration.preferences.inactiveSchedulingPolicy = .none
     }
 
     override func tearDown() async throws {
@@ -145,18 +146,20 @@ final class MathParagraphTests: XCTestCase {
     }
 
     func testEditingInlineDoubleDollarMathKeepsTheSentence() async throws {
-        for line in [
-            "The area is $$x^2$$ here.",
-            "- The area is $$x^2$$ here.",
-            "> The area is $$x^2$$ here.",
-            "| Value |\n| --- |\n| The area is $$x^2$$ here. |",
-            "The area is $$x^2$$ and $$y$$ here."
-        ] {
+        try await checkEditingInlineMath(in: ["The area is $$x^2$$ here.", "The area is $$x^2$$ and $$y$$ here."])
+    }
+
+    func testEditingInlineDoubleDollarMathInAListQuoteOrTableKeepsTheSentence() async throws {
+        try await checkEditingInlineMath(in: ["- The area is $$x^2$$ here.", "> The area is $$x^2$$ here.",
+                                              "| Value |\n| --- |\n| The area is $$x^2$$ here. |"])
+    }
+
+    private func checkEditingInlineMath(in lines: [String]) async throws {
+        for line in lines {
             for (find, insertion) in [("First", "!"), ("The", " large"), ("x^2", "+1"), (" here.", "!")] {
                 let original = "First\n\n" + line + "\n"
                 let saved = try await web.callAsyncJavaScript("""
                 window.ouro.setValue(markdown);
-                await new Promise(done => setTimeout(done, 300));
                 \(Self.untilAFormulaIsDrawn)
                 const page = document.querySelector('.vditor-ir .vditor-reset');
                 const formula = page.querySelector('[data-type="inline-node"] .vditor-ir__preview .katex');
