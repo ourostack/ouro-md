@@ -925,6 +925,7 @@ final class PasteTableAndFormattingTests: XCTestCase {
             const word = document.createRange(), at = walk.currentNode.data.indexOf('kg');
             word.setStart(walk.currentNode, at); word.setEnd(walk.currentNode, at + 2);
             const box = word.getBoundingClientRect();
+            window.clickedTwice = new Promise(done => document.addEventListener('click', event => { if (event.detail === 2) setTimeout(done); }));
             return [box.left + box.width / 2, box.top + box.height / 2];
             """, contentWorld: .page) as? [Double]
             let middle = try XCTUnwrap(place)
@@ -936,8 +937,11 @@ final class PasteTableAndFormattingTests: XCTestCase {
                     if type == .leftMouseDown { web.mouseDown(with: event) } else { web.mouseUp(with: event) }
                 }
             }
-            try await Task.sleep(for: .milliseconds(300))
-            let selected = try await web.evaluateJavaScript("getSelection().toString()") as? String
+            // WebKit gives the page one press at a time, so on a busy Mac the second can come well after the first.
+            let selected = try await web.callAsyncJavaScript("""
+            await Promise.race([window.clickedTwice, new Promise(done => setTimeout(done, 5000))]);
+            return getSelection().toString();
+            """, contentWorld: .page) as? String
             XCTAssertEqual(selected, "kg", "The double-click has to select the word")
             let saved = try await pasteAtCaret(text)
             XCTAssertTrue(saved.range(of: "\\| Swift \\| \(expected) +\\|", options: .regularExpression) != nil, "\(cell), \(text): " + saved.debugDescription)
