@@ -312,9 +312,8 @@ final class PasteTableAndFormattingTests: XCTestCase {
     /// ourostack/ouro-md#560
     func testTextBelowASelfClosedTagIsPrinted() async throws {
         let all = ["<iframe src=\"about:blank\" />", "<title />", "<textarea />", "<script />", "<style />"]
-        // Rich text drops what's below the first two when it opens the file (ourostack/ouro-md#541).
-        for (page, tags) in [("lute.Md2HTML(text)", all), ("lute.VditorIRDOM2HTML(lute.Md2VditorIRDOM(text))", Array(all.dropFirst(2)))] {
-            for tag in tags {
+        for page in ["lute.Md2HTML(text)", "lute.VditorIRDOM2HTML(lute.Md2VditorIRDOM(text))"] {
+            for tag in all {
                 let found = try await web.callAsyncJavaScript("""
                 const lute = window.__ouroEditor.vditor.lute;
                 const printed = new DOMParser().parseFromString('<article>' + \(page) + '</article>', 'text/html');
