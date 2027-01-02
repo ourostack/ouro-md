@@ -3646,11 +3646,39 @@
     return !!(first || last);
   }
 
-  // A paste deletes the selection first. Words pasted over part of a phrase belong to it, as typed ones do.
-  var pasting = false;
-  function startPaste() {
+  // A paste deletes the selection first. Pasted words belong to the phrase, as typed ones do.
+  var pasting = false, pasteData = null, pasteInPhrase = null;
+  function startPaste(dt) {
     pasting = true;
-    setTimeout(function () { pasting = false; }, 0);
+    pasteData = dt;
+    pasteInPhrase = null;
+    setTimeout(function () { pasting = false; pasteData = null; pasteInPhrase = null; }, 0);
+  }
+
+  function pasteFitsPhrase() {
+    if (pasteInPhrase === null) {
+      var text = pasteData && pasteData.getData("text/plain"), html = pasteData && pasteData.getData("text/html");
+      var blocks = text && pastedBlocks(text, html);
+      pasteInPhrase = !!(text && /^\S(?:[\s\S]*\S)?$/.test(text) && blocks.length === 1 &&
+        blocks[0].tagName === "P" && !blocks[0].querySelector(".vditor-ir__node"));
+    }
+    return pasteInPhrase;
+  }
+
+  // Vditor keeps the original range across deletion, so move hidden marker edges before it reads that range.
+  function normalizePasteSelection() {
+    var sel = window.getSelection(), range = sel.rangeCount && sel.getRangeAt(0);
+    if (!range || range.collapsed) { return; }
+    var start = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    var end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+    if (!start || !end) { return; }
+    var phrase = start.closest('[data-type="strong"],[data-type="em"],[data-type="s"]'), words = phrase && wordsOf(phrase);
+    if (!phrase || !phrase.contains(end) || !words || phrase.closest(".vditor-ir__node--expand") ||
+        !(start.closest(".vditor-ir__marker") || end.closest(".vditor-ir__marker")) ||
+        !pasteFitsPhrase() || !textOf(words) || textOf(range.cloneContents()) !== textOf(words)) { return; }
+    var clean = rangeOfWords(range);
+    sel.removeAllRanges();
+    sel.addRange(clean);
   }
 
   function selectWholeMarkers(typed) {
@@ -3693,7 +3721,7 @@
         return;
       }
       var stars = /^(strong|em|s)$/.test(node.dataset.type);
-      if (startsIn && endsIn && ((typed && (typesWords || !stars)) || (pasting && !(atStart && atEnd)))) {
+      if (startsIn && endsIn && ((typed && (typesWords || !stars)) || (pasting && (!(atStart && atEnd) || pasteFitsPhrase())))) {
         if (atStart) { range.setStart(whole.startContainer, whole.startOffset); }
         if (atEnd) { range.setEnd(whole.endContainer, whole.endOffset); }
         changed = true;
@@ -5448,7 +5476,7 @@
   function onTransfer(e) {
     var dt = e.clipboardData || e.dataTransfer;
     if (!dt) { return; }
-    if (e.type === "paste") { startPaste(); }
+    if (e.type === "paste") { startPaste(dt); }
     // Smart link: pasting a URL over a selection wraps it as a Markdown link.
     if (e.type === "paste" && dt.getData) {
       var text = dt.getData("text/plain");
@@ -5463,6 +5491,7 @@
     if (!dt.files || dt.files.length === 0) {
       if (e.type === "drop") { pasteDrop(e, dt); if (!e.defaultPrevented) { dropInSource(e, dt); } }
       if (e.type === "paste") {
+        if (state.mode === "ir") { normalizePasteSelection(); }
         if (!e.ouroCleaned) { pasteCleaned(e, dt); }
         if (!e.defaultPrevented) { pasteRule(e, dt); }
         if (!e.defaultPrevented) { pasteHeadings(e, dt); }
