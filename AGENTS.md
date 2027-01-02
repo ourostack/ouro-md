@@ -45,6 +45,7 @@
 - The pull request `next-version.yml` opens changes only the version, so it runs `Swift tests` alone, with the tests `Coverage` otherwise runs. A commit somebody else pushes to it runs all four, and so does the merge queue.
 - Every push to `main` that changes `Sources/` runs the full window-chrome capture. A red `main` run is fixed by whoever merged the change that turned it red, before their next pull request; if that agent is gone, the next agent to open a pull request here owns it.
 - The capture also renders three old releases, to prove its test still catches their faults. It remembers a pass and renders them again only when the test, `run-hosted-native-proof.sh`, the workflow, Xcode or the Mac image changes. Their steps showing as skipped is normal.
+- `Swift tests`, `Coverage` and `Native scenario verifier` start from the packages `package-cache.yml` compiled on `main` (`.github/actions/restore-packages`), so they compile little besides Ouro MD itself. The verifier's file watcher check is the exception: its thread sanitizer needs the packages compiled its own way. Just after a package update or a new Xcode, until that workflow has run, a job compiles what's missing and takes up to about two minutes longer. Only `main` saves a copy; don't save one from a pull request.
 - Don't add a macOS job to every pull request when a step in an existing job will do: the organization shares five macOS slots, and each extra job waits for one.
 
 ## The merge queue
