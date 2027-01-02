@@ -17,7 +17,8 @@
 # that is a slowdown, not a stall. OURO_TEST_STALL_RETRY=0 turns the retry off.
 #
 # CI splits the suite over two jobs. OURO_TEST_SHARE=typing runs the classes that open the editor's page, which mostly
-# wait for it: each class in a process of its own, OURO_TEST_JOBS (default 3) at a time. OURO_TEST_SHARE=rest runs every
+# wait for it: each class in a process of its own, OURO_TEST_JOBS (default 3) at a time. A class with more than
+# OURO_TEST_PART (default 12) tests runs in parts, so one long class can't hold up the job. OURO_TEST_SHARE=rest runs every
 # other test. typing_classes below picks the classes by what their files say, so a new one needs no list. Without a share
 # the whole suite runs, one test after another.
 set -euo pipefail
@@ -38,18 +39,28 @@ typing_classes() {
   done
 }
 
-# What to run side by side, one line each. Classes that use the clipboard share a line, so they run one after another. That
-# line goes first: together they can take the longest, and the others fill in beside them.
+# What to run side by side, one line each: a name, a tab, and what xctest should run. Reads the names of all tests, as
+# `swift test list` writes them. Classes that use the clipboard share a line, so they run one after another. That line goes
+# first, because it can't be split; the others fill in beside it. A long class is dealt out over several lines, like cards, so
+# that slow tests that sit together in the file don't end up in the same part.
 typing_queue() {
-  local class clipboard="" others=""
+  local class tests clipboard="" others=""
+  tests="$(cat)"
   while IFS= read -r class; do
     if grep -lE "class ${class} *:" "$tests_dir"/*.swift | xargs grep -q 'NSPasteboard\.general'; then
       clipboard="${clipboard:+$clipboard,}OuroMDTests.${class}"
     else
-      others="${others}OuroMDTests.${class}"$'\n'
+      others="${others}$(awk -v class="OuroMDTests.${class}" -v most="${OURO_TEST_PART:-12}" '
+        index($0, class "/") == 1 { test[n++] = $0 }
+        END {
+          if (n <= most) { print class "\t" class; exit }
+          parts = int((n + most - 1) / most)
+          for (i = 0; i < n; i++) part[i % parts] = part[i % parts] (i < parts ? "" : ",") test[i]
+          for (i = 0; i < parts; i++) print class " part " i + 1 " of " parts "\t" part[i]
+        }' <<< "$tests")"$'\n'
     fi
   done < <(typing_classes)
-  [[ -z "$clipboard" ]] || echo "$clipboard"
+  [[ -z "$clipboard" ]] || printf '%s\t%s\n' "$clipboard" "$clipboard"
   printf '%s' "$others"
 }
 
@@ -59,20 +70,25 @@ test_bundle() {
   find .build -type d \( -name "$1.xctest" -o -name '*PackageTests.xctest' \) ! -path '*dSYM*' -exec ls -dt {} + 2>/dev/null | head -1
 }
 
-if [[ "${1:-}" == "--run-classes" ]]; then
+if [[ "${1:-}" == "--run-line" ]]; then
   # One line of the queue: run_typing_share calls this.
-  classes="$2" bundle="$3" logs="$4" started="$SECONDS" status=0
-  out="$logs/${classes//,/+}.log"
-  xcrun xctest -XCTest "$classes" "$bundle" > "$out" 2>&1 || status=$?
-  # A class that is gone or empty would otherwise pass without a test.
-  IFS=, read -r -a each <<< "$classes"
-  for class in "${each[@]}"; do
-    if ! grep -qF "Test Case '-[${class} " "$out"; then
-      echo "error: ${class} ran no tests" >> "$out"
+  number="$2" bundle="$3" logs="$4" started="$SECONDS" status=0
+  IFS=$'\t' read -r name selected < <(sed -n "${number}p" "$logs/queue.tsv")
+  out="$logs/${name//[, ]/-}.log"
+  xcrun xctest -XCTest "$selected" "$bundle" > "$out" 2>&1 || status=$?
+  # A class or test that is gone would otherwise pass without running.
+  IFS=, read -r -a each <<< "$selected"
+  for item in "${each[@]}"; do
+    case "$item" in
+      */*) case_line="Test Case '-[${item%%/*} ${item#*/}]'" ;;
+      *) case_line="Test Case '-[${item} " ;;
+    esac
+    if ! grep -qF -- "$case_line" "$out"; then
+      echo "error: ${item} ran no tests" >> "$out"
       status=1
     fi
   done
-  echo "==> ${classes}: $([[ "$status" -eq 0 ]] && echo passed || echo "FAILED (exit $status)") in $((SECONDS - started)) s"
+  echo "==> ${name}: $([[ "$status" -eq 0 ]] && echo passed || echo "FAILED (exit $status)") in $((SECONDS - started)) s"
   [[ "$status" -eq 0 ]] || exit 1
   exit 0
 fi
@@ -84,6 +100,11 @@ if [[ "${1:-}" == "--selftest" ]]; then
   mkdir -p "$work/bin" "$work/OuroMDTests.xctest"
   cat > "$work/bin/swift" <<'STUB'
 #!/usr/bin/env bash
+if [[ "$1 $2" == "test list" ]]; then
+  echo "OuroMDTests.TypingTests/testTyping"
+  for number in $(seq "${STUB_LONG_TESTS:-1}"); do echo "OuroMDTests.LongTypingTests/test$number"; done
+  exit "${STUB_LIST_STATUS:-0}"
+fi
 echo "swift arguments: $*"
 [[ -z "${STUB_NO_TESTS:-}" ]] || exit 0
 echo "Test Case '-[OuroMDTests.FastTests testQuick]' passed (0.100 seconds)."
@@ -97,10 +118,11 @@ STUB
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_XCRUN_CALLS"
 [[ "$1" == "xctest" && "$2" == "-XCTest" ]] || exit 64
-if [[ "$3" != */* ]]; then
-  for class in ${3//,/ }; do
-    [[ "$class" != "${STUB_EMPTY_CLASS:-}" ]] || continue
-    echo "Test Case '-[${class} testTyping]' passed (1.000 seconds)."
+if [[ "$3" != OuroMDTests.PrintTests/* ]]; then
+  for item in ${3//,/ }; do
+    [[ "$item" != "${STUB_EMPTY_CLASS:-}" ]] || continue
+    [[ "$item" == */* ]] || item="$item/testTyping"
+    echo "Test Case '-[${item%%/*} ${item#*/}]' passed (1.000 seconds)."
   done
   [[ "$3" != "${STUB_FAILING_CLASS:-}" ]] || exit 1
   exit 0
@@ -169,6 +191,15 @@ STUB
   expect clipboard-classes-run-in-turn 0 3 "OuroMDTests.CopyTests,OuroMDTests.PasteTests: passed" "" "${made_up[@]}" OURO_TEST_SHARE=typing
   expect failing-class-fails-the-share 1 3 "OuroMDTests.TypingTests: FAILED" "" "${made_up[@]}" OURO_TEST_SHARE=typing STUB_FAILING_CLASS=OuroMDTests.TypingTests
   expect class-without-tests-fails 1 3 "OuroMDTests.PasteTests ran no tests" "" "${made_up[@]}" OURO_TEST_SHARE=typing STUB_EMPTY_CLASS=OuroMDTests.PasteTests
+  long=("${made_up[@]}" OURO_TEST_SHARE=typing STUB_LONG_TESTS=5 OURO_TEST_PART=2)
+  expect long-class-runs-in-parts 0 5 "OuroMDTests.LongTypingTests part 3 of 3: passed" "LongTypingTests: " "${long[@]}"
+  if ! grep -q "LongTypingTests/test1,OuroMDTests.LongTypingTests/test4 " "$work/long-class-runs-in-parts.calls" \
+    || [[ "$(grep -o 'LongTypingTests/test[0-9]' "$work/long-class-runs-in-parts.calls" | sort -u | wc -l | tr -d ' ')" != 5 ]]; then
+    echo "selftest FAIL long-class-runs-in-parts: not every test was dealt out" >&2
+    failures=$((failures + 1))
+  fi
+  expect test-missing-from-a-part-fails 1 5 "LongTypingTests/test4 ran no tests" "" "${long[@]}" STUB_EMPTY_CLASS=OuroMDTests.LongTypingTests/test4
+  expect failed-list-runs-no-class 1 0 "could not list the tests" "passed in" "${made_up[@]}" OURO_TEST_SHARE=typing STUB_LIST_STATUS=1
   expect failed-build-runs-no-class 1 0 "arguments: build" "passed in" "${made_up[@]}" OURO_TEST_SHARE=typing STUB_SWIFT_STATUS=1
   expect rest-share-skips-the-same-classes 0 0 "arguments: test --skip ^OuroMDTests\\\\.(${listed})/" "--filter" "${made_up[@]}" OURO_TEST_SHARE=rest
   expect no-share-runs-everything 0 0 "arguments: test$" "" STUB_FIRST_SECONDS=3.000
@@ -187,15 +218,17 @@ timings="${OURO_TEST_TIMINGS:-.build/ouro-test-timings.tsv}"
 mkdir -p "$(dirname "$log")" "$(dirname "$timings")"
 
 run_typing_share() {
-  local logs bundle queue status=0
+  local logs bundle tests status=0
   logs="$(dirname "$log")/ouro-typing-share"
   swift build --build-tests "$@" || return
   bundle="${OURO_TEST_BUNDLE:-$(test_bundle OuroMDTests)}"
-  queue="$(typing_queue)"
-  [[ -n "$queue" ]] || { echo "error: found no test class that opens the editor's page" >&2; return 1; }
+  tests="$(swift test list --skip-build "$@")" || { echo "error: could not list the tests" >&2; return 1; }
   rm -rf "$logs"
   mkdir -p "$logs"
-  xargs -P "${OURO_TEST_JOBS:-3}" -I{} "$self" --run-classes {} "$bundle" "$logs" <<< "$queue" || status=1
+  typing_queue <<< "$tests" > "$logs/queue.tsv"
+  [[ -s "$logs/queue.tsv" ]] || { echo "error: found no test class that opens the editor's page" >&2; return 1; }
+  seq "$(wc -l < "$logs/queue.tsv")" \
+    | xargs -P "${OURO_TEST_JOBS:-3}" -I{} "$self" --run-line {} "$bundle" "$logs" || status=1
   cat "$logs"/*.log
   return "$status"
 }
