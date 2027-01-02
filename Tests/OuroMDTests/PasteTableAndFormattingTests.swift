@@ -766,6 +766,87 @@ final class PasteTableAndFormattingTests: XCTestCase {
         }
     }
 
+    func testTypingBesideASpaceInATableCellKeepsThatSpacePlain() async throws {
+        for other in ["$x$", "$$x$$", "**x**", "*x*", "~~x~~", "`x`", "[x](u)", "<b>x</b>", "<kbd>x</kbd>"] {
+            try await assertEdit("k \(other) z", at: "k ", after: 1, types: ["Q"], saves: "kQ \(other) z")
+            try await assertEdit("k \(other) z", at: " z", after: 1, types: ["Q"], saves: "k \(other) Qz")
+            try await assertEdit("k \(other)", at: "k ", after: 1, types: ["Q", "R"], saves: "kQR \(other)")
+        }
+        try await assertEdit("k z", at: "k z", after: 1, types: ["Q"], saves: "kQ z")
+        try await assertEdit("k z", at: "k z", after: 2, types: ["Q"], saves: "k Qz")
+        try await assertEdit("k $x$ z", at: "k ", after: 1, types: [" ", "Q"], saves: "k Q $x$ z")
+        try await assertEdit("k $x$ z", at: "k ", after: 2, types: [" ", "Q"], saves: "k  Q$x$ z")
+        try await assertEdit("k  $x$ z", at: "k ", after: 1, types: ["Q", "R"], saves: "kQR  $x$ z")
+        try await assertEdit("k z", at: "k z", after: 1, types: [" ", "delete"], saves: "k z")
+    }
+
+    /// Input methods and dead keys (Option-E, then E) don't go through `insertText`.
+    func testComposingBesideASpaceInATableCellKeepsThatSpacePlain() async throws {
+        try await assertEdit("k $x$ z", at: "k ", after: 1, composes: "\u{e9}", saves: "k\u{e9} $x$ z")
+        try await assertEdit("k $x$ z", at: " z", after: 1, composes: "\u{e9}", saves: "k $x$ \u{e9}z")
+    }
+
+    func testDeletingBesideASpaceInATableCellKeepsThatSpacePlain() async throws {
+        try await assertEdit("ka $x$ z", at: "ka ", after: 2, types: ["delete"], saves: "k $x$ z")
+        try await assertEdit("k $x$ az", at: " az", after: 2, types: ["delete"], saves: "k $x$ z")
+        try await assertEdit("k a$x$", at: "k a", after: 3, types: ["delete"], saves: "k $x$")
+        try await assertEdit("see the cat", at: "see the cat", after: 7, types: ["delete", "delete", "delete", "delete"], saves: "see cat")
+        // Where plain spaces wouldn't show, they're kept for the word that comes next.
+        try await assertEdit("see the cat", at: "see the cat", after: 7, types: ["delete", "delete", "delete", "a"], saves: "see a cat")
+        try await assertEdit("k a z", at: "k a z", after: 2, types: ["forwardDelete", "b"], saves: "k b z")
+        try await assertEdit("k a", at: "k a", after: 2, types: ["forwardDelete", "b"], saves: "k b")
+        try await assertEdit("k a", at: "k a", after: 3, types: ["delete", "b"], saves: "k b")
+        try await assertEdit("a z", at: "a z", after: 1, types: ["delete", "b"], saves: "b z")
+        try await assertEdit("k **x** a", at: " a", after: 2, types: ["delete", "b"], saves: "k **x** b")
+    }
+
+    func testTypingBesideANonBreakingSpaceInATableCellKeepsIt() async throws {
+        try await assertEdit("k\u{a0}$x$ z", at: "k\u{a0}", after: 1, types: ["Q"], saves: "kQ\u{a0}$x$ z")
+        try await assertEdit("k $x$\u{a0}z", at: "\u{a0}z", after: 1, types: ["Q"], saves: "k $x$\u{a0}Qz")
+        try await assertEdit("k\u{a0} $x$", at: "k\u{a0} ", after: 1, types: ["Q"], saves: "kQ\u{a0} $x$")
+        try await assertEdit("k\u{a0}a", at: "k\u{a0}a", after: 3, types: ["delete", "b"], saves: "k\u{a0}b")
+        try await assertEdit("k \u{a0}a", at: "k \u{a0}a", after: 4, types: ["delete", "b"], saves: "k \u{a0}b")
+        try await assertEdit("ka", at: "ka", after: 1, types: ["\u{a0}"], saves: "k\u{a0}a")
+        try await assertEdit("ka $x$", at: "ka ", after: 1, types: ["\u{a0}", "b"], saves: "k\u{a0}ba $x$")
+    }
+
+    /// Puts the caret in the text that starts at `place`, types or deletes there, and reads what would be saved.
+    private func assertEdit(_ text: String, at place: String, after: Int, types steps: [String] = [], composes composed: String? = nil, saves expected: String,
+                            line: UInt = #line) async throws {
+        model.bridge?.setMarkdown(inCell(text) + "\n")
+        _ = try await web.callAsyncJavaScript("""
+        const page = document.querySelector('.vditor-ir .vditor-reset');
+        for (let i = 0; i < 100; i++) {
+          const root = Array.from(page.querySelectorAll('td')).pop();
+          const walk = root && document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          while (walk && walk.nextNode()) {
+            if (!walk.currentNode.data.startsWith(place)) { continue; }
+            page.focus();
+            getSelection().collapse(walk.currentNode, after);
+            for (const step of steps) {
+              if (/elete$/.test(step)) { document.execCommand(step); } else { document.execCommand('insertText', false, step); }
+            }
+            return;
+          }
+          await new Promise(done => setTimeout(done, 20));
+        }
+        throw new Error('Not found: ' + place + ' in ' + page.innerHTML);
+        """, arguments: ["place": place, "after": after, "steps": steps], contentWorld: .page)
+        if let composed {
+            window.makeFirstResponder(web)
+            let input = try XCTUnwrap(web as AnyObject as? NSTextInputClient)
+            let anywhere = NSRange(location: NSNotFound, length: 0)
+            input.setMarkedText("\u{b4}", selectedRange: NSRange(location: 1, length: 0), replacementRange: anywhere)
+            _ = try await saved()
+            input.insertText(composed, replacementRange: anywhere)
+        }
+        let kept = try await saved().trimmingCharacters(in: .newlines)
+        // A short cell is filled up with spaces to the width of its column.
+        let row = try XCTUnwrap(kept.components(separatedBy: "\n").last).replacingOccurrences(of: " +\\|$", with: "", options: .regularExpression)
+        XCTAssertEqual(row.replacingOccurrences(of: "\u{a0}", with: "⍽"), "| Swift | " + expected.replacingOccurrences(of: "\u{a0}", with: "⍽"),
+                       "\(text), \(steps) at \(place.debugDescription) \(after)", line: line)
+    }
+
     /// ourostack/ouro-md#516
     func testFormattingTouchingABarInATableCellIsRead() async throws {
         for (cell, words) in [(#"_b_\| c"#, "b| c <em:b>"), (#"\|**"b"**"#, "|\"b\" <strong:\"b\">"), (#"a \|_b_\| c"#, "a |b| c <em:b>")] {
