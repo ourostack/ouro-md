@@ -3558,6 +3558,8 @@
         if (!window.getSelection().isCollapsed) { document.execCommand("delete"); }
       }
     }, true);
+    document.addEventListener("beforeinput", noteCellSpaces, true);
+    document.addEventListener("compositionstart", noteCellSpaces, true);
     var replacing = false;
     document.addEventListener("beforeinput", function (e) {
       var typed = e.inputType === "insertText" && e.data;
@@ -5032,7 +5034,7 @@
         keepSpacesAround(sel.getRangeAt(0), text);
       }
       plainSpaces = 0;
-      typedSpaces = null;
+      typedSpaces = cellSpaces = null;
     }
     var range = sel.getRangeAt(0);
     var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
@@ -5242,11 +5244,51 @@
     return true;
   }
 
+  // Typing or deleting beside a space that's already in a cell makes WebKit change its kind too, which would stay in the
+  // file. So this notes the cell's spaces before an edit, and they're put back after it.
+  var cellSpaces = null;
+  function noteCellSpaces(e) {
+    // An input method's edits all count as one, from where it began.
+    if (e.type === "beforeinput" && /Composition/.test(e.inputType)) { return; }
+    var sel = window.getSelection(), cell = state.mode === "ir" && sel.rangeCount && caretCell(), waiting = cellSpaces;
+    cellSpaces = cell && editingSurface().contains(cell) ? lettersAround(cell, sel.getRangeAt(0)) : null;
+    if (!cellSpaces) { return; }
+    var words = wordsOf(cellSpaces);
+    if (waiting && wordsOf(waiting) === words) { cellSpaces = waiting; }
+    cellSpaces.cell = cell;
+    function wordsOf(noted) { return JSON.stringify([noted.front, noted.back]).replace(/\u00a0/g, " "); }
+  }
+  function putCellSpacesBack(typed) {
+    var noted = cellSpaces, cell = caretCell();
+    cellSpaces = null;
+    if (!noted || !cell || cell !== noted.cell) { return; }
+    var now = lettersAround(cell, window.getSelection().getRangeAt(0));
+    var front = kinds(now.front, noted.front), back = kinds(now.back.reverse(), noted.back.slice().reverse()).reverse();
+    if (front.length && /^[ \u00a0]$/.test(typed)) { front[front.length - 1] = typed; }
+    var ahead = /[ \u00a0]*$/.exec(front.join(""))[0].length, behind = /^[ \u00a0]*/.exec(back.join(""))[0].length;
+    // Plain spaces that come together, or at the cell's start or end, don't all show, and typing there would drop one.
+    // So with the caret at such spaces, they wait for the next edit.
+    if (ahead > 1 || (ahead && behind) || (ahead + behind && (ahead === front.length || behind === back.length))) {
+      cellSpaces = { front: front, back: back };
+      return;
+    }
+    keepSpaces(cellLetters(cell), front.concat(back));
+    // The letters there are now, with the kinds of space noted, as far as both are the same.
+    function kinds(letters, before) {
+      var same = true;
+      return letters.map(function (letter, i) {
+        same = same && i < before.length && (letter === before[i] || (/[ \u00a0]/.test(letter) && /[ \u00a0]/.test(before[i])));
+        return same ? before[i] : letter;
+      });
+    }
+  }
+
   // Runs before Vditor reads the page. Until a word follows, the space has to stay non-breaking, or Vditor drops it.
   // One typed on purpose, with Option-Space, stays.
   function plainSpaceBeforeWord(e) {
     if (state.mode === "sv" || /^(insert|delete)Composition/.test(e.inputType)) { return; }
     var word = /^insert(Text|FromComposition)$/.test(e.inputType) && e.data || "";
+    putCellSpacesBack(word);
     if (plainSpaces && /^\S/.test(word) && caretCell()) { breakableSpaces(word, plainSpaces); }
     plainSpaces = word === " " ? plainSpaces + 1 : 0;
     noteTypedSpaces();
@@ -5267,6 +5309,7 @@
   function noteTypedSpaces() { typedSpaces = plainSpaces && caretCell() ? { count: plainSpaces, text: tableToCaret() } : null; }
   function undoStep() { return vditor.vditor.undo[vditor.vditor.currentMode].undoStack.slice(-1)[0]; }
   function recallTypedSpaces() {
+    cellSpaces = null;
     var step = undoStep();
     typedSpaces = step && step.typedSpaces || null;
     plainSpaces = typedSpaces && typedSpaces.text === tableToCaret() ? typedSpaces.count : 0;
@@ -5287,7 +5330,10 @@
     return true;
   }
   function caretMoved(e) {
-    if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) { plainSpaces = 0; }
+    if (e.type === "mousedown" || /^(Arrow|Page|Home|End|Tab)/.test(e.key)) {
+      plainSpaces = 0;
+      cellSpaces = null;
+    }
   }
 
   // Vditor stops halfway through a paste over words that end in inline code: it's on the page, but never reported.
